@@ -247,12 +247,13 @@ impl DocumentCore {
     /// 줄을 새 쪽 맨 위(0)부터 차례로 다시 쌓고, 원래 쪽이 바뀌던 자리(저장 끝보다 앞선 시작)는 그대로
     /// 둔다. 아니면 `start` 문단의 저장 위치를 쪽 바뀜으로 읽지 않고 앞 글에 잇는다.
     ///
-    /// 파일에서 읽은 원래 좌표(`source_line_seg_vertical_pos`, HWPX 저장이 쓰는 값)가 있으면 같은
+    /// 파일에서 읽은 원래 좌표(`file_vertical_pos`, 저장할 때만 쓰는 값)가 있으면 같은
     /// 규칙으로 그 좌표도 옮긴다. 메모리의 좌표는 구역 누적일 수 있어 저장에 쓰면 안 된다(#5847).
     fn reconnect_moved_lines(&self, paragraphs: &mut [Paragraph], start: usize, page_top: bool) {
         let swap_source = |paragraphs: &mut [Paragraph]| {
             for para in paragraphs.iter_mut() {
-                let Some(source) = para.source_line_seg_vertical_pos.as_mut() else {
+                let mut own = para.file_vertical_pos.take();
+                let Some(source) = own.as_mut() else {
                     continue;
                 };
                 if source.len() == para.line_segs.len() {
@@ -260,11 +261,12 @@ impl DocumentCore {
                         std::mem::swap(&mut seg.vertical_pos, position);
                     }
                 }
+                para.file_vertical_pos = own;
             }
         };
         if paragraphs[start..]
             .iter()
-            .any(|para| para.source_line_seg_vertical_pos.is_some())
+            .any(|para| para.positions_to_save().is_some())
         {
             // 앞 글도 파일 좌표로 맞춰 둔다. 바뀌는 것은 `start`부터다.
             swap_source(paragraphs);

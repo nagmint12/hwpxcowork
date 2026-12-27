@@ -293,42 +293,6 @@ pub(super) const FLOAT_CARVE_MATCH_TOLERANCE_HU: i32 = 1200;
 /// row provenance rather than exposing layout-frame internals.
 pub(super) const UNIFORM_INSET_MIN_DELTA_HU: i32 = 4;
 
-/// Whether the frame's own carve reproduces every stored row —'s
-/// `(count, horzpos, horzsize)` cache key, computed before reuse.
-///
-/// Takes the frame by `&mut` and leaves an admitted paragraph's rows committed
-/// in it, because that is what makes the answer checkable — a caller that wants
-/// the frame's version of an admitted paragraph can `project_line_segs()` it.
-/// A rejection restores the entry checkpoint, so the frame is exactly as it was
-/// handed in.
-///
-/// **One reachability limit, stated rather than implied.** The multi-slot
-/// FIRST..LAST comparison inside `try_admit_stored_rows` has no production
-/// caller and cannot acquire one until float exclusions are wired through:
-/// `ParagraphBox::frame` builds every body frame with an empty exclusion list,
-/// so `models_exclusions()` is false at the only production call site and the
-/// guard above turns split rows away before the comparison sees them. The
-/// picture-band frame does hold exclusions, but it clears `line_segs` and
-/// reflows rather than comparing. Until a float set reaches a body frame, the
-/// multi-slot path is exercised by unit tests only.
-pub(crate) fn stored_rows_reproduce_frame_expectation(
-    para: &Paragraph,
-    frame: &mut LayoutFrame,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> bool {
-    match stored_rows_reproduce_frame_expectation_with_storage(
-        para,
-        frame,
-        styles,
-        dpi,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn stored_rows_reproduce_frame_expectation_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     frame: &mut LayoutFrame,

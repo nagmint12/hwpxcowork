@@ -49,13 +49,6 @@ pub(super) fn prepare(
     // 온전한 저장 글줄이 현재 글자 높이·안 여백과 함께 들어가면 높이
     // 확장의 이유가 없다. 가로 재조판의 추정 폭으로 새 줄을 만든 뒤 그
     // 높이를 원본 넘침이라고 판정하면 PDF의 위치 지정 낱말까지 분해된다.
-    let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        text_box
-            .paragraphs
-            .iter()
-            .find_map(|para| para.line_segs.first())
-            .is_some_and(|line| line.vertical_pos >= *origin)
-    });
     let stored_content_fits = text_box.paragraphs.iter().all(|para| {
         if para.line_segs.is_empty()
             || para.stored_text_partition_is_dirty()
@@ -78,7 +71,7 @@ pub(super) fn prepare(
                         .max()
                         .unwrap_or(0);
                     source.line_height > 0
-                        && super::normalize_textbox_vpos_hu(source.vertical_pos, origin)
+                        && source.vertical_pos
                             .saturating_add(source.line_height.max(font_height))
                             .saturating_add(vertical_margin)
                             <= px_to_hwpunit(height, dpi)
@@ -104,22 +97,10 @@ pub(super) fn prepare(
     }
     // 마지막 글줄 뒤의 줄간격은 상자 내용이 아니다. 앞선 줄간격·문단 간격은
     // 공통 재조판의 vpos에 이미 포함되어 있다. 빈 글줄도 발행된 상자로 센다.
-    // 저장 줄이 쪽 좌표를 소유하면 paint와 같은 원점을 뺀다. 쪽에서 잰
-    // 오프셋을 상자 내용 높이로 더하거나 뒤쪽 줄만 재기저화하지 않는다.
-    let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        paragraphs
-            .iter()
-            .find_map(|paragraph| paragraph.line_segs.first())
-            .map(|line| line.vertical_pos >= *origin)
-            .unwrap_or(false)
-    });
     let content_end = paragraphs
         .iter()
         .flat_map(|para| &para.line_segs)
-        .map(|line| {
-            super::normalize_textbox_vpos_hu(line.vertical_pos, origin)
-                .saturating_add(line.line_height)
-        })
+        .map(|line| line.vertical_pos.saturating_add(line.line_height))
         .max()?;
     let required = content_end.checked_add(vertical_margin)?;
     if required <= px_to_hwpunit(height, dpi) {

@@ -130,11 +130,13 @@ test('insertTableAfter: 표가 있는 문서 — 본보기 표 모양·폭을 �
 test('columnWidths: 좁은 열은 제 폭, 긴 글 열이 남은 폭을 나눈다(합 = 표 폭)', () => {
   const rows = [['순서', '분석 단위', '제시 내용', '분석 목적'], ['1', '교육 영역 전체', '만족도 수준, 연도별 추이', '전체 만족도 수준과 추이 파악'],
     ['3', '중분류·소분류별 개별 문항', '평균, 전년 대비 증감, 응답분포', '종합 평균만으로 파악하기 어려운 세부 항목의 특징 확인']];
-  assert.deepEqual(columnWidths(rows, 42240), [3000, 13080, 13080, 13080]);
+  // [2026-12-25(9)] 넓은 열끼리 똑같이(13080 셋) → 칸 글 평균 길이에 비례(가장 긴 글의 열이 가장 넓다 — 사용자 지적, 운영 실험 52건에서 줄 수가 줄었다)
+  const got = columnWidths(rows, 42240); assert.equal(got[0], 3000); assert.equal(got.reduce((a, b) => a + b, 0), 42240); assert.ok(got[3] > got[2] && got[2] > got[1] && got[1] > 9000, String(got));
   // 다 들어가면 바라는 폭 비율, 열이 아주 많으면 고르게(최소 폭보다 좁아도)
   assert.deepEqual(columnWidths([['가', '나'], ['1', '2']], 10000), [5000, 5000]);
   const many = columnWidths([Array.from({ length: 30 }, (_, i) => `값${i}`)], 42240);
-  assert.equal(many.reduce((a, b) => a + b, 0), 42240); assert.ok(many.every((w) => Math.abs(w - 1408) <= 1));
+  // [2026-12-25(9)] 덩어리만으로도 모자라면 그 비율로 — 두 글자('값0')와 세 글자('값10') 열의 차이만큼만 다르다(예전에는 글자 수와 무관하게 1408 씩)
+  assert.equal(many.reduce((a, b) => a + b, 0), 42240); assert.ok(many.every((w) => w > 1100 && w < 1700), String(many));
 });
 
 test('insertTableAfter: 본보기 표의 첫 열이 합친 칸이어도 첫 열 왼쪽·끝 열 오른쪽에 세로선이 생기지 않는다', { skip: !hasBiz && 'biz 표본 없음' }, async () => {

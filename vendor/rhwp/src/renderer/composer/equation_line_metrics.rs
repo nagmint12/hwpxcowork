@@ -189,7 +189,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
             // 저장 줄의 별도 계약은 보존하고 새로 만든 줄만 원본 글자/문단
             // 속성의 공통 frame 결과로 복원한다. 후속 문단도 이 결과를 소비한다.
             let generated = para.line_segs.get(line_index).is_some_and(|source| {
-                source.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                source.is_built()
             });
             if generated || regenerated || para.line_segs.is_empty() {
                 let fs = line
@@ -240,8 +240,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
             .filter(|source| {
                 !para.stored_text_partition_is_dirty()
                     && line_count == para.line_segs.len()
-                    && source.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-                        == 0
+                    && !source.is_built()
                     && source.text_height > 0
                     && source.baseline_distance
                         == (f64::from(source.text_height) * 0.85).round() as i32
@@ -268,11 +267,10 @@ fn try_refresh_rows<S: crate::storage::Storage>(
         // 같은 저장 예약 구간의 뒤 인라인 개체가 큰 높이를 실제 소유해야 한다.
         // 일반 텍스트 줄이나 저장 컷 앞 줄도 뒤 개체의 점유를 중복하지 않는다.
         let following_inline_box_was_reserved = stored_pair.is_some_and(|(source, next)| {
-            use crate::model::paragraph::LineSeg;
             !para.stored_text_partition_is_dirty()
                 && line_count == para.line_segs.len()
-                && source.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                && next.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                && !source.is_built()
+                && !next.is_built()
                 && ((source.text_height == old_logical_height
                     && (source.baseline_distance - old_ascent).abs() <= 1)
                     // 개체만 현재 프레임으로 재저장돼도 뒤 개체의 실제 소유와
@@ -289,7 +287,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                     || next.vertical_pos < source.vertical_pos)
         });
         let generated_row = para.line_segs.get(line_index).is_some_and(|line| {
-            line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+            line.is_built()
         });
         // 저장 줄이 없거나 재생성된 줄은 본문과 인라인 상자의 실제 합집합을
         // 소비한다. 본문 유무로 수식·양식의 점유·기준선을 제외하지 않는다.
@@ -333,7 +331,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
             && !para.stored_text_partition_is_dirty()
             && line_count == para.line_segs.len()
             && para.line_segs.get(line_index).is_some_and(|source| {
-                source.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                !source.is_built()
                     && source.line_height == source.text_height
                     && source.line_height > old_logical_height
             });
@@ -454,7 +452,7 @@ fn following_reserved_box_height(
     for next_index in index + 1..para.line_segs.len() {
         let previous = &para.line_segs[next_index - 1];
         let next = &para.line_segs[next_index];
-        if next.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+        if next.is_built()
             || next.vertical_pos < 0
             || !(previous
                 .vertical_pos
@@ -534,8 +532,7 @@ fn try_refresh_single_tac_host_row<S: crate::storage::Storage>(
     let generated_form = form_height > 0
         && composed.lines.len() == 1
         && para.line_segs.len() == 1
-        && para.line_segs[0].tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-            != 0;
+        && para.line_segs[0].is_built();
     if ((!composed.lines.is_empty() || !para.line_segs.is_empty()) && !generated_form)
         || para
             .text

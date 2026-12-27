@@ -1,5 +1,5 @@
 //! [hwpx-cowork] 2026-12-03 칸 안 표(중첩, 셀 경로 깊이 2 이상)에 평면 표 명령을 그대로 쓰는 길(한/글 2022 메뉴 대조
-//! 감사 `artifacts/menu-parity-20261202/audit/table.md`).
+//! 메뉴 감사에서 찾음).
 //!
 //! 평면 표 명령(`insert_table_row_native`·`set_cell_properties_native`·`merge_table_cells_native` …)은 `(구역, 문단, 컨트롤)`
 //! 로 최상위 표만 닿는다. 편집기는 칸 안 표에 캐럿이 있어도 바깥 표 주소를 넘겨 **바깥 표를 고쳤다**(감사 07-out.txt).
@@ -28,7 +28,6 @@ pub(crate) struct LiftedNestedTable {
     outer: Control,
     saved_line_segs: Vec<Vec<crate::model::paragraph::LineSeg>>,
     saved_batch_mode: bool,
-    saved_batch_row_edits: Option<crate::document_core::table_window::BatchRowEdits>,
     event_log_len: usize,
     size_before: (u32, u32),
 }
@@ -53,7 +52,6 @@ impl DocumentCore {
         // 밀린 작업은 최상위 표 주소를 들고 있다 — 옮기기 전에 끝낸다.
         self.finish_cell_range_passes();
         self.flush_cell_format_vpos();
-        self.settle_row_text();
 
         let depth = path.len() - 1;
         let inner_ci = path[depth].0;
@@ -90,7 +88,6 @@ impl DocumentCore {
         );
 
         let saved_batch_mode = std::mem::replace(&mut self.batch_mode, true);
-        let saved_batch_row_edits = self.batch_row_edits.take();
         Ok(LiftedNestedTable {
             section: section_idx,
             para: parent_para_idx,
@@ -99,7 +96,6 @@ impl DocumentCore {
             outer,
             saved_line_segs,
             saved_batch_mode,
-            saved_batch_row_edits,
             event_log_len: self.event_log.len(),
             size_before,
         })
@@ -115,7 +111,6 @@ impl DocumentCore {
             outer,
             saved_line_segs,
             saved_batch_mode,
-            saved_batch_row_edits,
             event_log_len,
             size_before,
         } = lifted;
@@ -135,7 +130,6 @@ impl DocumentCore {
             }
         }
         self.batch_mode = saved_batch_mode;
-        self.batch_row_edits = saved_batch_row_edits;
         // 평면 명령의 사건 기록은 최상위 표 주소라 틀린 알림이 된다 — 버린다.
         self.event_log.truncate(event_log_len);
         if !mutated {

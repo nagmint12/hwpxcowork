@@ -204,7 +204,7 @@ pub(crate) fn caption_float_plan_with_storage<S: crate::storage::Storage>(
         // 한/글 실측 캡션 inline-line-spacing 23590). 한/글 저장 줄은 그대로 믿는다.
         let authoritative = !para.line_segs.is_empty()
             && !para.line_segs.iter().all(|seg| {
-                seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                seg.is_built()
                     || seg.is_missing_lineseg_placeholder()
             });
         let mut lines = lines_of(para)?;

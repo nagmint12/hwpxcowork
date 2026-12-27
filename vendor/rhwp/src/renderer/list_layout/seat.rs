@@ -9,17 +9,35 @@ use crate::model::paragraph::Paragraph;
 use crate::model::table::{Table, TableSeat};
 use crate::renderer::height_measurer::{compute_row_blocks_with_storage, MeasuredSection, MeasuredTable};
 use crate::renderer::hwpunit_to_px;
+use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::storage::Storage;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// 한 구역의 본문 글자처럼 표마다 새 길의 측정, 또는 옛 길로 가는 까닭. 열쇠 = (문단, 조판 부호).
-///
-/// 떠 있는 표는 여기 없다 — 쪽에 놓는 코드가 아직 없어 측정만 새 길이면 그릴 기록이 없다. 그 종류의 비트를 켜면 `route_split` 이 오른다.
+/// 한 구역의 본문 표마다의 측정과 놓이는 꼴. 열쇠 = (문단, 조판 부호).
 #[derive(Debug, Default)]
 pub(crate) struct RecordTables {
-    tables: HashMap<(usize, usize), Result<Arc<Measured>, Reason>>,
+    tables: HashMap<(usize, usize), (Seating, Arc<Measured>)>,
+}
+
+/// 두 표의 칸 글이 같은 줄로 적혀 있는가. 그림·도형이 든 칸은 속까지 보지 않고 다르다고 답한다(그때는 베낀다).
+fn same_cells(a: &Table, b: &Table) -> bool {
+    let caption = |table: &Table| table.caption.as_ref().map_or(0, |caption| caption.paragraphs.len());
+    let same = |a: &[Paragraph], b: &[Paragraph]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_rows(a, b));
+    a.cells.len() == b.cells.len()
+        && a.cells.iter().zip(&b.cells).all(|(a, b)| same(&a.paragraphs, &b.paragraphs))
+        && caption(a) == caption(b)
+        && a.caption.iter().zip(&b.caption).all(|(a, b)| same(&a.paragraphs, &b.paragraphs))
+}
+fn same_rows(a: &Paragraph, b: &Paragraph) -> bool {
+    a.text == b.text
+        && a.line_segs == b.line_segs
+        && a.controls.len() == b.controls.len()
+        && a.controls.iter().zip(&b.controls).all(|(a, b)| match (a, b) {
+            (Control::Table(a), Control::Table(b)) => (a.common.width, a.common.height) == (b.common.width, b.common.height) && same_cells(a, b),
+            (a, _) => crate::renderer::page_placement_list::control_common(a).is_none(),
+        })
 }
 
 impl RecordTables {
@@ -28,7 +46,6 @@ impl RecordTables {
         cx: &ListCx<'_>,
         paragraphs: &[Paragraph],
         range: Range<usize>,
-        mask: RouteMask,
         previous: Option<&MeasuredSection>,
         kept: impl Fn(usize) -> bool,
     ) -> Self {
@@ -38,44 +55,44 @@ impl RecordTables {
             .filter(|t| range.contains(&t.para_index) && kept(t.para_index))
             .map(|t| ((t.para_index, t.control_index), t))
             .collect();
-        let mut scope = RouteScope {
-            site: TableSite::Body,
-            mask,
-            columns: 1,
-            line_grid: cx.line_grid,
-            sole: paragraphs.len() == 1,
-            styles: Some(cx.styles),
-        };
-        let mut tables = HashMap::new();
+        let (mut tables, mut columns) = (HashMap::new(), 1);
         for (para, host) in paragraphs.iter().enumerate().take(range.end) {
-            scope.columns = columns_at(host, scope.columns);
+            columns = columns_at(host, columns);
             if para < range.start {
                 continue;
             }
             for (control, owned) in host.controls.iter().enumerate() {
                 let Control::Table(table) = owned else { continue };
-                if !table.common.treat_as_char {
-                    continue;
-                }
-                let at = (para, control);
-                let made = match known.get(&at).and_then(|t| t.as_record(cx, table)) {
-                    Some(known) => known,
-                    None => measure(cx, host, control, table, scope).map(Arc::new),
-                };
-                tables.insert((para - range.start, control), made);
+                let made = known.get(&(para, control)).and_then(|t| t.as_record(cx, table)).unwrap_or_else(|| Arc::new(measure(cx, table)));
+                tables.insert((para - range.start, control), (Seating::of(table, columns), made));
             }
         }
         Self { tables }
     }
 
-    pub(crate) fn get(&self, para: usize, control: usize) -> Option<&Result<Arc<Measured>, Reason>> {
+    pub(crate) fn get(&self, para: usize, control: usize) -> Option<&(Seating, Arc<Measured>)> {
         self.tables.get(&(para, control))
+    }
+
+    /// [hwpx-cowork] 2026-12-25 쪽 나눔이 읽는 사본(`copy`)에서 새 길로 놓을 떠 있는 표의 칸을 원본(`source`)으로 되돌린다.
+    ///
+    /// 렌더 사본은 옛 길을 위해 칸 글의 줄을 다시 지어 둔다. 새 길의 측정은 원본 칸을 읽는데 쪽 조각을 사본으로 짜면 같은 한도에서 다른 높이가
+    /// 나온다 — 안쪽 표의 줄이 다시 지어진 공개 문서 `issue1891` 문단 212: 한/글 첫 조각 55,942 ↔ 56,612, 표 전체 77,514 ↔ 75,758.
+    pub(crate) fn restore_float_cells(&self, source: &[Paragraph], copy: &mut [Paragraph]) {
+        for ((para, control), _) in self.tables.iter().filter(|(_, (seating, _))| *seating != Seating::Inline) {
+            let own = source.get(*para).and_then(|p| p.controls.get(*control));
+            let mirrored = copy.get_mut(*para).and_then(|p| p.controls.get_mut(*control));
+            let (Some(Control::Table(own)), Some(Control::Table(mirrored))) = (own, mirrored) else { continue };
+            if !same_cells(own, mirrored) {
+                mirrored.cells = own.cells.clone();
+                mirrored.caption = own.caption.clone();
+            }
+        }
     }
 
     /// 새 길로 짠 표가 든 문단(차례대로, 겹치지 않게).
     pub(crate) fn hosts(&self) -> Vec<usize> {
-        let mut hosts: Vec<usize> =
-            self.tables.iter().filter(|(_, made)| made.is_ok()).map(|((para, _), _)| *para).collect();
+        let mut hosts: Vec<usize> = self.tables.iter().filter(|(_, (seating, _))| *seating == Seating::Inline).map(|((para, _), _)| *para).collect();
         hosts.sort_unstable();
         hosts.dedup();
         hosts
@@ -83,7 +100,7 @@ impl RecordTables {
 
     /// 이 구역 문단의 표에 새 길의 크기를 얹는다.
     pub(crate) fn seat<'a>(&self, paragraphs: &'a [Paragraph]) -> SeatScope<'a> {
-        SeatScope::new(paragraphs, self.tables.iter().filter_map(|(at, made)| Some((*at, &*made.as_ref().ok()?.whole))))
+        SeatScope::new(paragraphs, self.tables.iter().map(|(at, (_, made))| (*at, &*made.whole)))
     }
 
     /// 첫 문단만 잰 벌(`range` 가 문단 하나)의 크기를 `host` 의 표에 얹은 채 `run` 을 돌린다 — 편집이 본문 줄을 다시 지을 때.
@@ -93,8 +110,8 @@ impl RecordTables {
             _ => 0,
         };
         let mut before = Vec::new();
-        for ((_, control), made) in self.tables.iter().filter(|((para, _), _)| *para == 0) {
-            if let (Some(Control::Table(table)), Ok(made)) = (host.controls.get(*control), made) {
+        for ((_, control), (_, made)) in self.tables.iter().filter(|((para, _), _)| *para == 0) {
+            if let Some(Control::Table(table)) = host.controls.get(*control) {
                 before.push((*control, swap(host, *control, seat_of(table, &made.whole))));
             }
         }
@@ -173,13 +190,14 @@ impl<'a> SeatScope<'a> {
             let Some(Control::Table(table)) = paragraphs.get(para).and_then(|p| p.controls.get(control)) else {
                 continue;
             };
-            // 낡은 기록의 크기는 얹지 않는다. 구역의 표를 쪽마다 모두 훑는 자리라 여기서는 행·열·칸 수만 견주고, 그릴 표는 그리기가 다시 다 견준다.
+            // 낡은 기록의 크기는 얹지 않고 표에 적힌 높이를 얹는다 — 얹힌 크기가 없으면 줄이 그 표를 모르고 지나가 화면에서 빠진다(크기는 그리기가 지금 표로 다시 짠다).
+            // 구역의 표를 쪽마다 모두 훑는 자리라 여기서는 행·열·칸 수만 견주고, 그릴 표는 그리기가 다시 다 견준다.
             let shape = whole.shape;
             let same = (shape.rows, shape.cols, shape.cells as usize) == (table.row_count, table.col_count, table.cells.len());
-            if !table.common.treat_as_char || !same {
+            if !table.common.treat_as_char {
                 continue;
             }
-            let packed = seat_of(table, whole);
+            let packed = if same { seat_of(table, whole) } else { TableSeat::pack((table.common.height as i32).max(1), 0) };
             let before = table.seat.swap(packed);
             // 정규화 사본은 정규화할 때 얹은 값을 들고 온다. 그 값으로 줄을 지었으므로 지금 값과 다르면 줄과 표가 따로 논다.
             if before != 0 && before != packed {
@@ -190,18 +208,9 @@ impl<'a> SeatScope<'a> {
         Self { seated }
     }
 
-    /// 측정에 든 새 길 표의 크기를 얹는다. 스위치가 꺼져 있으면(`on` 이 거짓) 아무것도 보지 않는다.
-    pub(crate) fn from_measured(on: bool, paragraphs: &'a [Paragraph], measured: &[MeasuredTable]) -> Self {
-        if !on {
-            return Self { seated: Vec::new() };
-        }
-        Self::new(
-            paragraphs,
-            measured
-                .iter()
-                .filter(|t| matches!(t.route, TableRoute::Record(_)))
-                .filter_map(|t| Some(((t.para_index, t.control_index), &**t.whole.as_ref()?))),
-        )
+    /// 측정에 든 표의 크기를 얹는다.
+    pub(crate) fn from_measured(paragraphs: &'a [Paragraph], measured: &[MeasuredTable]) -> Self {
+        Self::new(paragraphs, measured.iter().filter_map(|t| Some(((t.para_index, t.control_index), &**t.whole.as_ref()?))))
     }
 }
 
@@ -213,12 +222,30 @@ impl Drop for SeatScope<'_> {
     }
 }
 
+impl MeasuredSection {
+    /// 본문 표마다의 측정. 문단 번호는 `paragraphs` 의 첫 문단이 0 이고 `records` 도 같은 번호다. 정규화 사본에만 있는 표처럼 기록이 없는 표는 그 표만 짠다.
+    pub(crate) fn of<S: Storage>(paragraphs: &[Paragraph], records: Option<&RecordTables>, styles: &ResolvedStyleSet, dpi: f64, storage: &S) -> Result<Self, S::Error> {
+        let mut tables = Vec::new();
+        for (para, host) in paragraphs.iter().enumerate() {
+            for (control, object) in host.controls.iter().enumerate() {
+                let Control::Table(table) = object else { continue };
+                let own = match records.and_then(|records| records.get(para, control)) {
+                    Some((seating, made)) => MeasuredTable::from_record(made, table, (para, control, *seating), dpi, storage)?,
+                    None => MeasuredTable { para_index: para, control_index: control, ..MeasuredTable::alone(table, styles, dpi, storage)? },
+                };
+                storage.push(&mut tables, own)?;
+            }
+        }
+        Ok(Self { paragraphs: paragraphs.len(), tables })
+    }
+}
+
 impl MeasuredTable {
     /// 새 길로 짠 표의 측정. 옛 칸은 기록에서 채운다 — HU 를 px 로 바꾸는 자리는 여기 하나다.
     pub(crate) fn from_record<S: Storage>(
         made: &Measured,
         table: &Table,
-        (para_index, control_index): (usize, usize),
+        (para_index, control_index, seating): (usize, usize, Seating),
         dpi: f64,
         storage: &S,
     ) -> Result<Self, S::Error> {
@@ -253,10 +280,16 @@ impl MeasuredTable {
             page_break: table.layout_page_break(),
             row_block_start,
             row_block_end,
-            route: made.route,
+            seating,
             whole: Some(made.whole.clone()),
             spec: Some(made.spec.clone()),
         })
+    }
+
+    /// 어디에 놓이는지 모르는 부름(본문 밖 문단의 줄 짓기, 가져온 HTML 표)이 묻는 표 하나의 측정.
+    pub(crate) fn alone<S: Storage>(table: &Table, styles: &ResolvedStyleSet, dpi: f64, storage: &S) -> Result<Self, S::Error> {
+        let styles = styles.for_lists();
+        Self::from_record(&measure(&ListSetup::PLAIN.cx(&styles, dpi), table), table, (0, 0, Seating::of(table, 1)), dpi, storage)
     }
 
     /// 줄 짓기가 글자처럼 표의 크기를 물을 때, 이미 얹힌 새 길의 크기로 답한다(`Table::seat`).
@@ -281,29 +314,19 @@ impl MeasuredTable {
             page_break: Default::default(),
             row_block_start: Vec::new(),
             row_block_end: Vec::new(),
-            route: Default::default(),
+            seating: Seating::Inline,
             whole: None,
             spec: None,
         })
     }
 
-    /// 새 길로 잰 표인가. 이런 표는 선언 높이나 저장 줄에 맞추는 옛 손질을 받지 않는다 — 하나라도 받으면 표 상자와 뒤 문단이 따로 논다.
-    pub(crate) fn is_record(&self) -> bool {
-        matches!(self.route, TableRoute::Record(_))
-    }
-
     /// 바뀌지 않은 문단의 측정을 다시 쓴다. 작업자에게서 받은 측정에는 바뀌지 않는 입력이 없으므로 다시 만든다.
-    fn as_record(&self, cx: &ListCx<'_>, table: &Table) -> Option<Result<Arc<Measured>, Reason>> {
-        let route = self.route;
-        if let TableRoute::Legacy(reason) = route {
-            // 기본값(`kind_off`)은 '묻지 않았음'일 수 있다 — 다시 묻는다.
-            return (reason != Reason(0)).then_some(Err(reason));
-        }
+    fn as_record(&self, cx: &ListCx<'_>, table: &Table) -> Option<Arc<Measured>> {
         let whole = self.whole.clone().filter(|whole| whole.fits(table))?;
         let spec = match &self.spec {
             Some(spec) => spec.clone(),
             None => Arc::new(table_spec(table, cx.styles).ok()?),
         };
-        Some(Ok(Arc::new(Measured { route, spec, whole })))
+        Some(Arc::new(Measured { spec, whole }))
     }
 }

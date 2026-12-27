@@ -50,7 +50,7 @@ pub(super) fn empty_host_text_box(
 }
 
 pub(crate) fn supports_picture_rows(para: &Paragraph) -> bool {
-    crate::renderer::para_has_no_stored_line_segs(para)
+    para.lines_are_built()
         && !para.text.contains('\t')
         && para.controls.iter().any(|c| {
             matches!(c,

@@ -1,7 +1,7 @@
 //! 본문 각주 측정과 표 큐 최소 높이의 서로 다른 계약.
 
 use crate::renderer::typeset::{
-    compose_paragraph, hwpunit_to_px, Footnote, FootnoteFragment, ResolvedStyleSet, TypesetEngine,
+    Footnote, FootnoteFragment, ResolvedStyleSet, TypesetEngine,
     TypesetState,
 };
 
@@ -12,42 +12,6 @@ pub(in crate::renderer::typeset) struct BodyFootnoteMeasure<'a> {
 }
 
 impl BodyFootnoteMeasure<'_> {
-    /// 저장 각주의 조각 소속은 그대로 두고 같은 선택 줄의 paint 상자를 조회한다.
-    pub fn stored_current_area_height(
-        &self,
-        st: &TypesetState,
-        paragraphs: &[crate::model::paragraph::Paragraph],
-    ) -> Option<f64> {
-        let page = st.pages.last().filter(|page| !page.footnotes.is_empty())?;
-        let policy = st.footnote_frame_policy();
-        let notes = if policy.spans_page() {
-            std::borrow::Cow::Borrowed(page.footnotes.as_slice())
-        } else {
-            std::borrow::Cow::Owned(
-                page.footnotes
-                    .iter()
-                    .filter(|note| {
-                        policy.target(note.column_index) == policy.target(st.current_column)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let layout = self.configured_layout_for_section(st, paragraphs);
-        if !layout.footnote_area_has_stored_lines(&notes, paragraphs, st.footnote_area_width()) {
-            return None;
-        }
-        Some(layout.estimate_footnote_area_height_with_metrics(
-            &notes,
-            paragraphs,
-            self.styles,
-            st.footnote_area_width(),
-            // [hwpx-cowork] 2026-11-27 주석: 첫 각주 몫에 굵기가 없어 격자 빼기를 지움.
-            st.footnote_separator_overhead,
-            st.footnote_between_notes_margin,
-        ))
-    }
-
     pub fn configured_layout(&self, st: &TypesetState) -> crate::renderer::layout::LayoutEngine {
         let layout = crate::renderer::layout::LayoutEngine::new(self.engine.dpi);
         self.engine.prime_section_cell_context(&layout);
@@ -130,33 +94,6 @@ impl BodyFootnoteMeasure<'_> {
             )
     }
 
-    /// 앵커 쪽에 반드시 남는 각주 첫 줄의 높이. 한/글은 각주를 줄 단위로 다음 쪽에
-    /// 이어 놓을 수 있어 앵커 줄이 들어가는지는 이 높이로 판정한다.
-    pub fn first_line_content_height(
-        &self,
-        st: &TypesetState,
-        footnote: &Footnote,
-        paragraphs: &[crate::model::paragraph::Paragraph],
-    ) -> f64 {
-        self.configured_layout_for_section(st, paragraphs)
-            .footnote_paragraphs_content_height(
-                &footnote.paragraphs,
-                self.styles,
-                st.footnote_area_width(),
-                Some(FootnoteFragment {
-                    start_line: 0,
-                    end_line: 1,
-                    draw_separator: true,
-                    draw_number: true,
-                    // [hwpx-cowork] This line-only split does not move or cut floats.
-                    defer_floats_from: None,
-                    carry_floats_from: None,
-                    float_cut: None,
-                }),
-                0.0,
-                true,
-            )
-    }
 }
 
 impl crate::renderer::typeset::TypesetEngine {
@@ -203,54 +140,3 @@ impl crate::renderer::typeset::TypesetEngine {
     }
 }
 
-/// 각주의 실제 렌더 높이. 일반 paginator의 빠른 저장 LineSeg 추정과 달리
-/// `layout_footnote_area`와 같은 composed line/line-spacing 규칙을 쓴다. 긴 URL은
-/// renderer에서 두 줄 이상으로 재래핑되므로, 저장 LineSeg 한 줄만 예약하면 본문과
-/// FootnoteArea가 겹친다. 문단 자체가 없는 malformed 각주는 실제 layout처럼 0을
-/// 반환하고, 비어 있는 문단만 layout의 400HU 안내 줄을 예약한다.
-pub(in crate::renderer::typeset) fn composed_footnote_content_height(
-    footnote: &Footnote,
-    dpi: f64,
-) -> f64 {
-    let total_lines: usize = footnote
-        .paragraphs
-        .iter()
-        .map(|para| {
-            crate::renderer::composer::compose_paragraph(para)
-                .lines
-                .len()
-                .max(1)
-        })
-        .sum();
-    if total_lines == 0 {
-        return 0.0;
-    }
-
-    let mut height = 0.0;
-    let mut line_index = 0usize;
-    for para in &footnote.paragraphs {
-        let composed = crate::renderer::composer::compose_paragraph(para);
-        if composed.lines.is_empty() {
-            height += hwpunit_to_px(400, dpi);
-            line_index += 1;
-            continue;
-        }
-        for line in &composed.lines {
-            height += hwpunit_to_px(line.line_height, dpi);
-            line_index += 1;
-            if line_index < total_lines {
-                height += hwpunit_to_px(line.line_spacing, dpi);
-            }
-        }
-    }
-    height
-}
-
-/// 표 셀 fragment queue의 기존 최소 예약값은 400HU다. Body 각주의 exact metric과
-/// 섞지 않고 queue 경로에서만 이 하한을 유지한다.
-pub(in crate::renderer::typeset) fn queued_table_footnote_content_height(
-    footnote: &Footnote,
-    dpi: f64,
-) -> f64 {
-    composed_footnote_content_height(footnote, dpi).max(hwpunit_to_px(400, dpi))
-}

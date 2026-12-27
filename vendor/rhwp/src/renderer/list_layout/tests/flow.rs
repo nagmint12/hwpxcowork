@@ -51,6 +51,7 @@ pub(super) fn object(para: u32, control: u16, h: Hu) -> ObjFacts {
         is_table: false,
         can_split: false,
         v_off: 0,
+        v_frame: None,
         h_from: 0,
         h_to: WIDTH,
         h_off: 0,

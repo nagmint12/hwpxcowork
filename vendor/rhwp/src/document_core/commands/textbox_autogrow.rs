@@ -1,7 +1,7 @@
 //! [hwpx-cowork] 글상자 높이 자동 늘림 — 한/글 2022 실측 규칙을 문서 조판 준비 때 한 번 적용한다.
 //!
 //! 한/글은 글이 넘치는 글상자(사각형 그리기 개체 + 글상자)를 크기 고정(`sz protect`)이 꺼져 있으면
-//! **아래로 늘려** 그린다(2026-11-03 조판 회귀 M·A 묶음, `artifacts/layout-fix-20261103/scratch/draw/textbox_probe.py`):
+//! **아래로 늘려** 그린다(2026-11-03 조판 회귀 M·A 묶음):
 //!
 //! ```text
 //!   높이 = max(지정 높이, 위 안 여백 + 마지막 줄 vpos + 그 줄 높이 + 아래 안 여백)
@@ -22,6 +22,9 @@ use crate::model::document::Document;
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{RectangleShape, ShapeObject};
 use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
+use crate::renderer::list_layout::{
+    cell_line_grid, is_linked, keeps_stored_lines, lay_linked_boxes, lay_text_box, linked_box_overflow, ListCx, ListMemo,
+};
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
 
@@ -42,8 +45,18 @@ impl DocumentCore {
     }
 
     /// 문서의 모든 글상자(본문·표 칸·머리말·꼬리말·각주·미주·바탕쪽·글상자 안)에 자동 늘림을 적용한다.
-    pub(crate) fn grow_overflowing_textboxes(document: &mut Document, styles: &ResolvedStyleSet, dpi: f64) {
+    ///
+    /// [hwpx-cowork] 2026-12-26 표가 든 글상자의 높이는 새 고리로 짠 목록의 사용 높이에서 낸다 — 적힌 높이보다 자란 표를 세고, 그리기와
+    /// 같은 함수(`lay_text_box`)라 둘이 어긋나지 않는다.
+    pub(crate) fn grow_overflowing_textboxes(
+        document: &mut Document,
+        styles: &ResolvedStyleSet,
+        dpi: f64,
+        memo: Option<&ListMemo>,
+    ) {
         let hwpx = document.layout_profile().hwpx_container();
+        let stored_lines = keeps_stored_lines(&document.doc_info);
+        let lists = styles.for_lists();
         for section in &mut document.sections {
             // [hwpx-cowork] X1: 구역 줄 격자 공급의 실제 구역 걸음을 글상자 목록 측정에 전달한다.
             let grid = if hwpx {
@@ -52,15 +65,46 @@ impl DocumentCore {
                 0
             };
             let refs = RelRefs::of(&section.section_def.page_def, grid);
-            grow_in_paragraphs(&mut section.paragraphs, styles, dpi, refs);
+            let _tabs = lists.section_tab_scope(section.section_def.default_tab_spacing, dpi);
+            let cx = ListCx {
+                styles: &lists,
+                dpi,
+                line_grid: cell_line_grid(&section.paragraphs),
+                space_columns: i32::from(section.section_def.column_spacing),
+                stored_lines,
+                memo,
+                depth: 0,
+            };
+            let boxes = Boxes { cx: &cx, framed: true };
+            grow_in_paragraphs(&mut section.paragraphs, styles, dpi, refs, boxes);
+            // [hwpx-cowork] 2026-12-26 연결된 글상자는 사슬째 짜야 높이를 안다(마지막 상자만 자란다). 안에 든 글상자가 다 자란 뒤에 짠다.
+            let linked = lay_linked_boxes(&cx, &section.paragraphs);
+            for ((para, control), share) in linked {
+                let Some(Control::Shape(shape)) = section.paragraphs[para].controls.get_mut(control) else { continue };
+                let ShapeObject::Rectangle(rect) = shape.as_mut() else { continue };
+                if let Some(text) = &mut rect.drawing.text_box {
+                    text.linked_height = Some(share.needed());
+                }
+                grow_rectangle(rect, styles, dpi, refs, boxes);
+            }
             for master in &mut section.section_def.master_pages {
-                grow_in_paragraphs(&mut master.paragraphs, styles, dpi, refs);
+                grow_in_paragraphs(&mut master.paragraphs, styles, dpi, refs, boxes);
             }
         }
     }
 }
 
-fn grow_in_paragraphs(paragraphs: &mut [Paragraph], styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs) {
+/// [hwpx-cowork] 2026-12-26 표가 든 글상자를 새 고리로 짤 문맥.
+#[derive(Clone, Copy)]
+struct Boxes<'a> {
+    cx: &'a ListCx<'a>,
+    /// 본문이 놓는 개체를 그리기가 쪽 개체로 놓을 수 있는 자리인가(`lay_text_box`). 표의 칸 안에서는 아니다.
+    framed: bool,
+}
+
+fn grow_in_paragraphs(paragraphs: &mut [Paragraph], styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs, boxes: Boxes<'_>) {
+    // 칸·캡션·주석 안의 글상자는 본문이 놓는 개체의 자리를 모른다.
+    let inner = Boxes { framed: false, ..boxes };
     for para in paragraphs {
         for ctrl in &mut para.controls {
             match ctrl {
@@ -68,33 +112,33 @@ fn grow_in_paragraphs(paragraphs: &mut [Paragraph], styles: &ResolvedStyleSet, d
                     // 묶음 자식은 묶음 배율이 얽혀 규칙을 확인하지 않았으므로 건드리지 않는다.
                     if let ShapeObject::Rectangle(rect) = shape.as_mut() {
                         if let Some(tb) = rect.drawing.text_box.as_mut() {
-                            grow_in_paragraphs(&mut tb.paragraphs, styles, dpi, refs);
+                            grow_in_paragraphs(&mut tb.paragraphs, styles, dpi, refs, boxes);
                         }
                         // [hwpx-cowork] 캡션 안 글상자도 같은 규칙(조판 회귀 A 캡션: 한/글 7606).
                         if let Some(cap) = rect.drawing.caption.as_mut() {
-                            grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs);
+                            grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs, inner);
                         }
-                        grow_rectangle(rect, styles, dpi, refs);
+                        grow_rectangle(rect, styles, dpi, refs, boxes);
                     }
                 }
                 Control::Table(table) => {
                     for cell in &mut table.cells {
-                        grow_in_paragraphs(&mut cell.paragraphs, styles, dpi, refs);
+                        grow_in_paragraphs(&mut cell.paragraphs, styles, dpi, refs, inner);
                     }
                     // [hwpx-cowork] 표 캡션 안 글상자 — 캡션 높이·뒤 문단이 늘어난 높이를 따른다.
                     if let Some(cap) = table.caption.as_mut() {
-                        grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs);
+                        grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs, inner);
                     }
                 }
                 Control::Picture(pic) => {
                     if let Some(cap) = pic.caption.as_mut() {
-                        grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs);
+                        grow_in_paragraphs(&mut cap.paragraphs, styles, dpi, refs, inner);
                     }
                 }
-                Control::Header(h) => grow_in_paragraphs(&mut h.paragraphs, styles, dpi, refs),
-                Control::Footer(f) => grow_in_paragraphs(&mut f.paragraphs, styles, dpi, refs),
-                Control::Footnote(n) => grow_in_paragraphs(&mut n.paragraphs, styles, dpi, refs),
-                Control::Endnote(n) => grow_in_paragraphs(&mut n.paragraphs, styles, dpi, refs),
+                Control::Header(h) => grow_in_paragraphs(&mut h.paragraphs, styles, dpi, refs, boxes),
+                Control::Footer(f) => grow_in_paragraphs(&mut f.paragraphs, styles, dpi, refs, boxes),
+                Control::Footnote(n) => grow_in_paragraphs(&mut n.paragraphs, styles, dpi, refs, inner),
+                Control::Endnote(n) => grow_in_paragraphs(&mut n.paragraphs, styles, dpi, refs, inner),
                 _ => {}
             }
         }
@@ -184,9 +228,9 @@ fn usable_segs(para: &Paragraph) -> bool {
         && para.line_segs.iter().any(|s| s.line_height > 0)
 }
 
-fn grow_rectangle(rect: &mut RectangleShape, styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs) {
+fn grow_rectangle(rect: &mut RectangleShape, styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs, boxes: Boxes<'_>) {
     // 편집으로 글이 줄거나 크기 고정을 켜면 보관한 지정 높이로 되돌린다(늘림은 늘 지정 높이 기준).
-    let Some(needed) = needed_textbox_height(rect, styles, dpi, refs) else {
+    let Some(needed) = needed_textbox_height(rect, styles, dpi, refs, boxes) else {
         restore_base_height(rect);
         return;
     };
@@ -213,14 +257,22 @@ fn restore_base_height(rect: &mut RectangleShape) {
 }
 
 /// 늘림이 필요한 글상자면 필요 높이(HU), 대상이 아니면 `None`.
-fn needed_textbox_height(rect: &RectangleShape, styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs) -> Option<i32> {
+fn needed_textbox_height(rect: &RectangleShape, styles: &ResolvedStyleSet, dpi: f64, refs: RelRefs, boxes: Boxes<'_>) -> Option<i32> {
     let common = &rect.common;
     if common.size_protect || common.height == 0 || common.width == 0 {
         return None;
     }
     let tb = rect.drawing.text_box.as_ref()?;
+    // [hwpx-cowork] 2026-12-26 연결된 글상자는 마지막 상자만 자란다(한/글 2022 실측 `k3_chain`: 앞 상자 8,000 그대로, 글이 넘친 마지막 상자 4,000 → 15,526). 받는 상자는 제 글이 없으니 먼저 본다.
+    if let Some(height) = tb.linked_height.filter(|_| is_linked(tb)) {
+        return (height > 0).then_some(height);
+    }
     // 세로쓰기 글상자는 늘림 축이 다르다 — 확인하지 않았으므로 제외.
     if tb.list_attr & 0x07 != 0 || tb.paragraphs.iter().all(|p| p.text.is_empty() && p.controls.is_empty()) {
+        return None;
+    }
+    // 사슬째 짜지 못한 연결된 상자(번호를 모르는 것도)는 글이 넘어갔다고 안 때만 그대로 둔다. 모르면 제 상자에 다 그리므로 늘려야 글이 잘리지 않는다.
+    if linked_box_overflow(tb).is_some() {
         return None;
     }
     let margin_l = i32::from(tb.margin_left).max(0);
@@ -232,13 +284,22 @@ fn needed_textbox_height(rect: &RectangleShape, styles: &ResolvedStyleSet, dpi: 
     if inner_w_hu <= 0 {
         return None;
     }
+    // [hwpx-cowork] 2026-12-26 표가 든 글상자는 그리기와 같은 목록에서 높이를 낸다(11단계).
+    let width = refs.width_hu(common.width_criterion, common.width) as i32;
+    if let Some(laid) = lay_text_box(boxes.cx, rect, width, boxes.framed) {
+        return Some(laid.needed());
+    }
     // [hwpx-cowork] X1: 글상자 격자 목록은 그리기와 같은 마지막 줄 걸음까지 소비한다.
     if let Some(grid) = crate::renderer::composer::prepare_textbox_grid(
         tb, &tb.paragraphs, hwpunit_to_px(inner_w_hu, dpi), styles, dpi, refs.line_grid,
     ) {
         return Some(grid.height_hu.saturating_add(margin_t).saturating_add(margin_b));
     }
-    let all_stored = tb.paragraphs.iter().all(usable_segs);
+    // [hwpx-cowork] 2026-12-26 연결이 없는 상자(`boxes` 가 있을 때만 안다)에 넘어갔던 글의 줄이 남아 있으면 그리기는 문단을 차례로 쌓는다 — 높이도 쌓은 높이다. 저장 줄의 꼴로 '넘어간
+    // 글'이라 보고 늘리지 않으면 쌓은 글이 상자 아래에서 잘려 안 보인다(번호를 0 으로 적어 온 BookReview 의 글 379자).
+    let starts = || tb.paragraphs.iter().filter_map(|p| Some(p.line_segs.first()?.vertical_pos));
+    let piled = starts().zip(starts().skip(1)).any(|(above, below)| below < above);
+    let all_stored = !piled && tb.paragraphs.iter().all(usable_segs);
     let content_hu = if all_stored {
         // 저장 줄(한/글 재저장본 등): 글상자 안 vpos 는 첫 문단부터 이어진 값이다.
         // 연결 글상자 넘김(뒤 문단 vpos 가 앞 문단 끝보다 작아짐)이 보이면 손대지 않는다.
@@ -261,9 +322,6 @@ fn needed_textbox_height(rect: &RectangleShape, styles: &ResolvedStyleSet, dpi: 
         let mut objects_end = 0i32;
         for (i, p) in tb.paragraphs.iter().enumerate() {
             let first = &p.line_segs[0];
-            if i > 0 && first.vertical_pos < end {
-                return None;
-            }
             let last: &LineSeg = p.line_segs.last().unwrap();
             end = end.max(last.vertical_pos.saturating_add(last.line_height));
             let (_, objects_bottom) = list_object_boxes(p, inner_w_hu);
@@ -327,7 +385,9 @@ fn needed_textbox_height(rect: &RectangleShape, styles: &ResolvedStyleSet, dpi: 
                             }
                         }
                     }
-                    (lead + push + last.vertical_pos - first.vertical_pos + last.line_height, last.line_spacing.max(0))
+                    // [hwpx-cowork] 2026-12-26 줄 간격이 음수(100% 아래)면 다음 문단은 줄 아래끝보다 위에서 시작한다(한/글 2022 실측 `k3_chain` 의 num0_80: 상자 7,826).
+                    let trailing = last.line_spacing;
+                    (lead + push + last.vertical_pos - first.vertical_pos + last.line_height, trailing)
                 }
                 _ => (lead, 0),
             };

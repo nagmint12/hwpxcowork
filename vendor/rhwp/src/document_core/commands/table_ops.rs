@@ -100,24 +100,6 @@ struct ResizeSelection {
 }
 
 impl CellResizeRequest {
-    // [hwpx-cowork] 세로 경계 드래그는 같은 행의 높이 또는 이웃한 두 행의 높이만 바꾼다.
-    // 열 격자를 재작성하는 요청이나 여러 경계를 한꺼번에 바꾸는 요청은 종전 조판으로 보낸다.
-    fn local_height_rows(&self, table: &Table) -> Option<(u16, u16)> {
-        let Self::Updates(updates) = self else { return None };
-        let mut first = u16::MAX;
-        let mut last = 0;
-        for update in updates {
-            if update.width_delta != 0 { return None; }
-            if update.height_delta != 0 {
-                let cell = table.cells.get(update.cell_idx)?;
-                if cell.row_span != 1 { return None; }
-                first = first.min(cell.row);
-                last = last.max(cell.row);
-            }
-        }
-        (first <= last && last <= first.saturating_add(1)).then_some((first, last))
-    }
-
     fn is_empty(&self) -> bool {
         matches!(self, Self::Updates(updates) if updates.is_empty())
     }
@@ -202,7 +184,7 @@ impl DocumentCore {
         }
         // [hwpx-cowork] 2026-12-24 새 길은 상대 폭 표를 기준 폭에 맞춰 펴서 그린다 — 표를 고치는 명령은 보이는 폭에서 시작해야 한다.
         let shown_wide = match path {
-            [PathSegment::Paragraph(para), PathSegment::Control(control)] => self.laid_by_record(section_idx, *para, *control),
+            [PathSegment::Paragraph(para), PathSegment::Control(control)] => self.has_record(section_idx, *para, *control),
             _ => false,
         };
         let section = &mut self.document.sections[section_idx];
@@ -222,50 +204,15 @@ impl DocumentCore {
         row_idx: u16,
         below: bool,
     ) -> Result<String, HwpError> {
-        self.insert_table_row_with_state(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            row_idx,
-            below,
-            None,
-        )
-    }
-
-    // [hwpx-cowork] 첫 편집과 Redo의 행 주소·표식·화면을 같은 경로로 반영한다.
-    pub(in crate::document_core) fn insert_table_row_with_state(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        row_idx: u16,
-        below: bool,
-        restored: Option<crate::document_core::table_window::InsertRowRedo>,
-    ) -> Result<String, HwpError> {
-        let window = self.row_structure_before(section_idx, parent_para_idx, control_idx, row_idx); // [hwpx-cowork]
         let (row_count, col_count) = self.mutate_table_structure(
             section_idx,
             parent_para_idx,
             control_idx,
             super::border_paint_structure::StructureEdit::InsertRow(row_idx, below),
         )?;
-        if let Some(state) = restored {
-            state.apply(self);
-        }
 
         self.document.sections[section_idx].raw_stream = None;
-        if let Some(seed) = window {
-            self.recompose_paragraph(section_idx, parent_para_idx);
-            if !self.apply_row_structure(seed, usize::from(row_idx) + usize::from(below), true) {
-                self.paginate_if_needed();
-            }
-        } else {
-            // [hwpx-cowork] 2026-12-16 표 구조 편집은 표를 품은 문단 하나만 바꾼다 — 구역 전체를 다시 조합(`recompose_section`)하면
-            // 바뀐 자리를 모르게 되어 쪽 나눔이 구역 처음부터 끝까지 돌았다(문단 1만 개·278쪽: 줄 넣기 0.9~1.9초). 그 문단만 조합하면
-            // 글 입력과 같이 앞쪽 조판을 다시 쓰고 편집한 쪽 근처까지만 짠 뒤 뒤쪽을 미룬다(결과는 같다 — 쪽 SVG·저장 바이트 대조).
-            self.recompose_paragraph(section_idx, parent_para_idx);
-            self.paginate_if_needed();
-        }
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::TableRowInserted {
             section: section_idx,
@@ -278,6 +225,13 @@ impl DocumentCore {
         )))
     }
 
+    /// 표 구조 편집의 마무리. 표를 품은 문단 하나만 바꾼다 — 구역 전체를 다시 조합(`recompose_section`)하면 바뀐 자리를 모르게 되어 쪽 나눔이 구역 처음부터 끝까지
+    /// 돌았다(2026-12-16, 문단 1만 개·278쪽: 줄 넣기 0.9~1.9초).
+    pub(in crate::document_core) fn finish_table_edit(&mut self, section: usize, para: usize) {
+        self.recompose_paragraph(section, para);
+        self.paginate_if_needed();
+    }
+
     /// 표에 열을 삽입한다 (네이티브).
     pub fn insert_table_column_native(
         &mut self,
@@ -287,7 +241,6 @@ impl DocumentCore {
         col_idx: u16,
         right: bool,
     ) -> Result<String, HwpError> {
-        let first = self.column_edit_before(section_idx, parent_para_idx, control_idx); // [hwpx-cowork]
         let (row_count, col_count) = self.mutate_table_structure(
             section_idx,
             parent_para_idx,
@@ -296,8 +249,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.finish_column_edit(section_idx, parent_para_idx, control_idx, first,
-            crate::document_core::table_window::ColumnChange::Insert(usize::from(col_idx) + usize::from(right)));
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::TableColumnInserted {
             section: section_idx,
@@ -318,7 +270,6 @@ impl DocumentCore {
         control_idx: usize,
         row_idx: u16,
     ) -> Result<String, HwpError> {
-        let window = self.row_structure_before(section_idx, parent_para_idx, control_idx, row_idx); // [hwpx-cowork]
         let (row_count, col_count) = self.mutate_table_structure(
             section_idx,
             parent_para_idx,
@@ -327,18 +278,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        if let Some(seed) = window {
-            self.recompose_paragraph(section_idx, parent_para_idx);
-            if !self.apply_row_structure(seed, usize::from(row_idx), false) {
-                self.paginate_if_needed();
-            }
-        } else {
-            // [hwpx-cowork] 2026-12-16 표 구조 편집은 표를 품은 문단 하나만 바꾼다 — 구역 전체를 다시 조합(`recompose_section`)하면
-            // 바뀐 자리를 모르게 되어 쪽 나눔이 구역 처음부터 끝까지 돌았다(문단 1만 개·278쪽: 줄 넣기 0.9~1.9초). 그 문단만 조합하면
-            // 글 입력과 같이 앞쪽 조판을 다시 쓰고 편집한 쪽 근처까지만 짠 뒤 뒤쪽을 미룬다(결과는 같다 — 쪽 SVG·저장 바이트 대조).
-            self.recompose_paragraph(section_idx, parent_para_idx);
-            self.paginate_if_needed();
-        }
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::TableRowDeleted {
             section: section_idx,
@@ -359,7 +299,6 @@ impl DocumentCore {
         control_idx: usize,
         col_idx: u16,
     ) -> Result<String, HwpError> {
-        let first = self.column_edit_before(section_idx, parent_para_idx, control_idx); // [hwpx-cowork]
         let (row_count, col_count) = self.mutate_table_structure(
             section_idx,
             parent_para_idx,
@@ -368,10 +307,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.finish_column_edit(section_idx, parent_para_idx, control_idx, first,
-            crate::document_core::table_window::ColumnChange::Delete(usize::from(col_idx)));
-        // [hwpx-cowork] 방금 실제로 사라진 열에만 삭제 이전 한/글 행 구간을 연결한다.
-        self.confirm_column_deletion((section_idx, parent_para_idx, control_idx), col_idx);
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::TableColumnDeleted {
             section: section_idx,
@@ -783,10 +719,6 @@ impl DocumentCore {
         end_col: u16,
     ) -> Result<String, HwpError> {
         self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
-        // [hwpx-cowork] 한 행 안의 병합은 그 행을 새 칸 구성으로 재측정하면 충분하다.
-        let window = (start_row == end_row).then(|| self.cell_topology_before(
-            section_idx, parent_para_idx, control_idx, start_row, start_col,
-        )).flatten();
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         table
             .merge_cells(start_row, start_col, end_row, end_col)
@@ -831,7 +763,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.finish_horizontal_cell_edit(section_idx, parent_para_idx, window, usize::from(start_row));
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::CellsMerged {
             section: section_idx,
@@ -853,19 +785,16 @@ impl DocumentCore {
         col: u16,
     ) -> Result<String, HwpError> {
         self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
-        // [hwpx-cowork] 한 행의 가로 병합을 푸는 경우 새 칸들의 실제 폭으로 그 행을 다시 잰다.
-        let window = self.cell_topology_before(section_idx, parent_para_idx, control_idx, row, col);
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         table
             .split_cell(row, col)
             .map_err(|e| HwpError::RenderError(e))?;
         let cell_count = table.cells.len();
 
-        let reflowed = self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
+        self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        let window = window.filter(|_| reflowed.is_none_or(|(first, last)| first == row && last == row));
-        self.finish_horizontal_cell_edit(section_idx, parent_para_idx, window, usize::from(row));
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::CellSplit {
             section: section_idx,
@@ -894,22 +823,15 @@ impl DocumentCore {
         if n_rows != 1 || m_cols != 1 {
             self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
         }
-        // [hwpx-cowork] 편집기의 N×M 나누기도 기존 열 격자 안에서 끝나면 같은 행만 다시 잰다.
-        let window = (n_rows == 1 && m_cols > 1 && !merge_first).then(|| {
-            self.cell_topology_before(section_idx, parent_para_idx, control_idx, row, col)
-        }).flatten();
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        let old_columns = table.col_count;
         table
             .split_cell_into(row, col, n_rows, m_cols, equal_row_height, merge_first)
             .map_err(|e| HwpError::RenderError(e))?;
         let cell_count = table.cells.len();
-        let same_grid = table.col_count == old_columns;
-        let reflowed = self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
+        self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        let window = window.filter(|_| same_grid && reflowed.is_none_or(|bounds| bounds == (row, row)));
-        self.finish_horizontal_cell_edit(section_idx, parent_para_idx, window, usize::from(row));
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         self.event_log.push(DocumentEvent::CellSplit {
             section: section_idx,
@@ -940,11 +862,11 @@ impl DocumentCore {
         section_idx: usize,
         parent_para_idx: usize,
         control_idx: usize,
-    ) -> Option<(u16, u16)> {
-        let (stale_cells, metrics, affected_rows) = {
+    ) {
+        let (stale_cells, metrics) = {
             let para = &self.document.sections[section_idx].paragraphs[parent_para_idx];
             let Some(Control::Table(table)) = para.controls.get(control_idx) else {
-                return None;
+                return;
             };
             let metrics = Self::table_cell_reflow_metrics(table);
             let stale_cells: Vec<(usize, usize)> = table
@@ -962,10 +884,7 @@ impl DocumentCore {
                 })
                 .map(|(ci, cell)| (ci, cell.paragraphs.len()))
                 .collect();
-            // [hwpx-cowork] 다른 행의 낡은 저장 줄까지 고친 경우에는 한 행의 재측정으로 끝낼 수 없다.
-            let affected_rows = stale_cells.iter().map(|(i, _)| table.cells[*i].row)
-                .fold(None, |bounds: Option<(u16, u16)>, r| Some(bounds.map_or((r, r), |(a, b)| (a.min(r), b.max(r)))));
-            (stale_cells, metrics, affected_rows)
+            (stale_cells, metrics)
         };
         self.reflow_table_cell_paragraphs_after_split(
             section_idx,
@@ -982,7 +901,6 @@ impl DocumentCore {
                 cell_idx,
             );
         }
-        affected_rows
     }
 
     /// 범위 내 셀들을 각각 N줄 × M칸으로 분할한다 (네이티브).
@@ -1096,6 +1014,8 @@ impl DocumentCore {
             &changed_cells,
         );
         self.mark_section_dirty_from(section_idx, parent_para_idx);
+        // [hwpx-cowork] 2026-12-24 깨끗한 문단의 표는 지난 측정을 그대로 쓴다. 표시하지 않으면 줄과 칸이 바뀐 옛 길 표가 앞 행 높이로 쪽에 나뉜 채 남는다.
+        self.mark_paragraph_dirty(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableCellsTransposed {
@@ -1135,6 +1055,8 @@ impl DocumentCore {
             &changed_cells,
         );
         self.mark_section_dirty_from(section_idx, parent_para_idx);
+        // [hwpx-cowork] 2026-12-24 깨끗한 문단의 표는 지난 측정을 그대로 쓴다. 표시하지 않으면 줄과 칸이 바뀐 옛 길 표가 앞 행 높이로 쪽에 나뉜 채 남는다.
+        self.mark_paragraph_dirty(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableCellsTransposed {
@@ -1491,31 +1413,7 @@ impl DocumentCore {
     }
 
     /// 셀 속성을 수정한다 (네이티브).
-    /// [hwpx-cowork] 2026-11-29 칸 세로 정렬만 바꾸면(셀 안 정렬 9방향의 칸 몫) 줄·높이·쪽 경계가 그대로다 — 쪽 나눔은 칸 하나
-    /// 편집의 행 창(`with_cell_window`, 중립)으로. 칸 배경(채우기 종류·색·무늬)만 바꾸는 것도 칠만 바뀐다(셀 음영 늘리기·줄이기,
-    /// 배경 대화상자의 배경만 — 테두리 키가 함께 오면 이웃 칸 테두리 조각까지 바뀔 수 있어 종전 그대로). 그 밖의 칸 속성은 종전 그대로.
     pub fn set_cell_properties_native(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-        json: &str,
-    ) -> Result<String, HwpError> {
-        const PAINT_ONLY: [&str; 5] = ["verticalAlign", "fillType", "fillColor", "patternColor", "patternType"];
-        let vertical_only = serde_json::from_str::<serde_json::Value>(json)
-            .ok()
-            .and_then(|v| v.as_object().map(|m| !m.is_empty() && m.keys().all(|k| PAINT_ONLY.contains(&k.as_str()))))
-            .unwrap_or(false);
-        if !vertical_only {
-            return self.set_cell_properties_apply(section_idx, parent_para_idx, control_idx, cell_idx, json);
-        }
-        self.with_cell_window((section_idx, parent_para_idx, control_idx, cell_idx), true, |doc| {
-            doc.set_cell_properties_apply(section_idx, parent_para_idx, control_idx, cell_idx, json)
-        })
-    }
-
-    fn set_cell_properties_apply(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -3876,25 +3774,6 @@ impl DocumentCore {
             return Ok("{\"ok\":true}".to_string());
         }
 
-        // [hwpx-cowork] 포인터를 놓을 때까지 보였던 원래 행 시작점에서 같은 조판기로 재개한다.
-        let window = (!self.batch_mode && !self.cell_range_pending()).then(|| {
-            let owner = self.document.sections.get(section_idx)?.paragraphs.get(parent_para_idx)?.controls.get(control_idx)?;
-            let Control::Table(table) = owner else { return None };
-            let (first, last) = request.local_height_rows(table)?;
-            self.row_structure_before(section_idx, parent_para_idx, control_idx, first)
-                .map(|seed| (seed, usize::from(last) + 1))
-        }).flatten();
-
-        // [hwpx-cowork] 가로 드래그도 열 편집과 같이 모든 새 줄·행 높이가 이전 경계에
-        // 정확히 맞는 경우에만 쪽을 재사용한다. 행 분할·높이 변화는 정규 조판한다.
-        let edits_width = match &request {
-            CellResizeRequest::ColumnDrag(_) => true,
-            CellResizeRequest::RowDrag(_) | CellResizeRequest::ObjectHeight(_) | CellResizeRequest::MeasuredRows(..) => false,
-            CellResizeRequest::Updates(items) => items.iter().any(|item| item.width_delta != 0),
-        };
-        let column_window = if edits_width && !self.batch_mode && !self.cell_range_pending() {
-            self.column_edit_before(section_idx, parent_para_idx, control_idx)
-        } else { None };
         let left_offsets = match &request {
             CellResizeRequest::ColumnDrag(drag) if matches!(drag.side, ColumnBoundarySide::Start) => {
                 self.left_edge_drag_offsets(section_idx, parent_para_idx, &[(control_idx, 0, 0)])
@@ -3945,18 +3824,12 @@ impl DocumentCore {
         if host_is_tac {
             let host = &mut self.document.sections[section_idx].paragraphs[parent_para_idx];
             host.line_segs.clear();
-            host.source_line_seg_vertical_pos = None;
             self.reflow_paragraph(section_idx, parent_para_idx);
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        if let Some(seed) = column_window {
-            self.finish_column_edit(section_idx, parent_para_idx, control_idx, Some(seed),
-                crate::document_core::table_window::ColumnChange::Resize(&result.reflow));
-        } else if !window.is_some_and(|(seed, end)| self.publish_resized_rows(seed, end)) {
-            self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
-            self.paginate_if_needed();
-        }
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
+        self.paginate_if_needed();
 
         Ok(result.json)
     }
@@ -4067,7 +3940,6 @@ impl DocumentCore {
         control_idx: usize,
         widths: Vec<u32>,
     ) -> Result<String, HwpError> {
-        let seed = self.column_edit_before(section_idx, parent_para_idx, control_idx); // [hwpx-cowork] 폭 입력·본문 폭 맞춤·드래그는 같은 조판 경로를 쓴다.
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         table
             .set_column_widths(&widths)
@@ -4091,8 +3963,7 @@ impl DocumentCore {
         self.reflow_table_cell_paragraphs(section_idx, parent_para_idx, control_idx, &reflow);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.finish_column_edit(section_idx, parent_para_idx, control_idx, seed,
-            crate::document_core::table_window::ColumnChange::Resize(&reflow));
+        self.finish_table_edit(section_idx, parent_para_idx);
 
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"colCount\":{},\"tableWidth\":{}",
@@ -4198,12 +4069,6 @@ impl DocumentCore {
         // [hwpx-cowork] E1 e: 옮기기 전 자리(앵커 문단 안 글자 자리·오프셋)를 회신에 실어, 되돌리기가 반대로 다시
         // 옮기지 않고 그 자리로 그대로 돌아가게 한다(`restore_table_anchor_native`). 규칙이 멈추는 자리(구역 첫 문단 위
         // 0, 쪽 첫 줄 앞, 쪽 끝)에서는 반대로 옮기면 처음 자리로 오지 않는다.
-        // [hwpx-cowork] 이동 뒤에도 같은 앵커이면 첫 행부터 오프셋을 다시 소비하고 뒤쪽만 이어간다.
-        let first_row = self.cell_format_seed(section_idx, parent_para_idx, control_idx, 0).filter(|_| {
-            let Control::Table(table) = &self.document.sections[section_idx].paragraphs[parent_para_idx].controls[control_idx] else { return false };
-            delta_v == 0 || (table.common.vert_rel_to == crate::model::shape::VertRelTo::Para
-                && table.common.vert_align == crate::model::shape::VertAlign::Top)
-        });
         let from_pos = self
             .document
             .sections
@@ -4215,6 +4080,8 @@ impl DocumentCore {
                     .copied()
             })
             .unwrap_or(0);
+        // 옮기기 전의 화면에서 읽는다.
+        let seats = if delta_v != 0 { self.lines_beside(section_idx, parent_para_idx) } else { Default::default() };
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let (from_vert, from_horz) =
             (table.common.vertical_offset as i32, table.common.horizontal_offset as i32);
@@ -4276,6 +4143,7 @@ impl DocumentCore {
                 i32::try_from(body_height).ok().filter(|h| *h > 0),
                 parent_para_idx,
                 new_v,
+                &seats,
             );
             if anchor != parent_para_idx {
                 let section = &mut self.document.sections[section_idx];
@@ -4303,6 +4171,9 @@ impl DocumentCore {
                 target.controls.insert(insert_idx, moved);
                 target.ctrl_data_records.insert(insert_idx, None);
                 target.shift_for_inline_control_insert(insert_idx, 0);
+                // [hwpx-cowork] 2026-12-26 표가 차지한 여덟 자리도 센다. `remove_control` 은 떠난 문단에서 빼는데 받은 문단에 더하지 않으면 글자 수가 모자라, 저장할 때 부호 자리를 못 믿고(`inferred_control_slot_count`)
+                // 표와 글의 차례가 바뀌어 적히거나(견본 `pic-in-head-01` 의 표 0/32/1 을 끌었다 되돌리기) 글 없는 문단의 부호가 모두 원시 자리 0 으로 읽혔다(`control_source_positions`).
+                target.char_count += 8;
                 target.control_mask |= 0x0000_0800;
                 self.mark_section_dirty_from(section_idx, anchor.min(parent_para_idx));
                 result_ppi = anchor;
@@ -4346,10 +4217,7 @@ impl DocumentCore {
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_changed(section_idx, LayoutChange::From(result_ppi.min(parent_para_idx)));
-        if (parent_para_idx, control_idx) != (result_ppi, result_ci)
-            || !first_row.is_some_and(|seed| self.publish_cell_format_window(seed, true, 0)) {
-            self.paginate_if_needed();
-        }
+        self.paginate_if_needed();
 
         Ok(serde_json::json!({
             "ok": true,
@@ -4414,11 +4282,28 @@ impl DocumentCore {
         target.controls.insert(insert_idx, moved);
         target.ctrl_data_records.insert(insert_idx, None);
         target.shift_for_inline_control_insert(insert_idx, char_pos);
+        target.char_count += 8; // [hwpx-cowork] 2026-12-26 `move_table_offset_native` 와 같다.
         target.control_mask |= 0x0000_0800;
         section.raw_stream = None;
         self.recompose_changed(section_idx, LayoutChange::From(cur_ppi.min(ppi)));
         self.paginate_if_needed();
         Ok(serde_json::json!({ "ok": true, "ppi": ppi, "ci": insert_idx }).to_string())
+    }
+
+    /// [hwpx-cowork] 2026-12-27 문단 `para` 의 첫 줄이 놓인 단에 그린 문단마다 (첫 줄, 끝 줄)의 위끝 — 단 위끝에서 잰 HU. 쪽 나눔이 밀려 있으면 비어 있다.
+    fn lines_beside(&self, section: usize, para: usize) -> std::collections::BTreeMap<usize, (i32, i32)> {
+        let pages = self.pagination.get(section).map_or(&[][..], |result| &result.pages);
+        let holds = |page: &crate::renderer::pagination::PageContent| page.column_contents.iter().flat_map(|column| &column.items).any(|item| item.para_index() == para);
+        let mut out = std::collections::BTreeMap::<usize, (i32, i32)>::new();
+        for page in pages.iter().enumerate().filter(|(_, page)| holds(page)).map(|(at, _)| at) {
+            let rows = self.drawn_rows_by_column(section, page).unwrap_or_default();
+            let Some(&(own, ..)) = rows.iter().find(|(_, row, _)| *row == (para, 0)) else { continue };
+            for (_, (at, _), top) in rows.into_iter().filter(|(column, ..)| *column == own) {
+                out.entry(at).and_modify(|(first, last)| (*first, *last) = (top.min(*first), top.max(*last))).or_insert((top, top));
+            }
+            break;
+        }
+        out
     }
 
     /// [hwpx-cowork] E1 e: 문단마다 줄 높이 + 줄 간격의 합(HU). 저장 줄이 있으면 그 값(한/글이 쓴 줄)을 쓴다.
@@ -4515,8 +4400,8 @@ impl DocumentCore {
     /// - 오프셋 = 표 위끝 − 그 문단 **상자 위끝**(첫 줄 위끝 − 문단 위 간격). 위·아래 간격 2,000 문단: Y 가 줄 위끝과
     ///   상자 위끝 사이면 앞 문단에 붙고(문단 5 + 2,720), 줄 위끝 이후면 그 문단 + (Y − 상자 위끝)(문단 6 + 5,320).
     /// - 구역 첫 문단보다 위로는 오프셋 0 에서 멈춘다(Y −32 → 문단 0 + 0).
-    /// 앵커 위 문단의 줄 위끝은 저장 줄의 `vertical_pos`(쪽 기준)로 읽고, 값이 앞뒤와 맞지 않으면(저장 줄 없음 등)
-    /// 줄 높이·문단 간격을 이어 붙인다. 쪽 첫 줄 표지가 있는 앵커 위 문단 앞으로는 넘어가지 않는다(쪽 넘김 미실측).
+    /// 앵커 위 문단의 줄 위끝은 화면에 그린 자리(`seats` — 같은 단의 문단마다 첫 줄과 끝 줄의 위끝)로 읽고, 값이 앞뒤와 맞지 않으면
+    /// 줄 높이·문단 간격을 이어 붙인다(앞 쪽의 문단도 그렇다). 쪽 첫 줄 표지가 있는 앵커 위 문단 앞으로는 넘어가지 않는다(쪽 넘김 미실측).
     /// 한/글 키보드 옮기기(`ShapeObjMoveUp`)는 다른 위아래 표가 든 문단 앞에서 다르게 움직인다(문단 0 으로 건너뛰거나
     /// 멈춤 — hangul-anchor2-key-two·private-userdoc) — 이 함수는 마우스 끌기 규칙이다.
     /// 한/글: 마우스로 끌어 놓으면 놓은 자리로 표를 옮긴다.
@@ -4528,6 +4413,7 @@ impl DocumentCore {
         body_height: Option<i32>,
         anchor: usize,
         offset: i32,
+        seats: &std::collections::BTreeMap<usize, (i32, i32)>,
     ) -> (usize, i32) {
         use crate::model::paragraph::LineSeg;
         let spacing = |k: usize, after: bool| -> i32 {
@@ -4549,12 +4435,11 @@ impl DocumentCore {
                 ls.tag & (LineSeg::TAG_FIRST_LINE_OF_PAGE | LineSeg::TAG_FIRST_LINE_OF_COLUMN) != 0
             })
         };
-        // 앵커 상자 위끝의 쪽 기준 자리(앞 문단 끝 + 아래 간격). 저장 줄이 없으면 None.
-        let anchor_box_abs = anchor.checked_sub(1).and_then(|prev| {
-            paragraphs[prev]
-                .line_segs
-                .last()
-                .map(|ls| ls.vertical_pos + ls.line_height + ls.line_spacing + spacing(prev, true))
+        // 앵커 상자 위끝의 쪽 기준 자리(앞 문단 끝 + 아래 간격, 단의 첫 문단이면 0). 그린 자리를 모르면 None.
+        let anchor_box_abs = anchor.checked_sub(1).filter(|_| !seats.is_empty()).and_then(|prev| {
+            let Some((_, last)) = seats.get(&prev) else { return Some(0) };
+            let line = paragraphs[prev].line_segs.last()?;
+            Some(last + line.standing_height() + line.line_spacing + spacing(prev, true))
         });
         // 앵커 상자 위끝 = 0 인 좌표에서 (상자 위끝, 줄 위끝)
         let (mut k, mut box_top) = (anchor, 0i32);
@@ -4585,14 +4470,9 @@ impl DocumentCore {
                 let next_box = box_top;
                 k -= 1;
                 let chained = next_box - span(k);
-                box_top = match (anchor_box_abs, paragraphs[k].line_segs.first()) {
-                    // 저장 줄 자리가 다음 상자 앞에서 끝나면 그 자리를 쓴다(다른 표가 밀어낸 틈 포함).
-                    (Some(abs), Some(first))
-                        if first.vertical_pos >= 0
-                            && first.vertical_pos - abs - spacing(k, false) + span(k) <= next_box =>
-                    {
-                        first.vertical_pos - abs - spacing(k, false)
-                    }
+                box_top = match (anchor_box_abs, seats.get(&k)) {
+                    // 그린 자리가 다음 상자 앞에서 끝나면 그 자리를 쓴다(다른 표가 밀어낸 틈 포함).
+                    (Some(abs), Some(&(first, _))) if first - abs - spacing(k, false) + span(k) <= next_box => first - abs - spacing(k, false),
                     _ => chained,
                 };
                 line_top = box_top + spacing(k, false);
@@ -4731,42 +4611,6 @@ impl DocumentCore {
         ))
     }
 
-    /// 표 속성을 수정한다 (네이티브).
-    /// [hwpx-cowork] 2026-11-28 표 속성 적용. 가로 자리만 바꾸면(표 속성 → 위치 가로 가운데 등 — '표 전체를 가운데로') 줄·높이·쪽 경계가
-    /// 그대로다(위아래 배치·글자처럼 취급 아님 — 본문 흐름은 표의 가로 자리를 보지 않는다). 그때는 구역 전체 쪽 나눔(1,000쪽 4열 표
-    /// 44.5초) 대신 행 창 하나(`table_window::cell_format`, 옛 쪽 이음매에서 다시 씀)로 끝낸다. 그 밖에는 종전 그대로.
-    pub fn set_table_properties_native(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        json: &str,
-    ) -> Result<String, HwpError> {
-        let seed = self.table_position_seed(section_idx, parent_para_idx, control_idx, json);
-        let Some(seed) = seed else {
-            return self.set_table_properties_apply(section_idx, parent_para_idx, control_idx, json);
-        };
-        let was = std::mem::replace(&mut self.batch_mode, true);
-        let result = self.set_table_properties_apply(section_idx, parent_para_idx, control_idx, json);
-        self.batch_mode = was;
-        if result.is_err() || !self.publish_cell_format_window(seed, true, 0) {
-            self.paginate_if_needed();
-        }
-        result
-    }
-
-    /// 같은 앵커의 자리를 바꾸는 표 속성인지 — 그렇다면 바꾸기 전 쪽의 행 창 씨앗(표 첫 칸).
-    fn table_position_seed(
-        &self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        props_json: &str,
-    ) -> Option<crate::document_core::table_window::RowTail> {
-        self.anchored_table_position_props(section_idx, parent_para_idx, control_idx, props_json).then_some(())?;
-        self.cell_format_seed(section_idx, parent_para_idx, control_idx, 0)
-    }
-
     /// [hwpx-cowork] 2026-11-29 표 가로 자리(가로 정렬·간격·기준)만 바꾸는 표 속성이고, 그 표가 위아래 배치(글자처럼 취급 아님)인가.
     pub(crate) fn anchored_table_position_props(
         &self,
@@ -4809,7 +4653,8 @@ impl DocumentCore {
         Some(())
     }
 
-    fn set_table_properties_apply(
+    /// 표 속성을 수정한다 (네이티브).
+    pub fn set_table_properties_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -4861,12 +4706,17 @@ impl DocumentCore {
         }
         // [#7606] 넘긴 키가 바꾼 attr 비트. raw_ctrl_data FLAGS 에는 이 비트만 옮긴다.
         let mut touched_attr: u32 = 0;
+        let mut reseated = false;
         if let Some(v) = json_bool(json, "treatAsChar") {
             if v {
                 table.attr |= 0x01;
             } else {
                 table.attr &= !0x01;
             }
+            // [hwpx-cowork] 2026-12-26 줄에 앉던 표가 떠나거나 떠 있던 표가 줄에 앉으면 그 문단의 줄도, 파일에 적는 표 높이(글자처럼 = 온 표, 떠 있으면 첫 조각)도 옛것이 아니다. 그대로 저장하면 다시 연 조판이 줄 높이를
+            // 표의 높이로 믿어 뒤 문단이 밀린다(한/글 2022 에서 같은 손질: 표 28,800 · 줄 28,800, 우리 저장본은 앞 조각의 12,201). 떠 있는 표를 새 길로 놓는 문서에서만 한다.
+            reseated = table.common.treat_as_char != v;
+            table.reshaped |= reseated;
             table.common.treat_as_char = v;
             touched_attr |= 0x01;
         }
@@ -5228,7 +5078,8 @@ impl DocumentCore {
             }
         }
 
-        if (caption_created || caption_changed)
+        if reseated
+            || (caption_created || caption_changed)
             && self
                 .get_table_mut(section_idx, parent_para_idx, control_idx)?
                 .common
@@ -6148,6 +5999,12 @@ mod tests {
         assert_eq!(tbl.hancom_column_boundaries_hu(), Some(vec![0, 15000, 20000, 40000]));
     }
 
+    /// 문단 `from` 부터가 한 단에 그려졌을 때의 (첫 줄, 끝 줄) 위끝.
+    fn seats_from(paragraphs: &[crate::model::paragraph::Paragraph], from: usize) -> std::collections::BTreeMap<usize, (i32, i32)> {
+        let own = paragraphs.iter().enumerate().skip(from);
+        own.filter_map(|(at, para)| Some((at, (para.line_segs.first()?.vertical_pos, para.line_segs.last()?.vertical_pos)))).collect()
+    }
+
     /// [hwpx-cowork] E1 e: 문단 기준 떠 있는 표를 세로로 옮긴 뒤의 앵커·오프셋 — 한/글 2022 저장본
     /// (문단 12개 각 한 줄 1,000 + 줄 간격 600, 표는 문단 10·오프셋 0).
     #[test]
@@ -6184,7 +6041,7 @@ mod tests {
         ];
         for (delta, anchor, offset) in cases {
             assert_eq!(
-                DocumentCore::floating_table_anchor_after_move(&paragraphs, &DocumentCore::stored_line_pitches(&paragraphs), &docinfo, None, 10, delta),
+                DocumentCore::floating_table_anchor_after_move(&paragraphs, &DocumentCore::stored_line_pitches(&paragraphs), &docinfo, None, 10, delta, &Default::default()),
                 (anchor, offset),
                 "delta {delta}"
             );
@@ -6192,9 +6049,9 @@ mod tests {
         // 쪽의 첫 줄이 있는 문단 앞으로는 넘어가지 않는다(쪽 경계 넘기는 미실측).
         let mut paged = paragraphs.clone();
         paged[8].line_segs[0].tag = LineSeg::TAG_FIRST_LINE_OF_PAGE;
-        assert_eq!(DocumentCore::floating_table_anchor_after_move(&paged, &DocumentCore::stored_line_pitches(&paged), &docinfo, None, 10, -4500), (8, -1300));
+        assert_eq!(DocumentCore::floating_table_anchor_after_move(&paged, &DocumentCore::stored_line_pitches(&paged), &docinfo, None, 10, -4500, &Default::default()), (8, -1300));
         // 구역 첫 문단 위로는 오프셋 0 에서 멈춘다(한/글 hangul-anchor2-mouse-two −160 px → 문단 0 + 0).
-        assert_eq!(DocumentCore::floating_table_anchor_after_move(&paragraphs, &DocumentCore::stored_line_pitches(&paragraphs), &docinfo, None, 10, -20000), (0, 0));
+        assert_eq!(DocumentCore::floating_table_anchor_after_move(&paragraphs, &DocumentCore::stored_line_pitches(&paragraphs), &docinfo, None, 10, -20000, &Default::default()), (0, 0));
     }
 
     /// [hwpx-cowork] E1 e: 아래로 쪽 끝을 넘지 않는다 — seed-pagedown(한/글 재저장 줄 자리), 마우스 끌기
@@ -6220,7 +6077,7 @@ mod tests {
         let pitches = DocumentCore::stored_line_pitches(&paragraphs);
         let docinfo = DocInfo::default();
         let body = Some(65764);
-        let run = |delta| DocumentCore::floating_table_anchor_after_move(&paragraphs, &pitches, &docinfo, body, 37, delta);
+        let run = |delta| DocumentCore::floating_table_anchor_after_move(&paragraphs, &pitches, &docinfo, body, 37, delta, &seats_from(&paragraphs, 0));
         assert_eq!(run(1955), (38, 355));
         assert_eq!(run(3909), (39, 709));
         // 문단 40(줄 64,000–65,600)이 1쪽 마지막 — 그 아래로는 문단 41 로 가지 않는다.
@@ -6228,7 +6085,7 @@ mod tests {
         assert_eq!(run(16300).0, 40);
         // 본문 높이를 모르면(쪽 정보 없음) 예전처럼 이어 붙인다.
         assert_eq!(
-            DocumentCore::floating_table_anchor_after_move(&paragraphs, &pitches, &docinfo, None, 37, 16300).0,
+            DocumentCore::floating_table_anchor_after_move(&paragraphs, &pitches, &docinfo, None, 37, 16300, &seats_from(&paragraphs, 0)).0,
             47
         );
     }
@@ -6270,7 +6127,7 @@ mod tests {
             (-10432, 0, 0),
         ] {
             assert_eq!(
-                DocumentCore::floating_table_anchor_after_move(&two, &DocumentCore::stored_line_pitches(&two), &docinfo, None, 4, delta),
+                DocumentCore::floating_table_anchor_after_move(&two, &DocumentCore::stored_line_pitches(&two), &docinfo, None, 4, delta, &seats_from(&two, 0)),
                 (anchor, offset),
                 "two tables delta {delta}"
             );
@@ -6295,7 +6152,7 @@ mod tests {
             (4480, 8, 2880),
         ] {
             assert_eq!(
-                DocumentCore::floating_table_anchor_after_move(&spaced, &DocumentCore::stored_line_pitches(&spaced), &docinfo, None, 7, delta),
+                DocumentCore::floating_table_anchor_after_move(&spaced, &DocumentCore::stored_line_pitches(&spaced), &docinfo, None, 7, delta, &seats_from(&spaced, 0)),
                 (anchor, offset),
                 "spacing delta {delta}"
             );

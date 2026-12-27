@@ -36,14 +36,13 @@ fn opened(texts: &[&str], edit: impl FnOnce(&mut Table)) -> (DocumentCore, usize
         p.line_segs.iter_mut().for_each(|seg| seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY);
     }
     let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-    core.set_table_route(1);
-    assert!(core.laid_by_record(0, para, control));
+    assert!(core.measured_sections[0].get_measured_table(para, control).is_some_and(|measured| measured.whole.is_some()));
     (core, para, control)
 }
 /// 지금 글로 짠 칸의 줄. 저장할 때 떼는 표지는 떼고.
 fn laid(core: &DocumentCore, para: usize, control: usize) -> Vec<(u32, Vec<LineRec>)> {
     let tables = core.record_tables(0).unwrap();
-    let whole = &tables.get(para, control).unwrap().as_ref().unwrap().whole;
+    let whole = &tables.get(para, control).unwrap().1.whole;
     let lines = |list: &ListPiece| {
         let built = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
         list.lines.iter().map(|line| LineRec { tag: line.tag & !built, ..*line }).collect()
@@ -73,12 +72,11 @@ fn an_edited_cell_is_saved_with_the_lines_of_its_record() {
             );
             assert_eq!((row.vertical_pos, row.column_start, row.segment_width, row.tag), (line.y, line.x, line.w, line.tag));
         }
-        again.set_table_route(1);
         assert_eq!(laid(&again, para, control), want);
     }
 }
 
-/// 고치지 않은 표와, 고쳤더라도 옛 길인 표는 계획이 비어 있어 저장이 지금까지의 길을 지난다.
+/// 고치지 않은 표는 계획이 비어 있어 파일의 줄이 그대로 나간다.
 #[test]
 fn nothing_is_written_for_a_table_with_the_lines_of_the_file() {
     let (mut core, para, control) = opened(&["가나다", LONG], |_| {});
@@ -86,10 +84,7 @@ fn nothing_is_written_for_a_table_with_the_lines_of_the_file() {
     for target in [SaveTarget::Hwpx, SaveTarget::Hwp] {
         assert!(core.record_writes(target).is_empty());
     }
-    core.set_table_route(0);
     assert!(core.export_hwpx_native().unwrap() == on);
-    core.insert_text_in_cell_native(0, para, control, 0, 0, 0, LONG).unwrap();
-    assert!(core.record_writes(SaveTarget::Hwpx).is_empty());
 }
 
 /// 줄 하나만 고친 칸은 그 칸의 줄만 적는다. 원래 줄이 없던 문단은 HWPX 에 계속 줄을 적지 않는다.
@@ -121,7 +116,6 @@ fn a_paragraph_rebuilt_at_load_is_saved_with_its_lines() {
         let mut again = DocumentCore::from_bytes(&bytes).unwrap();
         let table = table_of(&again.document, para, control);
         assert_eq!((table.cells[1].paragraphs[0].line_segs.len(), table.common.height), (want[1].1.len(), height));
-        again.set_table_route(1);
         assert_eq!(laid(&again, para, control), want);
     }
 }
@@ -140,7 +134,7 @@ fn the_saved_height_is_the_height_of_the_first_piece() {
     let pieces = [first, second];
     let shown: Vec<_> = pieces.iter().map(|record| Shown { page: None, record, caption: None }).collect();
     let mut out = Vec::new();
-    let root = (0, para, control);
+    let root = Root::Body(0, para, control);
     Planner { drops_built: true, root, marked: false, out: &mut out }.table(
         table_of(&core.document, para, control),
         &shown,
@@ -206,20 +200,15 @@ fn a_negative_cell_margin_goes_back_to_the_file() {
     core.paginate();
     let want = laid(&core, para, control);
     let heights = |core: &DocumentCore| {
-        core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.table.record.piece.h
+        core.record_tables(0).unwrap().get(para, control).unwrap().1.whole.table.record.piece.h
     };
     let height = heights(&core);
     for bytes in [core.export_hwpx_native().unwrap(), core.export_hwp_with_adapter().unwrap()] {
         let mut again = DocumentCore::from_bytes(&bytes).unwrap();
         let padding = table_of(&again.document, para, control).cells[0].hangul_padding();
         assert_eq!((padding.left, padding.top, padding.bottom), (100, -1, -5));
-        again.set_table_route(1);
         assert_eq!((laid(&again, para, control), heights(&again)), (want.clone(), height));
     }
-    core.set_table_route(0);
-    let again = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-    let padding = table_of(&again.document, para, control).cells[0].hangul_padding();
-    assert_eq!((padding.left, padding.top, padding.bottom), (100, 0, 0));
 }
 
 /// 캡션 글을 고치면 캡션의 줄도 기록의 것이고, 자란 표가 놓인 본문 줄과 뒤 문단의 자리도 함께 간다.
@@ -235,7 +224,7 @@ fn a_caption_and_the_host_row_follow_the_record() {
         });
     });
     let whole = |core: &DocumentCore| {
-        core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.clone()
+        core.record_tables(0).unwrap().get(para, control).unwrap().1.whole.clone()
     };
     // 본문 줄이 표 높이를 담은 파일의 줄이 되게 맞춰 둔다.
     let (body, outer) = (whole(&core).table.record.piece.h, whole(&core).size.1);
@@ -281,24 +270,22 @@ fn a_caption_and_the_host_row_follow_the_record() {
 /// 칸 글을 고치면 캡션 든 표도 화면의 본문 줄이 함께 자란다 — 저장본을 다시 연 화면과 같게. 꺼진 길은 지금처럼 그대로 둔다.
 #[test]
 fn the_live_host_row_of_a_captioned_table_grows_with_it() {
-    let grown = |route: u16| {
+    let grown = || {
         let (mut core, para, control) = opened(&["가나다"], |table| {
             table.caption = Some(Caption { direction: CaptionDirection::Left, width: 5_000, spacing: 850, ..Default::default() });
         });
-        let whole = core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.clone();
+        let whole = core.record_tables(0).unwrap().get(para, control).unwrap().1.whole.clone();
         let height = whole.size.1;
-        let seg = LineSeg { line_height: height, text_height: height, baseline_distance: 900, tag: 393_216, ..Default::default() };
+        let seg = LineSeg { line_height: height, text_height: height, baseline_distance: 900, segment_width: 42_000, tag: 393_216 | LineSeg::TAG_IMPLEMENTATION_PROPERTY | LineSeg::TAG_FILE_LINE, ..Default::default() };
         core.document.sections[0].paragraphs[para].line_segs = vec![seg];
         table_at(&mut core, para, control).common.height = whole.table.record.piece.h as u32;
-        core.set_table_route(route);
         core.insert_text_in_cell_native(0, para, control, 0, 0, 1, LONG).unwrap();
         (core.document.sections[0].paragraphs[para].line_segs[0].text_height - height, core, para, control)
     };
-    let (delta, core, para, control) = grown(1);
-    let now = core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.size.1;
+    let (delta, core, para, control) = grown();
+    let now = core.record_tables(0).unwrap().get(para, control).unwrap().1.whole.size.1;
     let row = core.document.sections[0].paragraphs[para].line_segs[0].text_height;
     assert!(delta > 0 && row == now, "{delta} {row} {now}");
-    assert_eq!(grown(0).0, 0);
 }
 
 /// 비율 줄 간격은 표가 든 줄의 높이로 정해진다(한/글 2022, 공개 문서 `issue8733` 의 160% 문단: 줄 21,882 → 간격 13,128). 그 값이던 줄만 새 높이의
@@ -307,7 +294,7 @@ fn the_live_host_row_of_a_captioned_table_grows_with_it() {
 fn the_host_row_keeps_its_percent_spacing() {
     let (core, para, control) = opened(&["가나다"], |_| {});
     let mut paragraphs = core.document.sections[0].paragraphs.clone();
-    let spacing = |_: &Paragraph, height: i32| Some(height / 4 * 60 / 100 * 4);
+    let spacing = |height: i32| height / 4 * 60 / 100 * 4;
     let Control::Table(table) = &paragraphs[para].controls[control] else { panic!("표가 아니다") };
     let around = i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
     let old = table.common.height as i32 + around;
@@ -322,47 +309,12 @@ fn the_host_row_keeps_its_percent_spacing() {
         };
         paragraphs[para].line_segs = vec![row(0, old, gap)];
         paragraphs[para + 1].line_segs = vec![row(old + gap, 1_000, 600)];
-        fit_host_row(&mut paragraphs, (para, control), 21_882 - around, 0, None, false, Shift::Saved, spacing).unwrap();
+        assert!(fit_host_row(&mut paragraphs, (para, control), 21_882 - around, 0, None, false, |_, _, band| (band, Some(spacing(band)))));
         (paragraphs[para].line_segs[0].line_spacing, paragraphs[para + 1].line_segs[0].vertical_pos)
     };
-    let same = spacing(&core.document.sections[0].paragraphs[para], old).unwrap();
+    let same = spacing(old);
     assert_eq!(fit(same), (13_128, 21_882 + 13_128));
     assert_eq!(fit(same + 8), (same + 8, 21_882 + same + 8));
-}
-
-/// 표가 놓인 본문 문단에 글을 치면 표는 옛 길로 가고 그 줄도 끈 길의 높이로 지어진다. 그 글을 지우면 새 길로 돌아오고 줄은 기록의 높이가 된다. 옛 측정과 높이가
-/// 다른 표(음수 여백)로 본다. 얹은 크기는 남지 않는다.
-#[test]
-fn an_edited_host_line_is_built_with_the_height_of_its_route() {
-    let (mut core, para, control) = opened(&["가나다"], |_| {});
-    let cell = &mut table_at(&mut core, para, control).cells[0];
-    cell.set_apply_inner_margin(true);
-    (cell.padding, cell.height) = (Padding::default(), 0);
-    cell.as_hangul.padding = Padding { top: -100, bottom: -200, ..Default::default() };
-    core.recompose_section(0);
-    core.paginate();
-    let whole = core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.clone();
-    assert_eq!(whole.table.record.piece.h, 700);
-    // 표보다 작은 글자여야 줄 높이가 표의 것이다.
-    for shape in &mut core.document.doc_info.char_shapes {
-        shape.base_size = 100;
-    }
-    core.rebuild_resolved_styles();
-    let row = |core: &DocumentCore| core.document.sections[0].paragraphs[para].line_segs.iter().map(|seg| seg.text_height).max().unwrap();
-    core.insert_text_native(0, para, 0, "가").unwrap();
-    let beside_text = row(&core);
-    assert!(core.record_tables(0).unwrap().get(para, control).unwrap().is_err());
-    assert!(table_of(&core.document, para, control).seat.get().is_none());
-    core.delete_text_native(0, para, 0, 1).unwrap();
-    let alone = row(&core);
-    let now = core.record_tables(0).unwrap().get(para, control).unwrap().as_ref().unwrap().whole.size.1;
-    assert!(table_of(&core.document, para, control).seat.get().is_none());
-    assert_eq!(alone, now);
-    core.set_table_route(0);
-    core.insert_text_native(0, para, 0, "가").unwrap();
-    let off = row(&core);
-    assert_eq!(beside_text, off);
-    assert!(off > alone, "{off} {alone}");
 }
 
 /// 새 길 표에서 흐름이 바뀌었는지는 새로 짠 칸으로 답한다. 끝 줄에 글자가 들어가도 줄이 늘지 않으면 그대로, 줄이 늘면 바뀐 것이다.
@@ -435,7 +387,7 @@ fn every_command_that_reshapes_a_table_says_so_and_undo_takes_it_back() {
         assert!(table_of(&core.document, para, control).reshaped, "{name}");
         // 저장본의 표 높이 = 화면의 높이.
         let tables = core.record_tables(0).unwrap();
-        let want = tables.get(para, control).unwrap().as_ref().unwrap().whole.table.record.piece.h;
+        let want = tables.get(para, control).unwrap().1.whole.table.record.piece.h;
         let again = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
         assert_eq!(table_of(&again.document, para, control).common.height, want as u32, "{name}: 표 높이");
         core.restore_snapshot_native(before).unwrap();

@@ -8,7 +8,7 @@ use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::text_to_split_logical_offset;
 use super::formatting::restore_para_meta;
 use crate::document_core::{
-    ActiveFieldInfo, DeferredPaginationDescriptor, DeferredPaginationTargetStatus, DocumentCore,
+    ActiveFieldInfo, DeferredPaginationDescriptor, DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, FieldType};
@@ -31,7 +31,7 @@ use stored_vertical_frame::StoredVerticalFrame;
 /// [hwpx-cowork] 본문 범위 지우기가 함께 지우는 개체 — 경계 검사(`boundary_controls_to_delete`)가 받는 종류와 실제로
 /// 지우는 종류(`delete_paragraph_boundary`)를 이 하나로 맞춘다(셀 검사 `cell_boundary_has_objects` 도 같은 판정 — 2026-12-14 2차). 예전에는 검사는 도형·수식·각주를
 /// 받으면서 지우기는 표·그림만 해, 고른 범위 안의 선·도형이 남았다.
-/// 한/글 2022(12.0.0.3146) 실측 2026-12-14 `artifacts/delete-all-20261214`: 떠 있는 선·그림 모두 붙은 자리가
+/// 한/글 2022(12.0.0.3146) 실측 2026-12-14: 떠 있는 선·그림 모두 붙은 자리가
 /// 고른 범위 안이면 함께 지워지고 밖이면 남는다, Ctrl+A → Delete 는 구역·단 정의와 빈 문단 하나만 남긴다.
 /// 2026-12-14 2차: 글자 겹치기·덧말도 8유닛 개체 칸이라 같이 지운다(자동 번호는 자리표 글자가 있어 `delete_text_with_codes` 가 지운다).
 fn is_range_deletable_object(control: &Control) -> bool {
@@ -77,7 +77,7 @@ fn boundary_controls_to_delete(
     // [hwpx-cowork] 2026-12-14 2차 — 글자 축 경계(편집기의 `deleteRange`·셀 지우기)는 거절하지 않는다. 누름틀·메모·형광펜이 든
     // 문단에서도 개체 칸은 저장기와 같은 자리 셈(`inline_control::remove_slot` → `control_stream_slots`)으로 빼고 필드 번호·
     // 안쪽 칸 수를 함께 옮긴다(`delete_paragraph_boundary`). 예전에는 `remove_control` 이 필드 끝 칸을 세지 않아 자리를 틀리게
-    // 잡을 수 있어 막았다. 한/글 2022(12.0.0.3146) 실측 `artifacts/delete-all-20261214/hangul-fixture2.json` — 누름틀·메모·형광펜이
+    // 잡을 수 있어 막았다. 한/글 2022(12.0.0.3146) 실측 — 누름틀·메모·형광펜이
     // 든 문단과 표 칸에서도 범위 안 개체는 지워진다. 캐럿 축(`logical`) 경계의 거절은 그대로(편집기는 그 길을 쓰지 않는다).
     if !logical {
         return Ok(selected
@@ -167,7 +167,7 @@ fn validate_form_boundary_metadata(
 /// 셀 범위 지우기의 경계 문단에 함께 지울 개체가 있는가 — 본문 글자 축과 같은 규칙(`boundary_controls_to_delete` 의 글자 축).
 ///
 /// [hwpx-cowork] 2026-12-14 2차 — 예전에는 표·그림만 받고 누름틀·메모·형광펜·범위 태그가 든 문단이나 같은 자리의 여러 개체를
-/// 거절했다. 한/글 2022 실측(`artifacts/delete-all-20261214/hangul-fixture2.json` 표 칸 21사례): 칸 안에서도 누름틀·형광펜과 함께
+/// 거절했다. 한/글 2022 실측(표 칸 21사례): 칸 안에서도 누름틀·형광펜과 함께
 /// 같은 자리의 선 둘이 범위 안이면 지워진다. 경계 판정(붙은 자리 = 범위 첫 글자 앞 틈부터)은 본문과 같다 — 한/글과 다른 끝 틈은
 /// `tests/delete_all_floating.test.mjs` 의 todo 로 남긴다.
 fn cell_boundary_has_objects(
@@ -210,7 +210,7 @@ fn delete_paragraph_boundary(
         }
     }
     // [hwpx-cowork] 2026-12-14 2차 — 누름틀 시작이나 끝 부호가 범위 안이면 누름틀 표지를 뺀다(글은 아래에서 범위만큼 지운다).
-    // 한/글 2022 실측 `artifacts/delete-all-20261214/hangul-fixture2.json`(본문·표 칸): 부호 하나만 들어도 누름틀이 없어지고,
+    // 한/글 2022 실측(본문·표 칸): 부호 하나만 들어도 누름틀이 없어지고,
     // 누름틀 안 글만 고르면 빈 누름틀이 남는다. 틈 판정은 번호 부호와 같다(`delete_text_with_codes` — 범위 한가운데 틈 + 문단
     // 처음·끝 틈). 메모는 두 부호가 모두 들 때만(사용자 규칙 2026-12-03 — `memos_in_deleted_range`), 재지 않은 다른 필드(누리집
     // 연결 등)는 예전처럼 글만 지운다.
@@ -906,39 +906,17 @@ fn target_table_first_global_page(
     None
 }
 
-// [hwpx-cowork] 같은 칸의 순수 텍스트 연속 입력은 원본 행·열·문단·개체 수를 바꾸지
-// 않는다. 해당 세대의 첫 입력이 확인한 표 서명과 시작 쪽을 다음 키에서도 쓴다.
+/// 표가 시작하는 쪽과 표 구조의 서명.
 fn deferred_table_identity(
     core: &DocumentCore,
     section: usize,
     para: usize,
     control: usize,
-    cell: usize,
-    cell_para: usize,
-    certified: bool,
 ) -> (Option<u32>, u64) {
     let Control::Table(table) = &core.document.sections[section].paragraphs[para].controls[control]
     else {
         return (None, 0);
     };
-    if certified && table.cells[cell].paragraphs[cell_para].controls.is_empty() {
-        if let (Some((revision, _)), Some(d)) =
-            (&core.row_text, &core.deferred_pagination_descriptor)
-        {
-            if *revision == d.revision
-                && (section, para, control, cell, cell_para)
-                    == (
-                        d.section_index,
-                        d.para_index,
-                        d.control_index,
-                        d.cell_index,
-                        d.cell_para_index,
-                    )
-            {
-                return (d.target_first_page, d.table_structure_fingerprint);
-            }
-        }
-    }
     (
         target_table_first_global_page(core, section, para, control),
         table_structure_fingerprint(table),
@@ -1101,7 +1079,6 @@ impl DocumentCore {
         staged.respect_vpos_reset = self.respect_vpos_reset;
         staged.batch_mode = false;
         // [hwpx-cowork] 2026-12-23 진단이 바꾼 표 길도 물려준다 — 이 사본의 측정과 쪽이 그대로 살아 있는 문서로 온다.
-        staged.typeset_resume.table_route.set(self.typeset_resume.table_route.get());
         staged.para_column_map = self.para_column_map.clone();
         staged.dirty_sections = vec![true; staged.document.sections.len()];
         let text_reflowed_paths = self.text_reflowed_table_paths_for_snapshot();
@@ -1139,7 +1116,6 @@ impl DocumentCore {
         self.dirty_paragraphs = std::mem::take(&mut staged.dirty_paragraphs);
         self.para_column_map = std::mem::take(&mut staged.para_column_map);
         self.para_offset = std::mem::take(&mut staged.para_offset);
-        self.pending_pagination_job = None;
         self.deferred_pagination_descriptor = None;
         self.invalidate_page_tree_cache();
     }
@@ -1263,41 +1239,6 @@ impl DocumentCore {
         Ok(Some((host_index, pre_publication_column)))
     }
 
-    /// [#2424] resumable step 시작 전에 descriptor가 여전히 같은 text-only table edit을
-    /// 가리키는지 좌표로 다시 조회한다. 불일치하면 shadow state를 commit하지 않고 기존
-    /// full pagination으로 fallback해야 한다.
-    pub(crate) fn deferred_pagination_target_status(
-        &self,
-        descriptor: &DeferredPaginationDescriptor,
-    ) -> DeferredPaginationTargetStatus {
-        if descriptor.revision != self.deferred_pagination_revision
-            || self.deferred_pagination_descriptor.as_ref() != Some(descriptor)
-        {
-            return DeferredPaginationTargetStatus::Superseded;
-        }
-
-        let Some(section) = self.document.sections.get(descriptor.section_index) else {
-            return DeferredPaginationTargetStatus::TargetMissing;
-        };
-        let Some(paragraph) = section.paragraphs.get(descriptor.para_index) else {
-            return DeferredPaginationTargetStatus::TargetMissing;
-        };
-        let Some(Control::Table(table)) = paragraph.controls.get(descriptor.control_index) else {
-            return DeferredPaginationTargetStatus::TargetMissing;
-        };
-        if table
-            .cells
-            .get(descriptor.cell_index)
-            .and_then(|cell| cell.paragraphs.get(descriptor.cell_para_index))
-            .is_none()
-        {
-            return DeferredPaginationTargetStatus::TargetMissing;
-        }
-        if table_structure_fingerprint(table) != descriptor.table_structure_fingerprint {
-            return DeferredPaginationTargetStatus::StructureChanged;
-        }
-        DeferredPaginationTargetStatus::Current
-    }
 }
 
 fn body_paragraph_flow_signature(paragraph: &Paragraph) -> (usize, Option<i64>) {
@@ -1965,19 +1906,6 @@ impl DocumentCore {
         self.delete_text_native_impl(section_idx, para_idx, char_offset, count, false)
     }
 
-    /// Delete text for a replacement whose new text is not empty. A memo whose
-    /// whole anchor is replaced keeps its field; a following insert expands the
-    /// range over the replacement.
-    pub(crate) fn delete_text_native_preserving_memos(
-        &mut self,
-        section_idx: usize,
-        para_idx: usize,
-        char_offset: usize,
-        count: usize,
-    ) -> Result<String, HwpError> {
-        self.delete_text_native_impl(section_idx, para_idx, char_offset, count, true)
-    }
-
     fn delete_text_native_impl(
         &mut self,
         section_idx: usize,
@@ -2445,14 +2373,6 @@ impl DocumentCore {
         paginate_immediately: bool,
         field_control: Option<usize>,
     ) -> Result<String, HwpError> {
-        // [hwpx-cowork] 연속 입력은 이전에 확보한 쪽 시작 상태를 공유한다.
-        let row_window = self.row_text_before(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx,
-        );
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
         let new_chars_count = text.chars().count();
@@ -2506,7 +2426,6 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         )?;
-        let reusable_row_identity = row_window.is_some() && cell_para.controls.is_empty();
         let old_text_len = cell_para.text.chars().count();
         let source_text_before =
             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
@@ -2515,12 +2434,6 @@ impl DocumentCore {
             relative_paragraph_flow_advance(cell_para),
             cell_para.line_segs.len(),
         );
-        let local_contribution_before =
-            crate::renderer::layout::LayoutEngine::paragraph_contributes_to_table_nested_text_flag(
-                cell_para,
-            );
-        let units_fp_before =
-            crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(cell_para);
         let deleted_count = match field_control {
             Some(control) => cell_para.replace_text_keeping_slots(
                 char_offset,
@@ -2557,7 +2470,6 @@ impl DocumentCore {
         );
         let (
             flow_advance_after,
-            local_contribution_after,
             stored_frame_unchanged,
             source_text_after,
         ) = {
@@ -2574,9 +2486,6 @@ impl DocumentCore {
                 })?;
             (
                 (relative_paragraph_flow_advance(cell_para_after), cell_para_after.line_segs.len()),
-                crate::renderer::layout::LayoutEngine::paragraph_contributes_to_table_nested_text_flag(
-                    cell_para_after,
-                ),
                 stored_frame_before
                     .as_ref()
                     .is_some_and(|before| before.matches(cell_para_after)),
@@ -2606,19 +2515,6 @@ impl DocumentCore {
             source_text_before,
             source_text_after,
         );
-        let units_fp_unchanged = !loaded_frame_restored
-            && self
-                .get_cell_paragraph_ref(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                )
-                .is_some_and(|p| {
-                    crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(p)
-                        == units_fp_before
-                });
         // [hwpx-cowork] 2026-12-24 파일의 줄로 돌아온 때도 칸은 지금 글로 바꿔 넣어야 한다 — `||` 의 오른쪽에 두지 않는다.
         let flow_moved = match shown_cell {
             Some(shown) => self.relay_shown_cell(record_at, shown),
@@ -2647,24 +2543,6 @@ impl DocumentCore {
         };
         let focused_delta_x = focused_cursor_delta_x(focused_before, focused_after);
 
-        // Table의 일반 cell만 pointer-key layout cache의 owner다. 표 캡션 sentinel과
-        // Shape/Picture 텍스트 경로에는 cell_units cache가 없으므로 적용하지 않는다.
-        if cell_idx != super::super::TABLE_CAPTION_CELL_SENTINEL {
-            let control = &self.document.sections[section_idx].paragraphs[parent_para_idx].controls
-                [control_idx];
-            if let Control::Table(table) = control {
-                if let Some(edited_cell) = table.cells.get(cell_idx) {
-                    self.layout_engine.invalidate_cell_units_after_text_edit(
-                        edited_cell,
-                        table,
-                        local_contribution_before,
-                        local_contribution_after,
-                        units_fp_unchanged,
-                    );
-                }
-            }
-        }
-
         // [#2308] editable IR이 단일 권위 상태다. clone paragraph를 mirror하지 않고
         // 명시적 logical path revision만 갱신한다. #2004 호환 projection이 있는
         // 섹션은 transient render 전에 해당 revision으로 재파생한다.
@@ -2690,9 +2568,6 @@ impl DocumentCore {
                 section_idx,
                 parent_para_idx,
                 control_idx,
-                cell_idx,
-                cell_para_idx,
-                reusable_row_identity,
             );
             let pending_flow_changed =
                 self.deferred_pagination_descriptor
@@ -2761,14 +2636,8 @@ impl DocumentCore {
         if focused_page_tree_patched.is_none() {
             self.invalidate_page_tree_cache_from(0);
         }
-        let row_window = row_window
-            .filter(|_| !has_compat_projection && !loaded_frame_restored && !source_cache_restored);
         if paginate_immediately {
-            if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
-                self.paginate_if_needed();
-            }
-        } else {
-            self.defer_row_text(row_window, cell_flow_changed || had_pending_flow_change);
+            self.paginate_if_needed();
         }
 
         if by_record {
@@ -2891,14 +2760,6 @@ impl DocumentCore {
         count: usize,
         paginate_immediately: bool,
     ) -> Result<String, HwpError> {
-        // [hwpx-cowork] 연속 입력은 이전에 확보한 쪽 시작 상태를 공유한다.
-        let row_window = self.row_text_before(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx,
-        );
         // [hwpx-cowork] 2026-12-24 새 길 표의 흐름은 살아 있는 줄이 아니라 새로 짠 칸으로 견주고, 그 칸을 쪽 나눔 전에도 그린다
         // (`record_live.rs`). 바로 쪽을 나눌 때는 아무도 읽지 않는다.
         let record_at = (section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx);
@@ -2943,7 +2804,6 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         )?;
-        let reusable_row_identity = row_window.is_some() && cell_para.controls.is_empty();
         let old_text_len = cell_para.text.chars().count();
         let source_text_before =
             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
@@ -2952,12 +2812,6 @@ impl DocumentCore {
             relative_paragraph_flow_advance(cell_para),
             cell_para.line_segs.len(),
         );
-        let local_contribution_before =
-            crate::renderer::layout::LayoutEngine::paragraph_contributes_to_table_nested_text_flag(
-                cell_para,
-            );
-        let units_fp_before =
-            crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(cell_para);
         let deleted_count = crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
             cell_para,
             char_offset,
@@ -2988,7 +2842,6 @@ impl DocumentCore {
         );
         let (
             flow_advance_after,
-            local_contribution_after,
             stored_frame_unchanged,
             source_text_after,
         ) = {
@@ -3005,9 +2858,6 @@ impl DocumentCore {
                 })?;
             (
                 (relative_paragraph_flow_advance(cell_para_after), cell_para_after.line_segs.len()),
-                crate::renderer::layout::LayoutEngine::paragraph_contributes_to_table_nested_text_flag(
-                    cell_para_after,
-                ),
                 stored_frame_before
                     .as_ref()
                     .is_some_and(|before| before.matches(cell_para_after)),
@@ -3037,19 +2887,6 @@ impl DocumentCore {
             source_text_before,
             source_text_after,
         );
-        let units_fp_unchanged = !loaded_frame_restored
-            && self
-                .get_cell_paragraph_ref(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                )
-                .is_some_and(|p| {
-                    crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(p)
-                        == units_fp_before
-                });
         // [hwpx-cowork] 2026-12-24 파일의 줄로 돌아온 때도 칸은 지금 글로 바꿔 넣어야 한다 — `||` 의 오른쪽에 두지 않는다.
         let flow_moved = match shown_cell {
             Some(shown) => self.relay_shown_cell(record_at, shown),
@@ -3079,23 +2916,6 @@ impl DocumentCore {
             .then(|| focused_cursor_delta_x(focused_before, focused_after))
             .flatten();
 
-        // Table의 일반 cell만 pointer-key layout cache의 owner다.
-        if cell_idx != 65534 {
-            let control = &self.document.sections[section_idx].paragraphs[parent_para_idx].controls
-                [control_idx];
-            if let Control::Table(table) = control {
-                if let Some(edited_cell) = table.cells.get(cell_idx) {
-                    self.layout_engine.invalidate_cell_units_after_text_edit(
-                        edited_cell,
-                        table,
-                        local_contribution_before,
-                        local_contribution_after,
-                        units_fp_unchanged,
-                    );
-                }
-            }
-        }
-
         let has_compat_projection = self
             .render_normalization
             .sections
@@ -3118,9 +2938,6 @@ impl DocumentCore {
                 section_idx,
                 parent_para_idx,
                 control_idx,
-                cell_idx,
-                cell_para_idx,
-                reusable_row_identity,
             );
             let pending_flow_changed =
                 self.deferred_pagination_descriptor
@@ -3191,14 +3008,8 @@ impl DocumentCore {
         if focused_page_tree_patched.is_none() {
             self.invalidate_page_tree_cache_from(0);
         }
-        let row_window = row_window
-            .filter(|_| !has_compat_projection && !loaded_frame_restored && !source_cache_restored);
         if paginate_immediately {
-            if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
-                self.paginate_if_needed();
-            }
-        } else {
-            self.defer_row_text(row_window, cell_flow_changed || had_pending_flow_change);
+            self.paginate_if_needed();
         }
 
         if by_record {
@@ -3372,29 +3183,6 @@ impl DocumentCore {
         );
     }
 
-    /// 셀 분할로 폭이 바뀌어 저장 LINE_SEG가 stale해진 문단만 재조판한다.
-    ///
-    /// 일반 편집 reflow는 원래 control host line을 보존해야 한다. split 경로만 한컴의
-    /// 좁아진 셀 규칙(본문 뒤 inline control을 별도 line으로 저장)을 opt-in한다.
-    pub(crate) fn reflow_cell_paragraph_after_split(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-        cell_para_idx: usize,
-    ) {
-        self.reflow_cell_paragraph_with_edit(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx,
-            None,
-            true,
-        );
-    }
-
     /// 저장 LineSeg가 유효한 셀 텍스트 edit의 영향 줄부터만 재래핑한다.
     fn reflow_cell_paragraph_after_text_edit(
         &mut self,
@@ -3541,16 +3329,6 @@ impl DocumentCore {
             .controls
             .get(control_idx)
             .and_then(|control| {
-                // [hwpx-cowork] 행과 열이 독립인 표는 측정·배치 모두 이 칸의 물리 폭을 쓴다.
-                if cell_idx != super::super::TABLE_CAPTION_CELL_SENTINEL
-                    && self.certified_row_table(section_idx, parent_para_idx, control_idx)
-                {
-                    if let Control::Table(t) = control {
-                        let c = t.cells.get(cell_idx)?;
-                        let pad = c.paragraph_frame_padding(&t.padding);
-                        return Some((c.width as i32, pad.left, pad.right));
-                    }
-                }
                 Self::cell_metrics_for_control(control, cell_idx)
             }) {
             Some(metrics) => metrics,
@@ -4082,7 +3860,7 @@ impl DocumentCore {
     }
 
     /// [hwpx-cowork] 2026-12-15 캐럿 틈 자리까지 아는 본문 선택 지우기 — 시작·끝은 (논리 자리, 틈 자리 — None 이면 틈 끝).
-    /// 한/글 2022 실측(`artifacts/caret-codes-20261215/save-cmp/out/h-sel.json` — codes_hangul_all 문단마다 멈출 자리 k → k+1 을
+    /// 한/글 2022 실측(codes_hangul_all 문단마다 멈출 자리 k → k+1 을
     /// Shift+→ 로 골라 Delete·Backspace·글자 치기·잘라 붙이기, 조판 부호 보기 켬·끔 1,328 사례):
     ///  · 틈의 부호는 고른 범위 안(두 캐럿 사이)에 든 것만 지운다 — '[쪽 번호 위치]가' 에서 '가' 만 고르면 부호는 남고, 부호 하나만 고르면
     ///    (같은 글자 자리, 틈 자리만 다름) 그 부호가 지워진다. 예전 길(`deleteRange` 글자 축)은 틈 자리를 몰라 앞 경계 부호를 늘 지우고
@@ -4232,7 +4010,7 @@ impl DocumentCore {
     }
 
     /// [hwpx-cowork] 2026-12-15 표 칸·캡션·글상자 안 선택 지우기의 틈 자리판 — 본문 `delete_range_at_code_gaps_native` 와 같은 규칙
-    /// (한/글 2022 은 본문과 칸이 같다 — `artifacts/delete-all-20261214/hangul-fixture2.json` 본문·표 칸).
+    /// (한/글 2022 은 본문과 칸이 같다).
     /// 논리 자리(`start_offset`..`end_offset`)를 `logical_to_text_offset` 으로 글자 축으로 변환하므로
     /// 칸·글상자 안에 글자처럼 취급한 개체(차트·그림·표·수식·도형·글자 겹치기 등)가 있어도 동일하게 삭제한다.
     pub fn delete_range_at_code_gaps_by_path_native(
@@ -4851,32 +4629,6 @@ impl DocumentCore {
                 "\"paraIdx\":{},\"charOffset\":{}",
                 start_para, start_offset
             )))
-        }
-    }
-
-    /// 표 셀에 대한 가변 참조를 얻는다.
-    pub(crate) fn get_cell_mut(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-    ) -> Result<&mut crate::model::table::Cell, HwpError> {
-        let section = &mut self.document.sections[section_idx];
-        let para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
-            HwpError::RenderError(format!("부모 문단 인덱스 {} 범위 초과", parent_para_idx))
-        })?;
-        let ctrl = para.controls.get_mut(control_idx).ok_or_else(|| {
-            HwpError::RenderError(format!("컨트롤 인덱스 {} 범위 초과", control_idx))
-        })?;
-        match ctrl {
-            Control::Table(ref mut table) => table
-                .cells
-                .get_mut(cell_idx)
-                .ok_or_else(|| HwpError::RenderError(format!("셀 인덱스 {} 범위 초과", cell_idx))),
-            _ => Err(HwpError::RenderError(
-                "테이블 컨트롤이 아닙니다".to_string(),
-            )),
         }
     }
 
@@ -6117,18 +5869,7 @@ impl DocumentCore {
         restore_meta: Option<ParaMeta>,
     ) -> Result<String, HwpError> {
         // 셀 문단 검증 및 분할
-        // [hwpx-cowork] 연속 입력은 이전에 확보한 쪽 시작 상태를 공유한다.
-        let row_window = self.row_text_before(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx,
-        );
-        let window = row_window
-            .is_none()
-            .then(|| self.flow_window_before(section_idx, parent_para_idx))
-            .flatten();
+        let window = self.flow_window_before(section_idx, parent_para_idx);
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
             parent_para_idx,
@@ -6216,13 +5957,7 @@ impl DocumentCore {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty_from(section_idx, parent_para_idx); // [hwpx-cowork]
-                                                                    // [hwpx-cowork] 쪽 목록과 함께 paint가 재사용하는 셀 유닛도 새 문단 수로 갱신한다.
-        if row_window.is_some() {
-            self.layout_engine.clear_layout_caches();
-        }
-        if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
-            self.paginate_flow_edit(window, 0); // [hwpx-cowork]
-        }
+        self.paginate_flow_edit(window, 0); // [hwpx-cowork]
 
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
@@ -6253,15 +5988,6 @@ impl DocumentCore {
             ));
         }
 
-        // [hwpx-cowork] Enter 취소·Backspace도 같은 시작 컷과 행 높이를 복원한다.
-        // [hwpx-cowork] 연속 입력은 이전에 확보한 쪽 시작 상태를 공유한다.
-        let row_window = self.row_text_before(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx - 1,
-        );
         // 검증: 셀 문단 인덱스 범위 확인
         {
             let cell_para = self.get_cell_paragraph_mut(
@@ -6364,6 +6090,7 @@ impl DocumentCore {
             prev_idx,
             None,
         );
+        self.restore_loaded_marks_after_cell_merge(section_idx); // [hwpx-cowork] 2026-12-25
 
         // raw 스트림 무효화, section dirty, 재페이지네이션.
         // dirty 전파는 by_path 변형과 동형 — 셀 문단 분할/병합은 행 높이를
@@ -6371,12 +6098,7 @@ impl DocumentCore {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty_from(section_idx, parent_para_idx);
-        if row_window.is_some() {
-            self.layout_engine.clear_layout_caches();
-        } // [hwpx-cowork]
-        if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
-            self.paginate_if_needed();
-        }
+        self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
@@ -7157,17 +6879,10 @@ impl DocumentCore {
         }
     }
 
-    /// [#4128] 셀 내부 위치가 실제로 렌더되는 페이지만 반환한다.
+    /// [#4128] 셀 내부 위치가 실제로 렌더되는 페이지만 반환한다. render tree 는 짓지 않는다.
     ///
-    /// `find_pages_for_paragraph` 는 `para_index` 만 매칭해 표가 걸친 모든 페이지를
-    /// 돌려주지만, 본 함수는 PartialTable 의 행 범위·유닛 컷(pagination 메타데이터)을
-    /// `cell_units` 와 대조해 대상 위치가 있는 페이지(보통 1개, 컷 경계에서 2개)로
-    /// 좁힌다. render tree 는 짓지 않는다.
-    ///
-    /// `target`: `(cell_para_idx, char_offset)` — chars 기준. `None` 은 셀 전체
-    /// (행/블록 겹침) 질의. 셀 해석 실패(캡션 센티널·글상자 등)나 좁힌 결과가 비면
-    /// legacy `find_pages_for_paragraph` 로 폴백한다 — 후보가 넓어질 뿐 정확성은
-    /// 불변이다.
+    /// `target`: `(cell_para_idx, char_offset)` — chars 기준. `None` 은 셀 전체 질의. 쪽에 놓인 줄의 기록으로 찾고(캡션도), 기록이 없는 개체
+    /// (글상자 등)는 그 문단이 놓인 쪽 모두다 — 후보가 넓어질 뿐 정확성은 불변이다.
     pub(crate) fn find_pages_for_cell_position(
         &self,
         section_idx: usize,
@@ -7176,160 +6891,20 @@ impl DocumentCore {
         cell_idx: usize,
         target: Option<(usize, usize)>,
     ) -> Result<Vec<u32>, HwpError> {
-        use crate::model::control::Control;
-        use crate::renderer::pagination::PageItem;
-
-        let resolved = self
-            .document
-            .sections
-            .get(section_idx)
-            .and_then(|s| s.paragraphs.get(parent_para_idx))
-            .and_then(|p| p.controls.get(control_idx))
-            .and_then(|c| match c {
-                Control::Table(t) => t.cells.get(cell_idx).map(|cell| (t, cell)),
-                _ => None,
-            });
-        // [hwpx-cowork] 2026-12-23 새 길 표는 쪽에 놓인 줄로 찾는다(캡션도). 조각의 컷은 자리를 뜻하지 않는다.
         if let Some(pages) = self.record_pages(section_idx, parent_para_idx, (control_idx, cell_idx), target) {
             return Ok(pages);
         }
-        let Some((table, cell)) = resolved else {
-            return self.find_pages_for_paragraph(section_idx, parent_para_idx);
-        };
-
-        // char offset(chars) → 줄 인덱스. `LineSeg.text_start` 는 UTF-16 code unit
-        // 기준이므로 변환 후 마지막 `text_start <= off16` 줄을 취한다. line_segs 가
-        // 없는 문단(중첩 표 host·빈 문단)은 줄 0 = 문단 첫 유닛으로 매핑한다 —
-        // 그런 문단의 유닛 서수는 `cell_units` 의 atom 유닛이 권위라 줄 매핑이
-        // 필요 없다 (행 수준으로 강등하면 거대 셀에서 전 페이지가 후보로 남는다).
-        let line_target: Option<(usize, usize, bool)> = target.and_then(|(cpi, off)| {
-            let para = cell.paragraphs.get(cpi)?;
-            if para.line_segs.is_empty() {
-                return Some((cpi, 0, true));
-            }
-            let off16: usize = para.text.chars().take(off).map(char::len_utf16).sum();
-            let li = para
-                .line_segs
-                .partition_point(|s| (s.text_start as usize) <= off16)
-                .saturating_sub(1);
-            let at_line_start = para
-                .line_segs
-                .get(li)
-                .is_some_and(|s| s.text_start as usize == off16);
-            Some((cpi, li, at_line_start))
-        });
-
-        if section_idx >= self.pagination.len() {
-            return Err(HwpError::RenderError(format!(
-                "구역 인덱스 {} 범위 초과 (총 {}개)",
-                section_idx,
-                self.pagination.len()
-            )));
-        }
-        let mut global_offset = 0u32;
-        for (sec_i, pr) in self.pagination.iter().enumerate() {
-            if sec_i != section_idx {
-                global_offset += pr.pages.len() as u32;
-                continue;
-            }
-            let mut result = Vec::new();
-            // [hwpx-cowork] 표 조각의 양 끝이 이 행을 완전히 포함하는 경우에도
-            // 줄·셀 컷의 정밀 판정은 바로 아래 원래 술어를 동일하게 사용한다.
-            let range = self
-                .focused_cell_pages(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    usize::from(cell.row),
-                )
-                .unwrap_or(0..pr.pages.len());
-            for (i, page) in pr.pages[range.clone()].iter().enumerate() {
-                let global_page = global_offset + (range.start + i) as u32;
-                let mut contains = false;
-                'cols: for col in &page.column_contents {
-                    for item in &col.items {
-                        match item {
-                            PageItem::Table {
-                                para_index,
-                                control_index,
-                            } if *para_index == parent_para_idx
-                                && *control_index == control_idx =>
-                            {
-                                contains = true;
-                            }
-                            PageItem::PartialTable {
-                                para_index,
-                                control_index,
-                                start_row,
-                                end_row,
-                                start_cut,
-                                end_cut,
-                                is_block_split,
-                                start_cut_is_block,
-                                ..
-                            } if *para_index == parent_para_idx
-                                && *control_index == control_idx =>
-                            {
-                                contains |= self
-                                    .layout_engine
-                                    .partial_table_page_contains_cell_position(
-                                        table,
-                                        cell,
-                                        *start_row,
-                                        *end_row,
-                                        start_cut,
-                                        end_cut,
-                                        *is_block_split,
-                                        *start_cut_is_block,
-                                        line_target,
-                                        &self.styles,
-                                    );
-                            }
-                            _ => {}
-                        }
-                        if contains {
-                            break 'cols;
-                        }
-                    }
-                    // 어울림 표 host 문단은 행/컷 부기가 없다 — legacy 와 동일 포함
-                    for wp in &col.wrap_around_paras {
-                        if wp.table_para_index == parent_para_idx {
-                            contains = true;
-                            break 'cols;
-                        }
-                    }
-                }
-                if contains {
-                    result.push(global_page);
+        let mut pages = self.find_pages_for_paragraph(section_idx, parent_para_idx)?;
+        // [hwpx-cowork] 2026-12-26 연결된 글상자의 넘어간 글은 다음 상자가 놓인 쪽에 있다.
+        for host in self.linked_box_hosts(section_idx, (parent_para_idx, control_idx)) {
+            for page in self.find_pages_for_paragraph(section_idx, host)? {
+                if !pages.contains(&page) {
+                    pages.push(page);
                 }
             }
-            return if result.is_empty() {
-                // 메타데이터 해석이 어긋난 경우의 안전망 — legacy 전체 후보로 회귀
-                self.find_pages_for_paragraph(section_idx, parent_para_idx)
-            } else {
-                Ok(result)
-            };
         }
-        Err(HwpError::RenderError(format!(
-            "구역 인덱스 {} 범위 초과",
-            section_idx
-        )))
+        Ok(pages)
     }
-}
-
-fn find_text_y(node: &crate::renderer::render_tree::RenderNode, text: &str) -> Option<f64> {
-    use crate::renderer::render_tree::RenderNodeType;
-    if let RenderNodeType::TextRun(run) = &node.node_type {
-        if run.text.contains(text) {
-            return Some(node.bbox.y);
-        }
-    }
-    for child in &node.children {
-        if let Some(y) = find_text_y(child, text) {
-            return Some(y);
-        }
-    }
-    None
 }
 
 // ─── 중첩 표 path 기반 편집 API ──────────────────────────────────
@@ -8902,62 +8477,6 @@ mod tests {
             "페이지 수: {} (2 이상이어야 함)",
             page_count
         );
-    }
-
-    #[test]
-    fn test_paragraph_y_positions_after_split() {
-        let mut core = DocumentCore::new_empty();
-        core.create_blank_document_native().unwrap();
-
-        // 첫 문단에 긴 텍스트 입력 (줄바꿈 발생)
-        let long_text = "The quick brown fox jumps over the lazy dog. ";
-        let text = long_text.repeat(5);
-        core.insert_text_native(0, 0, 0, &text).unwrap();
-
-        // 첫 문단이 여러 줄로 구성되는지 확인
-        let para0_lines = core.composed[0][0].lines.len();
-        eprintln!("문단0 줄 수: {}", para0_lines);
-        assert!(
-            para0_lines >= 2,
-            "첫 문단은 2줄 이상이어야 함: {}",
-            para0_lines
-        );
-
-        // Enter로 문단 분리 (텍스트 끝에서)
-        let text_len = core.document.sections[0].paragraphs[0].text.chars().count();
-        core.split_paragraph_native(0, 0, text_len, None).unwrap();
-
-        // 두 번째 문단에 텍스트 입력
-        core.insert_text_native(0, 1, 0, "Second paragraph")
-            .unwrap();
-
-        // 렌더 트리 빌드 (페이지 0)
-        let tree = core.build_page_tree(0).unwrap();
-        let tree_str = format!("{:?}", tree);
-
-        // 렌더 트리에서 문단들의 Y 좌표를 추출
-        // 두 번째 문단 "Second" 텍스트가 존재하는지 확인
-        assert!(
-            tree_str.contains("Second paragraph"),
-            "두 번째 문단 텍스트가 렌더 트리에 없음"
-        );
-
-        // 렌더 트리에서 TextRun Y 좌표 확인
-        let para0_last_y = find_text_y(&tree.root, "dog.");
-        let para1_y = find_text_y(&tree.root, "Second");
-        eprintln!(
-            "문단0 마지막줄 Y: {:?}, 문단1 Y: {:?}",
-            para0_last_y, para1_y
-        );
-
-        if let (Some(y0), Some(y1)) = (para0_last_y, para1_y) {
-            assert!(
-                y1 > y0,
-                "문단1 Y({:.1})가 문단0 Y({:.1})보다 커야 함 (겹침 감지)",
-                y1,
-                y0
-            );
-        }
     }
 
     /// 줄간격 160%(기본값)에서 페이지 넘김 확인

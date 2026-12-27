@@ -111,7 +111,7 @@ pub(crate) fn control_is_line_width_neutral_float_object(control: &Control) -> b
 /// 글자처럼 취급하지 않은 어울림(Square) 그림·도형 — 그림 밴드 프레임이 받는 부동 개체.
 /// [hwpx-cowork] 2026-12-02 개체 속성 감사: 빈틈(TIGHT)·통과(THROUGH)도 어울림이다 — 한/글은 HWPX 의 TIGHT·THROUGH 를
 /// 가져오기에서 어울림(0)으로 둔다( — `page_placement_list::PlacedWrap::from_text_wrap` 과 같은 판정, 표는
-/// `Table::layout_text_wrap`). 한/글 2022 실측(artifacts/codes-audit-20261202/objprops wrap-kinds WR2: 빈틈 그림 + 아래 캡션 옆 글
+/// `Table::layout_text_wrap`). 한/글 2022 실측(wrap-kinds WR2: 빈틈 그림 + 아래 캡션 옆 글
 /// 5줄 모두 x 286.7px = 어울림 WR1 과 같음). 종전에는 어울림만 받아 빈틈 그림 옆으로 글이 흐르지 않았다.
 pub(crate) fn control_is_square_float_object(control: &Control) -> bool {
     let common = match control {
@@ -271,17 +271,17 @@ pub(in crate::renderer::composer) fn supports_cached_body_frame_controls(para: &
             // Without stored rows, certified non-flow cell paint must not veto
             // the text frame. With stored rows its existing layout owner keeps
             // that geometry; this is not permission to rebuild a saved ladder.
-            || (crate::renderer::para_has_no_stored_line_segs(para)
+            || (para.lines_are_built()
                 && crate::model::border_paint::is_cell_frame_paint(control))
             //
             // 머리말·꼬리말은 본문 바깥 별도 프레임이라 본문 줄 폭을 소비하지 않는다(`supports_tac_table_band_frame_controls` 와 같은 계약).
             // 저장 줄 없는 문단(NO_LS, 특히 HWP5 계보 HWPX 의 `line_segs = []`)에서 사양하면 `CHARS_PER_LINE = 45` 폴백으로
             // 내려가 1줄 본문이 2줄로 쪼개진다(한/글 2022 실측: 1줄 유지). 저장 줄 있는 문단은 기존 저장 줄 소유를 보존.
-            || (crate::renderer::para_has_no_stored_line_segs(para)
+            || (para.lines_are_built()
                 && matches!(control, Control::Header(_) | Control::Footer(_)))
             || (remeasured && matches!(control, Control::Equation(eq) if eq.common.treat_as_char))
             // [hwpx-cowork] 2026-12-08 어림 정리 A3(heuristic-census): 각주·미주 부호는 줄 안 글자다 — 줄 자리·가로 조각 깎기 부호 분류
-            // (`inline_flow::line_content_control`, 부호 종류로만 정해지고 저장 줄과 무관 — firstline DESIGN.md 실측 3). 사양하면 저장
+            // (`inline_flow::line_content_control`, 부호 종류로만 정해지고 저장 줄과 무관). 사양하면 저장
             // 줄 없는 문단(HWP5 계보 HWPX)은 `try_compose_lines` 의 45자 줄(A1)로 남는다. 한/글 2022 실측: fl_ctrl footnote-text·
             // endnote-text 의 HWP5 계보 표지 사본(probe/h5) — 한/글 3줄(전폭 42520), 엔진 c14 4줄(45자). 종전 '수식 행을 다시 잰
             // 경우만' 조건을 걷는다(각주 본문 흐름은 각주 영역 소유자가 따로 놓고, 이 프레임은 부호 글자만 줄에 싣는다).
@@ -313,7 +313,7 @@ pub(in crate::renderer::composer) fn supports_tac_table_band_frame_controls(para
             _ => return false,
         }
     }
-    tac_tables == 1 || (tac_tables > 1 && crate::renderer::para_has_no_stored_line_segs(para))
+    tac_tables == 1 || (tac_tables > 1 && para.lines_are_built())
 }
 
 pub(crate) fn supports_picture_band_frame_controls(para: &Paragraph) -> bool {
@@ -336,7 +336,7 @@ pub(crate) fn supports_picture_band_frame_controls(para: &Paragraph) -> bool {
             Control::Equation(equation) if equation.common.treat_as_char => {}
             //
             Control::Header(_) | Control::Footer(_)
-                if crate::renderer::para_has_no_stored_line_segs(para) => {}
+                if para.lines_are_built() => {}
             other if control_is_width_neutral_marker(other) => {}
             _ => return false,
         }
@@ -397,46 +397,3 @@ pub(in crate::renderer::composer) fn supports_inline_form_frame_controls(para: &
         })
 }
 
-// [hwpx-cowork] 2026-11-28 줄 조각 K5h(구조 정리 1단계 — 결과 그대로 K5h: `typeset/table/block/computed_host_frame.rs`(표 조각)
-// `resolve_with` 의 앵커 줄 내림 `host_line_drop` 을 옮겼다. 그 자리의 형(`FormattedParagraph`·`FormattedTable` — `typeset` 안에서만
-// 보임)은 여기서 이름 지을 수 없어, 몸통이 읽던 값 다섯(줄 수·줄 위·첫 줄 높이·표 바깥 상자 위·아래)을 부르는 쪽이 옮기기 전
-// 몸통의 식 그대로 재어 넘긴다(모두 부작용 없는 셈이라 참 갈래 밖에서 미리 재도 값 같음). 아래 주석 두 단락은 옮긴 자리의 것 그대로.
-// [hwpx-cowork] 2026-11-27 R8T compatlimit 원인 1: 호환 doNotAdjustEmptyAnchorLine(Hunmin·MS_WORD 묶음)이면
-// 한/글은 빈 앵커 줄 흡수 특례(줄이 개체에 덮인 채 문단 위에 남음)를 하지 않는다. 앵커 줄은 보통 줄처럼
-// 개체 바깥 상자와 겹치면 그 아래끝으로 가고(겹침 = 줄 상자 [위, 위 + 줄 높이] 가 상자와 걸침 — 그림 갈래
-// `compatible_picture_successor` 와 같은 판정), 흐름은 그 줄 뒤에서 잇는다. 예외는 표 칸 안 목록뿐('tbl ')이고
-// 이 블록 경로는 본문 흐름이다. 한/글 2022 값 probe_objects_compatlimith table-edge-0-0·1-0(Hunmin): 표 59400..63400,
-// 앵커 줄 63400, 뒤 글 다음 쪽 / compatlimitw(MS_WORD) table-edge-*: 표 15852..20097, 앵커 줄 20097. 오프셋 2000(표 61400)은
-// 줄 59400..60500 이 표 위에 들어가 제자리(같음). HWP201X(비트 끔, compatlimits)는 종전 흡수.
-// [hwpx-cowork] 2026-11-27 줄 조각(2-b): 앵커 줄을 밀지 여부 = 빈 앵커 특례가 아님(줄 조각 `empty_anchor_line_stays` 거짓 — 본문 목록).
-// 호환 비트는 그 함수의 이, 문단머리·겹침 허용·다른 개체는·· 이 본다(종전 호환 비트 직접 읽기를 바꿈).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn host_line_drop(
-    para: &crate::model::paragraph::Paragraph,
-    ctrl_idx: usize,
-    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
-    stored: bool,
-    line_count: usize,
-    line_top: f64,
-    line_h: f64,
-    outer_box_top: f64,
-    box_bottom: f64,
-) -> f64 {
-    if !crate::renderer::line_pieces::empty_anchor_line_stays(
-        para,
-        Some(ctrl_idx),
-        styles,
-        crate::renderer::line_pieces::AnchorList::Other,
-    ) && !stored
-        && line_count == 1
-    {
-        crate::renderer::float_placement::clear_topbottom_bands(
-            &[outer_box_top..box_bottom],
-            line_top,
-            0.0,
-            line_h,
-        ) - line_top
-    } else {
-        0.0
-    }
-}

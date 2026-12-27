@@ -64,23 +64,27 @@ fn on_boundary(p: &Paragraph, at: u32) -> bool {
     at >= end && (at - end) % 8 == 0
 }
 
+/// 앞의 `count` 조각 가운데 시작 글자가 문단 길이(끝 표지까지)를 넘거나 8자리 부호의 한가운데인 것이 있는가. 하나라도 있으면 한/글은 문단의 저장 줄을
+/// 모두 버린다(본문과 칸이 같다).
+pub(crate) fn broken_starts(p: &Paragraph, count: usize) -> bool {
+    (0..count).any(|i| {
+        let start = p.line_seg_text_start(i);
+        start > p.char_count.max(1) || (start < paragraph_end(p) && !on_boundary(p, start))
+    })
+}
+
 /// 문단째 버리는가. `segs` = 이 문단의 줄 조각 가운데 파일에서 온 앞부분.
 fn drops_all(cx: &ListCx<'_>, p: &Paragraph, segs: &[LineSeg]) -> bool {
     // 번호·개요 머리 문단은 열 때 번호를 매기면서 줄을 버린다. 글머리표는 받는다.
     let numbered = style_of(p, cx.styles)
         .is_some_and(|style| matches!(style.head_type, HeadType::Number | HeadType::Outline));
-    // 시작 글자가 문단 길이(끝 표지까지)를 넘거나 8자리 부호의 한가운데면 깨진 줄이다.
-    let broken = |i: usize| {
-        let start = p.line_seg_text_start(i);
-        start > p.char_count.max(1) || (start < paragraph_end(p) && !on_boundary(p, start))
-    };
     !cx.stored_lines
         || numbered
         || p.stored_text_partition_is_dirty()
         || p.cell_format_vpos_dirty
         || !segs.iter().any(LineSeg::is_first_segment)
-        || segs.iter().any(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
-        || (0..segs.len()).any(broken)
+        || segs.iter().any(|seg| seg.is_built())
+        || broken_starts(p, segs.len())
 }
 
 /// 받아들일 수 있는 저장 줄을 물리 줄마다 하나로, 문단 첫 줄부터. `inline` = 글자처럼 개체의 원시 자리들 — 그 개체가 든 줄부터 문단 끝까지는 열

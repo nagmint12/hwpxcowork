@@ -679,7 +679,7 @@ export function validateTableOps(ops) {
  * [hwpx-cowork] 칸 문단 다시 짜기(cell_paragraphs)가 들면 relayout(표를 품은 문단의 줄 정보를 지워 다시 재게 한다), stamps(op 차례 — 그 op 의 사라질 문단 글 지문:
  * 제안할 때 op.expect 로 적어 둔다), cellMoves(모든 op 가 칸 문단 다시 짜기일 때만 — [{ row, col, map, count }], 중첩 주소 옮기기용)를 더 준다
  */
-export function editTableXml(xml, ops, { header, cellTable = null, cellMake = null, room = null, captionXml = null }) {
+export function editTableXml(xml, ops, { header, cellTable = null, cellMake = null, room = null, captionXml = null, pictureCaption = null }) {
   // [hwpx-cowork] 2026-12-02 cellMake = 칸 안 새 개체를 만드는 함수들(rebuildCell 의 make — table·figure·chart·attach). cellTable 은 예전 꼴(표만)
   const make = cellMake || (cellTable ? { table: cellTable } : {});
   validateTableOps(ops);
@@ -970,6 +970,13 @@ export function editTableXml(xml, ops, { header, cellTable = null, cellMake = nu
         const type = o.numbering === 'none' ? 'NONE' : o.numbering === 'picture' ? 'PICTURE' : 'TABLE';
         tblOpen = setAttr(tblOpen, 'numberingType', type); any = true;
         if (type !== 'NONE' && captionIn(head)) head = head.replace(/<hp:caption\b[\s\S]*?<\/hp:caption>/, (seg) => seg.replace(/(<hp:autoNum\b[^>]*\bnumType=")(TABLE|PICTURE)(")/g, `$1${type}$3`));
+        // [hwpx-cowork] 2026-12-25 같은 제안에서 방금 만든 표(새 table op 의 edits — pictureCaption 을 준 때만)를 그림 번호로 바꾸면 캡션도 문서의 그림 캡션 꼴('[그림 n] 제목'·그림 캡션
+        // 자리·스타일)로 다시 짓는다. 그 캡션은 서버가 방금 표 꼴로 지은 것이라 사람·AI 가 적은 글이 아니다 — 있는 표의 캡션 글은 위 주석대로 그대로 둔다(같은 호출의 replace 로 고친다).
+        // 새 표는 반영 전이라 캡션 문단 주소가 없어 replace 로 고칠 수도 없었다(운영 실험 12-24 E3: 두 실행기 모두 도식 표를 그림 번호·아래 캡션으로 두려다 거절됐다)
+        if (type === 'PICTURE' && typeof pictureCaption === 'function' && captionIn(head)) {
+          const capXml = pictureCaption(colW.reduce((s, v) => s + v, 0));
+          if (capXml) { head = head.replace(/<hp:caption\b[\s\S]*?<\/hp:caption>/, () => capXml); captionTouched = true; }
+        }
       }
       if (o.caption_position != null || o.caption_align != null || o.caption_width_mm != null) {
         const cap = captionIn(head);

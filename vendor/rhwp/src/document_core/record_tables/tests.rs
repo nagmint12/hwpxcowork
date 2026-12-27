@@ -4,31 +4,36 @@ use crate::model::control::Control;
 use crate::model::header_footer::Header;
 use crate::model::paragraph::Paragraph;
 use crate::model::table::Table;
-use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
-use crate::renderer::list_layout::{reset_tallies, tallies, TableRoute};
-use crate::renderer::pagination::PageItem;
+use crate::renderer::height_measurer::MeasuredTable;
+use crate::renderer::list_layout::{reset_tallies, tallies};
 
-/// 받침은 새 길을 끈 채로 돌려준다 — 끈 결과가 대조군이고, 시험이 문서를 고친 뒤 켜면 처음부터 다시 짠다(이미 켜져 있으면 아무 일도 하지 않는다).
+mod boxes;
+mod links;
+mod mixed;
+mod notes;
+mod nothing_lost;
+mod reseated;
+mod shared;
+
 fn sample(name: &str) -> DocumentCore {
     let path = format!("{}/samples/hwpx/{name}", env!("CARGO_MANIFEST_DIR"));
     let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-    core.set_table_route(0);
     core
 }
 fn trees(core: &DocumentCore) -> Vec<String> {
     (0..core.page_count()).map(|page| core.build_page_render_tree(page).unwrap().root.to_json()).collect()
 }
 fn stats(core: &DocumentCore) -> serde_json::Value {
-    serde_json::from_str(&core.table_route_stats()).unwrap()
+    serde_json::from_str(&core.table_layout_stats()).unwrap()
 }
-/// 그린 표 = 새 길로 보낸 표이고, 0 이어야 하는 셈이 모두 0 이다. 보낸 표의 수를 돌려준다.
+/// 본문의 표를 모두 그렸고, 0 이어야 하는 셈이 모두 0 이다. 그 표의 수를 돌려준다.
 fn assert_joined(core: &DocumentCore, name: &str) -> u64 {
     let stats = stats(core);
-    assert_eq!(stats["painted"], stats["record"], "{name}");
-    for zero in tallies().iter().map(|(zero, _)| *zero).chain(["cell_count_split", "inline_split", "route_split"]) {
+    assert_eq!(stats["painted"], stats["tables"], "{name}");
+    for (zero, _) in tallies() {
         assert_eq!(stats[zero], 0, "{name} {zero}");
     }
-    stats["record"].as_u64().unwrap()
+    stats["tables"].as_u64().unwrap()
 }
 fn inline_tables(paragraphs: &mut [Paragraph]) -> impl Iterator<Item = &mut Table> {
     paragraphs.iter_mut().flat_map(|p| &mut p.controls).filter_map(|c| match c {
@@ -39,7 +44,6 @@ fn inline_tables(paragraphs: &mut [Paragraph]) -> impl Iterator<Item = &mut Tabl
 /// 본문 `at` 번째 문단이 글자처럼 표(`rows`×2)인 문서.
 fn with_inline_table(at: usize, rows: u16) -> DocumentCore {
     let mut core = DocumentCore::new_empty();
-    core.set_table_route(0);
     core.create_blank_document_native().unwrap();
     let made: serde_json::Value = serde_json::from_str(&core.create_table_native(0, 0, 0, rows, 2).unwrap()).unwrap();
     let from = made["paraIdx"].as_u64().unwrap() as usize;
@@ -66,38 +70,33 @@ fn inline_or_make(host: &mut Paragraph) {
 }
 
 /// 새 길로 짠 표의 자리와 뒤 글은 파일의 선언 높이를 한 번도 읽지 않는다 — 선언 높이를 틀리게 적어도 모든 쪽이 같다. 그린 표는 보낸 표와 같고,
-/// 스위치를 끄면 처음 쪽으로 돌아온다.
 #[test]
 fn a_wrong_declared_height_moves_nothing_of_a_new_table() {
     for name in ["2026_oss_rst.hwpx", "business_overview.hwpx", "hcar-001.hwpx", "exam_social-p1.hwpx", "footnote-01.hwpx"] {
         reset_tallies();
         let mut core = sample(name);
-        let off = trees(&core);
-        core.set_table_route(1);
-        let on = trees(&core);
+        let first = trees(&core);
         assert!(assert_joined(&core, name) > 0, "{name}");
 
         let mut wrong = sample(name);
-        for (index, section) in wrong.document.sections.iter_mut().enumerate() {
-            for (para, host) in section.paragraphs.iter_mut().enumerate() {
-                for (control, owned) in host.controls.iter_mut().enumerate() {
-                    let record = core.measured_sections[index].get_measured_table(para, control);
-                    if let (Control::Table(table), true) = (owned, record.is_some_and(MeasuredTable::is_record)) {
-                        table.common.height += 3_000;
+        for section in &mut wrong.document.sections {
+            for host in &mut section.paragraphs {
+                for owned in &mut host.controls {
+                    match owned {
+                        Control::Table(table) if table.common.treat_as_char => table.common.height += 3_000,
+                        _ => {}
                     }
                 }
             }
         }
-        wrong.set_table_route(1);
-        assert!(trees(&wrong) == on, "{name}");
-
-        core.set_table_route(0);
-        assert!(trees(&core) == off, "{name}");
+        wrong.recompose_section(0);
+        wrong.paginate();
+        assert!(trees(&wrong) == first, "{name}");
     }
     reset_tallies();
 }
 
-/// 머리말 문단의 번호는 본문과 겹친다. 같은 번호에 다른 표가 있어도 머리말은 제 표를 옛 길로, 본문은 제 기록으로 그린다.
+/// 머리말 문단의 번호는 본문과 겹친다. 같은 번호에 다른 표가 있어도 저마다 제 표를 그린다.
 #[test]
 fn a_header_table_with_the_same_address_keeps_its_own_cells() {
     reset_tallies();
@@ -113,20 +112,15 @@ fn a_header_table_with_the_same_address_keeps_its_own_cells() {
         let mut left = vec![&tree.root];
         while let Some(node) = left.pop() {
             if let crate::renderer::render_tree::RenderNodeType::Table(table) = &node.node_type {
-                rows.push((table.row_count, node.children.len()));
+                rows.push((table.row_count, node.children.iter().filter(|child| matches!(child.node_type, crate::renderer::render_tree::RenderNodeType::TableCell(_))).count()));
             }
             left.extend(&node.children);
         }
         rows.sort_unstable();
         rows
     };
-    let off = rows(&core);
-    assert_eq!(off.iter().map(|(rows, _)| *rows).collect::<Vec<_>>(), [3, 5]);
-    core.set_table_route(1);
-    let on = rows(&core);
-    assert_eq!(on.iter().map(|(rows, _)| *rows).collect::<Vec<_>>(), [3, 5]);
-    // 머리말의 표는 마디 수까지 그대로다.
-    assert_eq!(on[1], off[1]);
+    // (행, 칸 마디) — 두 열이다.
+    assert_eq!(rows(&core), [(3, 6), (5, 10)]);
     assert_eq!(assert_joined(&core, "머리말"), 1);
     reset_tallies();
 }
@@ -134,7 +128,7 @@ fn a_header_table_with_the_same_address_keeps_its_own_cells() {
 /// 위·아래 캡션의 글 높이와 간격은 옛 측정과 같은 칸에 든다: 간격은 `total_height` 에만. 표만의 높이는 `cumulative_heights` 의 끝이다. 크기는 쪽
 /// 나눔이 끝나면 표에서 사라진다.
 #[test]
-fn a_measured_record_fills_the_old_fields() {
+fn a_measured_table_tells_its_rows_and_caption_apart() {
     use crate::model::shape::{Caption, CaptionDirection};
     for direction in [None, Some(CaptionDirection::Top), Some(CaptionDirection::Bottom), Some(CaptionDirection::Left)] {
         let mut core = with_inline_table(1, 3);
@@ -149,150 +143,23 @@ fn a_measured_record_fills_the_old_fields() {
         }
         core.recompose_section(0);
         core.paginate();
-        let old = core.measured_sections[0].tables[0].clone();
-        core.set_table_route(1);
         let new = &core.measured_sections[0].tables[0];
-        assert!(new.is_record() && !old.is_record());
         let px = |hu: i32| crate::renderer::hwpunit_to_px(hu, core.dpi);
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{direction:?} {a} {b}");
         near(new.cumulative_heights[3], px(new.whole.as_ref().unwrap().table.record.piece.h));
         assert_eq!(new.row_heights.len(), 3);
         let upright = matches!(direction, Some(CaptionDirection::Top | CaptionDirection::Bottom));
-        assert_eq!((new.caption_height > 0.0, old.caption_height > 0.0), (upright, upright));
+        assert_eq!(new.caption_height > 0.0, upright);
         let gap = if upright { px(850) } else { 0.0 };
         near(new.total_height, new.cumulative_heights[3] + new.caption_height + gap);
-        near(old.total_height, old.cumulative_heights[3] + old.caption_height + gap);
-        assert_eq!((new.repeat_header, new.has_header_cells), (old.repeat_header, old.has_header_cells));
-        assert_eq!((new.cell_spacing, new.page_break), (old.cell_spacing, old.page_break));
-        assert_eq!((&new.row_block_start, &new.row_block_end), (&old.row_block_start, &old.row_block_end));
         assert!(inline_tables(&mut core.document.sections[0].paragraphs).all(|table| table.seat.get().is_none()));
     }
 }
 
-/// 칸에 그림을 넣어 길이 바뀐 표는 앞 길의 행 높이를 하한으로 붙들지 않는다.
+/// 칸에 표를 넣었다 빼면 처음 쪽으로 돌아온다. 바뀐 문단만 다시 재는 길로 한다.
 #[test]
-fn rows_of_the_other_route_are_no_floor() {
-    let core = with_inline_table(1, 2);
-    let old = &core.measured_sections[0].tables[0];
-    let mut tall = old.clone();
-    tall.row_heights.iter_mut().for_each(|height| *height += 40.0);
-    let floored = |now: TableRoute, before: TableRoute| {
-        let mut now = MeasuredTable { route: now, ..old.clone() };
-        let before = MeasuredTable { route: before, ..tall.clone() };
-        HeightMeasurer::floor_rows_to_prev_with_storage(&mut now, &before, 0.0, &crate::storage::Unbounded)
-            .unwrap_or_else(|never| match never {});
-        now.row_heights == tall.row_heights
-    };
-    let (legacy, record) = (TableRoute::default(), TableRoute::Record(1));
-    assert!(floored(legacy, legacy));
-    assert!(!floored(legacy, record) && !floored(record, legacy) && !floored(record, record));
-}
-
-/// 새 길에서 넘어온 표에는 하한이 없고, 없는 것은 편집 내내(행 수가 바뀌어도) 이어진다. 처음부터 옛 길인 표의 하한은 전과 같다.
-#[test]
-fn a_table_from_the_new_route_never_takes_a_grown_row_as_its_floor() {
-    let core = with_inline_table(1, 2);
-    let old = &core.measured_sections[0].tables[0];
-    let made = |route: TableRoute, rows: &[f64]| MeasuredTable { route, row_heights: rows.to_vec(), baseline_row_heights: None, ..old.clone() };
-    let steps = |first: MeasuredTable, rows: &[&[f64]]| {
-        rows.iter().fold((first, Vec::new()), |(before, mut seen), rows| {
-            let mut now = made(TableRoute::default(), rows);
-            HeightMeasurer::floor_rows_to_prev_with_storage(&mut now, &before, 0.0, &crate::storage::Unbounded)
-                .unwrap_or_else(|never| match never {});
-            seen.push(now.row_heights.clone());
-            (now, seen)
-        }).1
-    };
-    // 그림 넣음 → 줄임 → 또 줄임 → 행 넣음 → 또 줄임.
-    let rows: [&[f64]; 5] = [&[400.0, 20.0], &[84.0, 20.0], &[40.0, 20.0], &[40.0, 20.0, 20.0], &[25.0, 20.0, 20.0]];
-    assert_eq!(steps(made(TableRoute::Record(1), &[21.0, 20.0]), &rows), rows);
-    // 쪽 나눔을 미룬 동안 길이 바뀐 표에는 높이만 남긴 빈 측정이 있다.
-    let gone = MeasuredTable { baseline_row_heights: Some(Vec::new()), ..made(TableRoute::default(), &[]) };
-    assert_eq!(steps(gone, &rows), rows);
-    let kept = steps(made(TableRoute::default(), &[60.0, 20.0]), &rows[..3]);
-    assert_eq!(kept, [[400.0, 20.0], [84.0, 20.0], [60.0, 20.0]]);
-}
-
-/// 글자처럼 표는 쪽을 넘어 나뉘지 않는다. 새 길의 표가 조각으로 나오면 셈에 드러난다(조각에는 기록이 없어 `route_mixed` 는 못 본다).
-#[test]
-fn a_new_inline_table_that_comes_out_in_pieces_is_counted() {
-    let mut core = with_inline_table(1, 2);
-    let piece = PageItem::PartialTable {
-        para_index: 1,
-        control_index: core.document.sections[0].paragraphs[1].controls.iter().position(|c| matches!(c, Control::Table(_))).unwrap(),
-        start_row: 0,
-        end_row: 1,
-        is_continuation: false,
-        start_cut: Vec::new(),
-        end_cut: Vec::new(),
-        is_block_split: false,
-        start_cut_is_block: false,
-        row_cursor_is_nested: false,
-        end_row_height_override: None,
-        start_row_height_override: None,
-        straddle_row_relief: Vec::new(),
-        straddle_page_bands: Vec::new(),
-        fragment_row_heights: None,
-        fragment_block_frames: Vec::new(),
-        end_row_owns_stored_frame: false,
-    };
-    let split = |core: &mut DocumentCore| {
-        let items = &mut core.pagination[0].pages[0].column_contents[0].items;
-        items.extend([piece.clone(), piece.clone()]);
-        let found = stats(core)["inline_split"].as_u64().unwrap();
-        found
-    };
-    assert_eq!(split(&mut core), 0);
-    core.set_table_route(1);
-    assert_eq!(stats(&core)["inline_split"], 0);
-    assert_eq!(split(&mut core), 1);
-}
-
-/// 엔진이 문서를 열 때 지은 줄(구현 태그)에는 옛 길로 잰 표 높이가 들어 있다. 새 길에서는 새 높이로 바뀌고 — 줄어드는 것도 — 뒤 줄들이 같은 만큼
-/// 옮겨 간다. 파일의 줄은 늘어날 때만 바뀐다(줄어든 저장 줄은 한/글도 받아들인다). px 를 오가며 생긴 1HU 차이는 그대로 둔다.
-#[test]
-fn a_line_the_engine_built_follows_the_new_height() {
-    use crate::model::paragraph::LineSeg;
-    let name = "business_overview.hwpx";
-    let hosts: Vec<(usize, i32)> = {
-        let mut core = sample(name);
-        core.set_table_route(1);
-        let tables = &core.measured_sections[0].tables;
-        let host = |para: usize| &core.document.sections[0].paragraphs[para];
-        tables
-            .iter()
-            .filter(|t| t.is_record() && host(t.para_index).line_segs.len() == 1)
-            .map(|t| (t.para_index, t.whole.as_ref().unwrap().size.1))
-            .collect()
-    };
-    assert!(!hosts.is_empty());
-    let line_after = |change: i32, tag: u32| {
-        let mut core = sample(name);
-        for (para, height) in &hosts {
-            let line = &mut core.document.sections[0].paragraphs[*para].line_segs[0];
-            (line.line_height, line.text_height) = (height + change, height + change);
-            line.baseline_distance = (height + change) * 85 / 100;
-            line.tag = line.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY | tag;
-        }
-        core.recompose_section(0);
-        core.set_table_route(1);
-        let shown = core.section_render_paragraphs(0);
-        hosts.iter().map(|(para, height)| shown[*para].line_segs[0].line_height - height).collect::<Vec<_>>()
-    };
-    let engine = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-    let all = |value: i32| vec![value; hosts.len()];
-    assert_eq!(line_after(-600, engine), all(0));
-    assert_eq!(line_after(600, engine), all(0));
-    assert_eq!(line_after(1, engine), all(1));
-    assert_eq!(line_after(-600, 0), all(0));
-    assert_eq!(line_after(600, 0), all(600));
-}
-
-/// 칸에 표를 넣으면 표 전체가 옛 길로 가고, 빼면 새 길로 돌아와 처음 쪽과 같다. 바뀐 문단만 다시 재는 길로 한다.
-#[test]
-fn a_table_goes_to_the_other_route_and_comes_back() {
+fn a_table_that_held_another_comes_back() {
     let mut core = with_inline_table(1, 3);
-    core.set_table_route(1);
     let first = trees(&core);
     let inner = Control::Table(Box::new(inline_tables(&mut core.document.sections[0].paragraphs).next().unwrap().clone()));
     let put = |core: &mut DocumentCore, control: Option<Control>| {
@@ -301,12 +168,10 @@ fn a_table_goes_to_the_other_route_and_comes_back() {
         core.recompose_paragraph(0, 1);
         assert!(core.dirty_paragraphs[0].as_ref().is_some_and(|bits| bits[1] && !bits[0]));
         core.paginate();
-        core.measured_sections[0].tables[0].is_record()
     };
-    assert!(!put(&mut core, Some(inner)));
+    put(&mut core, Some(inner));
     assert!(trees(&core) != first);
-    assert_eq!(stats(&core)["route"]["nested_table"], 1);
-    assert!(put(&mut core, None));
+    put(&mut core, None);
     assert!(trees(&core) == first);
 }
 
@@ -318,10 +183,8 @@ fn a_grown_table_is_seated_before_the_pages_are_cut() {
         SYNCED_LATE.set((late, 0));
         let mut core = sample(name);
         core.convert_to_editable_native().unwrap();
-        core.set_table_route(1);
         let host = core.document.sections[0].paragraphs.iter().enumerate().find_map(|(para, host)| {
-            let laid = |control: &usize| core.measured_sections[0].get_measured_table(para, *control).is_some_and(MeasuredTable::is_record);
-            Some((para, (0..host.controls.len()).find(laid)?))
+            Some((para, host.controls.iter().position(|control| matches!(control, Control::Table(table) if table.common.treat_as_char))?))
         });
         let (para, control) = host.unwrap();
         let mut seen = Vec::new();
@@ -357,9 +220,8 @@ const MIDDLE: usize = 90;
 fn long_with_tables() -> DocumentCore {
     static FILE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(made_long);
     let mut core = DocumentCore::from_bytes(&FILE).unwrap();
-    core.set_table_route(1);
     assert!(core.page_count() >= 8, "{}쪽", core.page_count());
-    assert_eq!(stats(&core)["record"], 2);
+    assert_eq!(stats(&core)["tables"], 2);
     core
 }
 fn made_long() -> Vec<u8> {
@@ -467,9 +329,9 @@ fn a_table_edited_while_the_pages_are_put_off_is_drawn_as_it_is_now() {
             }
             trees(&edited);
             assert_eq!(tallies().iter().find(|(name, _)| *name == "record_stale").unwrap().1, 0, "{name}: 낡은 기록이 그리기까지 왔다");
-            for t in edited.measured_tables[0].iter().filter(|t| t.is_record()) {
+            for t in &edited.measured_tables[0] {
                 let now = edited.record_host(0, t.para_index).unwrap();
-                let now = now.get(0, t.control_index).unwrap().as_ref().unwrap();
+                let (_, now) = now.get(0, t.control_index).unwrap();
                 assert!(t.whole.as_ref() == Some(&now.whole), "{name}: 화면의 기록이 지금 표의 것이 아니다");
             }
             edited.flush_deferred_pagination();
@@ -481,6 +343,76 @@ fn a_table_edited_while_the_pages_are_put_off_is_drawn_as_it_is_now() {
             }
         }
     }
+    reset_tallies();
+}
+
+/// 쪽에 조각으로 놓인 떠 있는 표(6종부터)도 같다: 미룬 편집 뒤 조각은 모두 지금 표의 것이고, 지금 표의 행이 빠짐없이 들어 있으며, 마저 짜면 바로 짠
+/// 문서와 같다. 여러 쪽에 걸친 표의 행을 지우고 늘리고, 행이 크게 줄어 뒤 조각이 비는 때까지 본다.
+#[test]
+fn a_floating_table_edited_while_the_pages_are_put_off_keeps_its_pieces_current() {
+    let file = {
+        let mut core = DocumentCore::from_bytes(&made_long()).unwrap();
+        let mut made = with_inline_table(0, 40);
+        let mut host = made.document.sections[0].paragraphs.swap_remove(0);
+        let Some(Control::Table(table)) = host.controls.iter_mut().find(|c| matches!(c, Control::Table(_))) else { panic!() };
+        for (index, cell) in table.cells.iter_mut().enumerate() {
+            let mut p = core.document.sections[0].paragraphs[index % 7].clone();
+            p.line_segs.clear();
+            cell.paragraphs = vec![p; 1 + index % 2];
+        }
+        table.common.treat_as_char = false;
+        table.common.text_wrap = crate::model::shape::TextWrap::TopAndBottom;
+        table.common.vert_rel_to = crate::model::shape::VertRelTo::Para;
+        (table.common.flow_with_text, table.common.allow_overlap) = (true, false);
+        table.page_break = crate::model::table::TablePageBreak::RowBreak;
+        core.document.sections[0].paragraphs[MIDDLE] = host;
+        core.document.sections[0].paragraphs.remove(MIDDLE + 1);
+        core.rebuild_derived_state();
+        core.export_hwpx_native().unwrap()
+    };
+    let open = || DocumentCore::from_bytes(&file).unwrap();
+    let shrink: Edit = ("행 서른 지우기", |c, p, t| (0..30).for_each(|_| drop(c.delete_table_row_native(0, p, t, 5).unwrap())));
+    let grow: Edit = ("행 스물 넣기", |c, p, t| (0..20).for_each(|_| drop(c.insert_table_row_native(0, p, t, 3, true).unwrap())));
+    let mut emptied = 0;
+    for before in ["없음", "용지", "각주"] {
+        for (name, edit) in EDITS.iter().chain([&shrink, &grow]) {
+            let name = format!("{before} 뒤 {name}");
+            let (mut direct, mut edited) = (open(), open());
+            edited.set_typeset_tail_deferral(true);
+            let (para, control) = table_at(&edited);
+            assert!(edited.placed_by_record(0, para, control), "이 시험의 전제");
+            let caret = edited.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0).unwrap();
+            let page = serde_json::from_str::<serde_json::Value>(&caret).unwrap()["pageIndex"].as_u64().unwrap() as u32;
+            edited.prepare_format_page(page);
+            reset_tallies();
+            for core in [&mut direct, &mut edited] {
+                put_off(core, before);
+                edit(core, para, control);
+            }
+            let table = edited.body_table_at(0, para, control).filter(|table| !table.common.treat_as_char);
+            if let Some(table) = table.filter(|_| edited.interactive_layout_pending()) {
+                let columns = edited.pagination[0].pages.iter().flat_map(|page| &page.column_contents);
+                let pieces: Vec<_> = columns.filter_map(|c| c.placement_records.get(&(para, control))?.piece.as_ref()).collect();
+                assert!(pieces.iter().all(|piece| piece.fits(table)), "{name}: 앞 표의 조각이 남았다");
+                // 쪽 끝에 걸린 행(세로로 합친 칸이 걸리면 그 칸의 행 모두)은 두 조각에 든다.
+                let rows: Vec<Vec<u16>> = pieces.iter().map(|piece| piece.record.piece.rows.iter().map(|row| row.row).collect()).collect();
+                let whole: std::collections::BTreeSet<u16> = rows.iter().flatten().copied().collect();
+                assert!(whole.into_iter().eq(0..table.row_count), "{name}: {rows:?}");
+                assert!(rows.iter().all(|rows| rows.is_sorted()), "{name}: {rows:?}");
+                emptied += rows.iter().filter(|rows| rows.is_empty()).count();
+            }
+            trees(&edited);
+            assert_eq!(tallies().iter().find(|(name, _)| *name == "record_stale").unwrap().1, 0, "{name}: 낡은 기록이 그리기까지 왔다");
+            edited.flush_deferred_pagination();
+            edited.flush_typeset_tail();
+            direct.flush_deferred_pagination();
+            assert_eq!(edited.page_count(), direct.page_count(), "{name}");
+            for (page, (ours, theirs)) in trees(&edited).iter().zip(&trees(&direct)).enumerate() {
+                assert!(ours == theirs, "{name}: {page}쪽이 바로 짠 문서와 다르다");
+            }
+        }
+    }
+    assert!(emptied > 0, "빈 조각이 나온 적이 없다");
     reset_tallies();
 }
 
@@ -548,8 +480,6 @@ fn a_table_changed_before_the_body_paragraphs_move_is_measured_again() {
                 let host = para + usize::from(end == "앞에서 Enter");
                 let (made, (page, top, bottom, below)) = (trees(&core), table_and_text_below(&core, host));
                 assert!(below >= bottom - 0.5, "{name}: {page}쪽 표 {top}~{bottom} 인데 뒤 글이 {below} 에서 시작한다");
-                core.set_table_route(0);
-                core.set_table_route(1);
                 let (_, fresh_top, fresh_bottom, _) = table_and_text_below(&core, host);
                 assert!(((bottom - top) - (fresh_bottom - fresh_top)).abs() < 0.2, "{name}: 표 높이 {} · 처음부터 {}", bottom - top, fresh_bottom - fresh_top);
                 assert!(made == trees(&core), "{name}: 처음부터 짠 문서와 다르다");
@@ -559,12 +489,11 @@ fn a_table_changed_before_the_body_paragraphs_move_is_measured_again() {
     reset_tallies();
 }
 
-/// 공개 표본 `mel-001.hwp` 의 첫 쪽 표(본문 문단 8)를 새 길로 연 것.
+/// 공개 표본 `mel-001.hwp` 의 첫 쪽 표(본문 문단 8).
 fn first_table_of_mel() -> (DocumentCore, usize, usize) {
     let mut core = sample("hancom-hwp/mel-001.hwp");
-    core.set_table_route(1);
     core.set_typeset_tail_deferral(true);
-    assert!(core.measured_tables[0].iter().any(|t| t.para_index == 8 && t.control_index == 0 && t.is_record()));
+    assert!(core.measured_tables[0].iter().any(|t| t.para_index == 8 && t.control_index == 0));
     (core, 8, 0)
 }
 fn settle(core: &mut DocumentCore) {
@@ -579,12 +508,9 @@ fn same_place(a: (usize, f64, f64, f64), b: (usize, f64, f64, f64)) -> bool {
 fn assert_came_back(core: &DocumentCore, para: usize, first: (usize, f64, f64, f64), name: &str) {
     let back = table_and_text_below(core, para);
     assert!(same_place(back, first), "{name}: 처음 {first:?} → {back:?}");
-    for route in [0, 1] {
-        let mut saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-        saved.set_table_route(route);
-        let reopened = table_and_text_below(&saved, para);
-        assert!(same_place(reopened, first), "{name}, 저장본(길 {route}): 처음 {first:?} → {reopened:?}");
-    }
+    let saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let reopened = table_and_text_below(&saved, para);
+    assert!(same_place(reopened, first), "{name}, 저장본: 처음 {first:?} → {reopened:?}");
 }
 
 /// 캡션을 늘렸다가 도로 줄이면 뒤 글이 처음 자리로 돌아온다. 화면도, 저장해 다시 연 것도. 줄 때 표의 줄을 못 알아보면 늘어난 만큼 빈자리가 남는다.
@@ -648,13 +574,12 @@ fn text_below_a_table_comes_back_after_an_edit_and_its_reverse() {
     reset_tallies();
 }
 
-/// 글이나 다른 개체와 한 문단인 표는 칸 글자를 키우거나 행을 넣어도 끈 길과 같은 자리에 놓인다. 칸 글자 크기는 구역 전체를 다시 재는 손질이라 줄 맞춤의 후보를
-/// 따로 고르는데, 거기 이런 표가 끼면 `hwpx-01` 0/3/1 이 275px 뛴다.
+/// 떠 있는 표와 한 문단인 글자처럼 표를 키우면 그 줄은 떠 있는 표 아래로 내려간다(한/글 2022: 표본 `hwpx-01` 0/3/1 에 행 셋 → 줄 위끝 13,634). 칸 글자를 키워도 같다 — 칸 글자 크기는
+/// 구역 전체를 다시 재는 손질이다.
 #[test]
-fn a_table_sharing_its_paragraph_is_placed_as_on_the_old_route() {
-    let run = |route: u16, what: &str| {
+fn a_grown_table_sharing_its_paragraph_goes_below_the_float() {
+    let run = |what: &str| {
         let mut core = sample("hancom-hwp/hwpx-01.hwp");
-        core.set_table_route(route);
         core.set_typeset_tail_deferral(true);
         settle(&mut core);
         let first = table_and_text_below(&core, 3);
@@ -672,14 +597,15 @@ fn a_table_sharing_its_paragraph_is_placed_as_on_the_old_route() {
         (first, table_and_text_below(&core, 3))
     };
     for what in ["큰 글자", "세 행"] {
-        let (old, new) = (run(0, what), run(1, what));
-        assert!(new.1 .2 - new.1 .1 > new.0 .2 - new.0 .1 + 5.0, "{what}: 표가 자라야 한다 {new:?}");
-        assert!(same_place(old.0, new.0) && same_place(old.1, new.1), "{what}: 끈 길 {old:?}, 새 길 {new:?}");
+        let (first, now) = run(what);
+        assert!(now.2 - now.1 > first.2 - first.1 + 5.0, "{what}: 표가 자라야 한다 {first:?} → {now:?}");
+        // 표 위끝 = 줄 위끝 13,634 + 바깥 여백 283(본문 위끝 94.5px).
+        assert!(now.0 == 0 && (now.1 - 94.5 - (13_634.0 + 283.0) / 75.0).abs() < 0.5 && now.3 >= now.2 - 0.5, "{what}: {first:?} → {now:?}");
     }
     reset_tallies();
 }
 
-/// 기록을 다시 짜지 못한 채 그리기까지 와도 멈추지 않는다: 앞 표의 기록은 읽지 않고 옛 길로 그리며, 그런 일이 있었다고 센다.
+/// 기록을 다시 짜지 못한 채 그리기까지 와도 멈추지 않는다: 앞 표의 기록은 읽지 않고, 그런 일이 있었다고 센다.
 #[test]
 fn a_record_of_the_table_before_the_edit_is_not_drawn() {
     let mut core = long_with_tables();
@@ -697,37 +623,33 @@ fn a_record_of_the_table_before_the_edit_is_not_drawn() {
         change(table);
         core.invalidate_page_tree_cache();
         reset_tallies();
-        let caret = core.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0).unwrap();
-        assert!(caret.contains("pageIndex"), "{caret}");
+        // 자리를 모르면 없다고 답한다.
+        let _ = core.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0);
         trees(&core);
         let stale = tallies().iter().find(|(name, _)| *name == "record_stale").unwrap().1;
         assert!(stale > 0);
-        assert!(!core.record_addresses_moved());
+        // 그래도 두 표가 모두 그려진다 — 지금 표로 다시 짜서.
+        fn count(node: &crate::renderer::render_tree::RenderNode) -> usize {
+            usize::from(matches!(node.node_type, crate::renderer::render_tree::RenderNodeType::Table(_))) + node.children.iter().map(count).sum::<usize>()
+        }
+        assert_eq!((0..core.page_count()).map(|page| count(&core.build_page_render_tree(page).unwrap().root)).sum::<usize>(), 2);
+        assert!(!core.shown_addresses_moved());
         // 고친 줄을 적을 때도 앞 표의 기록을 읽지 않는다.
         core.export_hwpx_native().unwrap();
     }
     reset_tallies();
 }
 
-/// 문단이 하나도 없는 칸은 HWPX 파서만 메운다. HWP5 는 빈 목록을 그대로 준다 — 그런 표는 옛 길로 열리고 그려진다.
+/// 문단이 하나도 없는 칸은 HWPX 파서만 메운다. HWP5 는 빈 목록을 그대로 준다 — 그런 표도 열리고 그려진다.
 #[test]
-fn a_cell_without_paragraphs_opens_in_the_old_way() {
+fn a_cell_without_paragraphs_opens_and_is_drawn() {
     let mut core = with_inline_table(1, 3);
     let table = inline_tables(&mut core.document.sections[0].paragraphs).next().unwrap();
     table.cells[1].paragraphs.clear();
-    table.common.attr |= 1; // HWP5 의 글자처럼 비트
-    table.attr |= 1;
-    table.raw_ctrl_data.clear();
-    let mut core = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
-    let empty = |core: &mut DocumentCore| {
-        inline_tables(&mut core.document.sections[0].paragraphs).next().unwrap().cells.iter().filter(|c| c.paragraphs.is_empty()).count()
-    };
-    assert_eq!(empty(&mut core), 1, "이 시험의 전제");
-    core.set_table_route(0);
-    let off = trees(&core);
-    core.set_table_route(1);
-    assert!(trees(&core) == off);
-    assert_eq!(stats(&core)["record"], 0);
+    core.recompose_section(0);
+    core.paginate();
+    trees(&core);
+    assert_eq!(assert_joined(&core, "빈 목록"), 1);
 }
 
 /// 칸의 글자 크기·문단 간격을 바꾸면 구역 전체를 다시 재기도 한다. 그때도 표가 놓인 줄과 뒤 문단의 저장 자리는 칸에서 Enter 를 친 것처럼 표를 따라간다.
@@ -743,12 +665,11 @@ fn the_line_of_a_table_follows_a_cell_whose_format_was_changed() {
         for format in formats {
             let mut core = sample(name);
             core.convert_to_editable_native().unwrap();
-            core.set_table_route(1);
             // 표가 제 줄 하나를 차지하고 뒤 문단이 바로 이어지는 자리.
             let paragraphs = &core.document.sections[0].paragraphs;
             let found = paragraphs.iter().enumerate().find_map(|(para, host)| {
                 let (control, table) = host.controls.iter().enumerate().find_map(|(at, c)| match c {
-                    Control::Table(table) if core.laid_by_record(0, para, at) => Some((at, table)),
+                    Control::Table(table) if table.common.treat_as_char => Some((at, table)),
                     _ => None,
                 })?;
                 let own = table.common.height as i32 + i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
@@ -777,34 +698,29 @@ fn the_line_of_a_table_follows_a_cell_whose_format_was_changed() {
     assert!(followed >= 4, "{followed}");
 }
 
-/// 단 폭에 맞춰 펴서 그린 표를 고치는 명령은 그린 폭에서 시작한다. 첫 열 경계를 조금 끌면 그만큼만 움직이고, 끈 길로 그린 표는 적힌 폭 그대로다.
+/// 단 폭에 맞춰 펴서 그린 표를 고치는 명령은 그린 폭에서 시작한다. 첫 열 경계를 조금 끌면 그만큼만 움직인다.
 #[test]
 fn a_table_spread_to_its_column_is_resized_from_the_width_on_the_page() {
-    for route in [1, 0] {
-        let mut made = with_inline_table(1, 2);
-        for table in inline_tables(&mut made.document.sections[0].paragraphs) {
-            table.common.width_criterion = crate::model::shape::SizeCriterion::Column;
-            for cell in &mut table.cells {
-                cell.width = 4_000;
-            }
-            table.common.width = 8_000;
+    let mut made = with_inline_table(1, 2);
+    for table in inline_tables(&mut made.document.sections[0].paragraphs) {
+        table.common.width_criterion = crate::model::shape::SizeCriterion::Column;
+        for cell in &mut table.cells {
+            cell.width = 4_000;
         }
-        let mut core = DocumentCore::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
-        core.set_table_route(route);
-        let (para, control) = table_at(&core);
-        let widths = |core: &DocumentCore| {
-            let Control::Table(table) = &core.document.sections[0].paragraphs[para].controls[control] else { panic!() };
-            let shown = |cell: &crate::model::table::Cell| if route == 0 { cell.width } else { cell.hangul_width() };
-            table.cells.iter().map(shown).collect::<Vec<_>>()
-        };
-        let before = widths(&core);
-        assert_eq!(before[0] > 30_000, route == 1, "{before:?}");
-        core.resize_table_cells_native(0, para, control, r#"[{"cellIdx":0,"widthDelta":300},{"cellIdx":1,"widthDelta":-300},{"cellIdx":2,"widthDelta":300},{"cellIdx":3,"widthDelta":-300}]"#).unwrap();
-        let after = widths(&core);
-        assert_eq!(after, [before[0] + 300, before[1] - 300, before[2] + 300, before[3] - 300], "{before:?}");
-        let again = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-        if route == 1 {
-            assert_eq!(widths(&again), after);
-        }
+        table.common.width = 8_000;
     }
+    let mut core = DocumentCore::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
+    let (para, control) = table_at(&core);
+    let widths = |core: &DocumentCore| {
+        let Control::Table(table) = &core.document.sections[0].paragraphs[para].controls[control] else { panic!() };
+        let shown = |cell: &crate::model::table::Cell| cell.hangul_width();
+        table.cells.iter().map(shown).collect::<Vec<_>>()
+    };
+    let before = widths(&core);
+    assert!(before[0] > 30_000, "{before:?}");
+    core.resize_table_cells_native(0, para, control, r#"[{"cellIdx":0,"widthDelta":300},{"cellIdx":1,"widthDelta":-300},{"cellIdx":2,"widthDelta":300},{"cellIdx":3,"widthDelta":-300}]"#).unwrap();
+    let after = widths(&core);
+    assert_eq!(after, [before[0] + 300, before[1] - 300, before[2] + 300, before[3] - 300], "{before:?}");
+    let again = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    assert_eq!(widths(&again), after);
 }

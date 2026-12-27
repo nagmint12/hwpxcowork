@@ -2,7 +2,7 @@
 //!
 //! 새 셈을 만들지 않는다 — 열 경계(`hancom_column_boundaries_hu`)·칸 안 여백·차지 상자(`object_alignment`)·줄 칸(`line_cell`)·
 //! 개체 크기는 엔진의 다른 자리가 쓰는 함수를 부른다.
-use super::engine::{layout_paragraphs, unsupported};
+use super::engine::layout_paragraphs;
 use super::*;
 use crate::model::control::{Control, CTRL_CHAR_CODE_UNITS};
 use crate::model::paragraph::{CharShapeRef, FileLines, Paragraph};
@@ -198,12 +198,6 @@ pub(crate) fn to_model(inserts: &[AxisInsert], axis: u32) -> (u32, Option<(usize
         before += insert.units;
     }
     (axis - before, None)
-}
-
-/// 모델 축 → 목록 축. 그 자리에 끼운 것은 세지 않는다 — 빈 필드 안의 캐럿은 안내 글 앞이다.
-pub(crate) fn to_axis(inserts: &[AxisInsert], raw: u32) -> u32 {
-    let before = inserts.iter().take_while(|insert| insert.raw < raw);
-    raw + before.map(|insert| insert.units).sum::<u32>()
 }
 
 /// 목록 축 → 파일 축(저장할 줄의 시작 글자). 파일에 적는 글은 세고 나머지는 뺀다. 안 적는 글의 한가운데는 그 글의 자리로 모인다.
@@ -553,13 +547,9 @@ fn textbox_growth(cx: &ListCx<'_>, control: &Control) -> Hu {
     let Control::Shape(shape) = control else { return 0 };
     let ShapeObject::Rectangle(rect) = &**shape else { return 0 };
     let (common, Some(text)) = (&rect.common, rect.drawing.text_box.as_ref()) else { return 0 };
-    let side = |margin: i16| Hu::from(margin).max(0);
-    let width = common.width as Hu - side(text.margin_left) - side(text.margin_right);
-    let unread = text.paragraphs.iter().flat_map(|p| &p.controls).any(|control| match control {
-        Control::ColumnDef(def) => def.column_count > 1,
-        Control::Table(table) => unsupported(table).is_some() || broken(table),
-        _ => false,
-    });
+    let [left, right, top, bottom] = text_box_margins(text);
+    let width = common.width as Hu - left - right;
+    let unread = text.paragraphs.iter().flat_map(|p| &p.controls).any(|control| matches!(control, Control::ColumnDef(def) if def.column_count > 1));
     if common.size_protect
         || common.height == 0
         || width <= 0
@@ -574,20 +564,12 @@ fn textbox_growth(cx: &ListCx<'_>, control: &Control) -> Hu {
     {
         return 0;
     }
-    let host = ListHost {
-        kind: ListKind::TextBox,
-        width,
-        pad_left: side(text.margin_left),
-        pad_right: side(text.margin_right),
-        limit: None,
-        closed: true,
-        may_reject: false,
-    };
+    let host = text_box_host(text, common.width as Hu);
     let inner = ListCx { depth: cx.depth + 1, ..*cx };
     match layout_paragraphs(&inner, &text.paragraphs, host, false, None) {
         Ok(ListOut::Done(list)) => {
             let declared = common.auto_grow_base_height.unwrap_or(common.height) as Hu;
-            let needed = list.used + side(text.margin_top) + side(text.margin_bottom);
+            let needed = list.used + top + bottom;
             declared.max(needed) - common.height as Hu
         }
         _ => 0,
@@ -621,7 +603,8 @@ pub(crate) fn para_facts(
     let marks = build_line::control_marks(p);
     let mut objects = Vec::new();
     for (index, (control, utf16)) in p.controls.iter().zip(&marks).enumerate() {
-        let Some(common) = control_common(control).filter(|c| !body_places(c)) else {
+        // [hwpx-cowork] 2026-12-27 캡션의 개체는 기준과 본문 제한에 상관없이 캡션이 놓는다(한/글 2022 조판 회귀 A 묶음 caption 55배치 × 8개체: `A-0184851992c9` 뒤 문단 17,770 ↔ 14,770).
+        let Some(common) = control_common(control).filter(|c| host.kind == ListKind::Caption || !body_places(c)) else {
             continue;
         };
         objects.push(object_facts(
@@ -717,6 +700,14 @@ fn object_facts(
         can_split: table.is_some_and(can_split),
         // 음수 오프셋은 여기서 0 이 된다(고리는 자르지 않는다 — 한/글 공개 문서 143건).
         v_off: vertical_offset_hu(common, flow.extend_vert_limit),
+        v_frame: (common.vert_rel_to != VertRelTo::Para && !common.treat_as_char).then(|| {
+            use crate::model::shape::VertAlign;
+            match crate::renderer::float_placement::effective_vert_align(common.vert_rel_to, common.layout_vert_align()) {
+                VertAlign::Top | VertAlign::Inside => HAlign::Left,
+                VertAlign::Center => HAlign::Center,
+                VertAlign::Bottom | VertAlign::Outside => HAlign::Right,
+            }
+        }),
         h_from,
         h_to,
         h_off: common.horizontal_offset as Hu,
@@ -759,4 +750,12 @@ pub(super) fn aligned_baseline(valign: u8, height: Hu, baseline: Hu) -> Hu {
         3 => height,
         _ => baseline,
     }
+}
+
+
+#[cfg(test)]
+/// 모델 축 → 목록 축. 그 자리에 끼운 것은 세지 않는다 — 빈 필드 안의 캐럿은 안내 글 앞이다.
+pub(crate) fn to_axis(inserts: &[AxisInsert], raw: u32) -> u32 {
+    let before = inserts.iter().take_while(|insert| insert.raw < raw);
+    raw + before.map(|insert| insert.units).sum::<u32>()
 }

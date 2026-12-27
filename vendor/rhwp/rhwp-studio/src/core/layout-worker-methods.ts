@@ -9,7 +9,7 @@
 /** Rust 가 `&self` 로 받는다 — 문서를 바꿀 수 없다. */
 export const READERS: readonly string[] = [
   'bodyRangeSourcePending', 'buildFontEnvironmentFromAvailablePrograms', 'canAdoptDocumentFragment', 'canPasteCells',
-  'canvasMetricsActive', 'captureNoteShape', 'cellComposeMemoStats', 'checkDeleteRange', 'clipboardHasControl',
+  'canvasMetricsActive', 'captureNoteShape', 'checkDeleteRange', 'clipboardHasControl',
   'clipboardIsSingleText', 'exportCellBlockHtml', 'exportClipboardFragmentHtml', 'exportClipboardHancomHtml',
   'exportClipboardHwpx', 'exportClipboardHwpxHancom', 'exportControlHtml', 'exportSelectionInCellHtml',
   'exportSelectionInCellHtmlByPath', 'exportSelectionInCellHtmlEx', 'findHyperlinkTarget', 'findNearestControlBackward',

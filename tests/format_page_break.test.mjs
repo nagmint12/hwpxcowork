@@ -102,7 +102,7 @@ test('엔진·꼴: 표 칸 문단은 거절, true/false 만, 예전 연결 꼴�
   const parsed = parseOps([{ op: 'format', at: ['s1/p14', 's1/p30'], paragraph: { pageBreakBefore: false } },
     { op: 'insert', after: 's1/p13', paragraphs: [{ text: '부록', style: '&본문 1.', format: { paragraph: { pageBreakBefore: true } } }] },
     { op: 'replace', at: 's1/p14', whole: true, with: '2. 분석 기준', format: { paragraph: { pageBreakBefore: true } } },
-    { op: 'format', at: 's1/p14', paragraph: { keepWithNext: true } }]);
+    { op: 'format', at: 's1/p14', paragraph: { keepWithNext: true } }]);   // 모르는 키의 본보기('다음 문단과 함께' 칸은 12-25 사용자 결정으로 없앴다)
   assert.equal(parsed.ok.length, 3);
   assert.match(parsed.errors[0].error, /받는 키: .*pageBreakBefore/);
   assert.equal(formatSummary({ paragraph: { pageBreakBefore: false } }), '쪽 나눔 끔');

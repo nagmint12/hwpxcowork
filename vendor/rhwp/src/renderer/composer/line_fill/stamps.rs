@@ -75,7 +75,7 @@ pub(super) fn reflow_indentation_pattern(
     let hancom_record = !stored.is_empty()
         && stored
             .iter()
-            .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+            .all(|line| !line.is_built());
     if hancom_record
         && (indent > 0.0 || (indent < 0.0 && stored.len() > 1))
         && !stored.iter().any(indented)
@@ -183,7 +183,7 @@ pub(super) fn apply_resolved_field_tokens_with_storage<S: crate::storage::Storag
 
 /// [hwpx-cowork] 자동 번호(표·그림·수식 번호 등)는 원문 자리표 한 칸(HWPX 파서는 `' '`)으로 토큰화되지만
 /// 그려지는 것은 번호 글자다(`auto_number_projection` 이 같은 자리에 표시 문자열을 투영한다). 한/글은 줄 끝을 그 번호
-/// 글자 폭으로 잰다 — 2026-11-16 한/글 2022 COM 캡션 시험(`artifacts/pagefix-20261116/capnum-probe.mjs`: 표 캡션
+/// 글자 폭으로 잰다 — 2026-11-16 한/글 2022 COM 캡션 시험(표 캡션
 /// "[표 <번호>] 글…" 의 상자를 번호를 글자로 쓴 자연 폭보다 d HU 좁힘, 한 자리·두 자리 × d −800~+400): 한/글은 정확히
 /// 그 자연 폭이 상자를 넘을 때(d > 0, 두 자리는 d = 0 부터) 두 줄로 나눴다. 종전 엔진은 자리표를 공백 폭으로 재어
 /// 한 자리는 +400, 두 자리는 끝내 나누지 않았다(표준서식 생성 보고서 [그림 16] 캡션이 한 줄 → 그림 줄이 1,980HU 낮아

@@ -231,7 +231,15 @@ export const isAgencyInsertion = op => op?.op === 'table_like' || op?.op === 'sk
 /** ops 의 문단 주소 쓰임: lead = 지금 문서 주소를 쓰는 op 차례(주소를 바꾸는 op 앞 — 그 op 자신 포함), trailing = 그 뒤 op 가 주소를 쓰는가 */
 export function layoutOpsRefs(ops, agencySkill = (ops || []).some(isAgencyInsertion)) {
   const lead = []; let moved = false; let trailing = false; let onlyInserts = true;
+  let late = false;
   (ops || []).forEach((op, i) => {
+    // [hwpx-cowork] 2026-12-25 늦은 구역 나눔(split_section {late} — server/mcp2/ops.js): before_ref 가 이 요청의 앞 제안들을 반영한 뒤의 주소다. 대기 중에는 옮길 수 없고(그 문단이 아직 없다)
+    // 제안이 기대는 상태에 구역별 문단 수(sizes)를 넣어 반영할 때 그 주소가 그 문단인지 지킨다 — 한 묶음 안에서 주소를 바꾸는 op 뒤의 주소(trailing)와 같은 보장이다. 그 뒤 op 의 주소도 같은 때의 주소
+    // [hwpx-cowork] 2026-12-25(3) 닻(via.anchor — 그 문단 앞쪽에서 가장 가까운, 지금 문서에 이미 있는 문단)이 있으면 닻이 대기 중에 따라 옮겨진다(lead — remapLayoutOps 가 닻만 옮긴다):
+    // 다른 요청의 제안이나 사람의 편집이 문서의 다른 곳에서 문단을 넣고 지워도 이 나눔은 멈추지 않는다(반영할 때 닻 + 거리로 그 문단을 다시 찾고 사이 글로 확인한다 — resolveLateSplits).
+    // 닻이 없는 늦은 나눔(예전 꼴·닻을 정하지 못한 것)은 전처럼 구역별 문단 수가 그대로일 때만 반영된다(trailing)
+    if (op?.op === 'split_section' && op.late === true) { late = true; moved = true; onlyInserts = false; if (typeof op.via?.anchor === 'string') lead.push(i); else trailing = true; return; }
+    if (late) { if (op?.op === 'code' || op?.op === 'insert_coded' || opRefs(op).length) trailing = true; return; }
     // [hwpx-cowork] 2026-12-04 조판 부호 op(code)·부호를 든 새 문단(insert_coded)의 주소는 늘 반영 전(제안한 때) 문서 주소다 — applyLayoutOps 가 옮김표로
     // 옮겨 쓰므로 앞 op 가 문단을 옮겨도 대기 중 주소 옮기기(lead)에 든다. insert_coded 는 문단을 넣으므로 뒤 op 에는 insert_document 처럼 '주소를 바꾼 op'
     if (op?.op === 'code' || op?.op === 'insert_coded') { lead.push(i); if (op.op === 'insert_coded') { moved = true; onlyInserts = false; } return; }
@@ -294,6 +302,8 @@ export function watchedStyles(ops) {
 }
 /** 그 스타일들의 지금 정의·쓰는 문단의 지문(sig = pageLayoutState 의 styles). skip = 없는 것으로 셀 문단 주소(server/style-follow.js) */
 export function styleState(doc, watched, opts = {}) { return { sig: digest(styleDependencies(doc, watched, opts)) }; }
+/** [hwpx-cowork] 2026-12-25 구역별 본문 문단 수의 지문(pageLayoutState 의 sizes 와 같은 값) — 늦은 구역 나눔 제안의 기대 상태를 서버가 고쳐 적을 때 쓴다(server/service.js _emptyDocMemo) */
+export const layoutSizesDigest = (paras) => digest(paras);
 /** 쪽 구성 제안이 기대는 상태(위 머리 주석) */
 export function pageLayoutState(doc, ops, agencySkill, { skipFirst = false } = {}) {
   const { trailing } = layoutOpsRefs(ops, agencySkill);
@@ -301,6 +311,15 @@ export function pageLayoutState(doc, ops, agencySkill, { skipFirst = false } = {
     sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => e.xml))),
     masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, doc.container.getText(n)]),
   }) };
+  // [hwpx-cowork] 2026-12-25(4) 늦은 구역 나눔 묶음의 기대 상태는 사본에서 미리 해 본 시점의 것이다(server/service.js _probeLate) — 같은 요청의 앞 제안이 만든 머리말·꼬리말은 id 가
+  // 만들 때마다 다르므로(무작위) 사본의 지문과 실제 반영 때의 지문이 늘 달랐다. 그 묶음은 id 를 뺀 지문(partsN)으로 견준다. 다른 제안의 parts 는 그대로(이미 저장된 제안의 지문을 바꾸지 않는다)
+  if ((ops || []).some((op) => op?.op === 'split_section' && op.late === true)) {
+    const plain = (xml) => String(xml).replace(/\b(id|instid|instId)="\d+"/g, '$1="#"');
+    out.partsN = digest({
+      sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => plain(e.xml)))),
+      masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, plain(doc.container.getText(n))]),
+    });
+  }
   const importsPageParts = ops.some(op => op.page_parts_from);
   if (trailing || importsPageParts) out.sizes = digest(doc.sections.map(s => s.bodyParas.length));
   if (importsPageParts) out.runningAnchors = digest(doc.sections.map(sec => pagePartControls(sec, RUNNING_PARTS).map(c => [c.kind, c.paragraph])));
@@ -428,8 +447,51 @@ export function remapLayoutOps(ops, mapRef, agencySkill) {
     return any ? { ...op, define } : op;
   };
   // [hwpx-cowork] 2026-12-03 복사 대상 주소는 after 하나다. 새 표의 칸 글이 주소처럼 생겨도 사용자 글이다.
-  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'code' ? codeOp(op) : INSERT_OPS.has(op.op) || op?.op === 'insert_coded' ? { ...op, after: fix(op.after) } : op?.op === 'restyle' ? restyle(op) : op?.op === 'figure_edit' ? figureEdit(op) : op?.op === 'styles' ? stylesOp(op) : fix(op)));
+  // [hwpx-cowork] 2026-12-25(3) 늦은 구역 나눔: before_ref 는 앞 제안들을 반영한 뒤의 주소라 옮기지 않고 닻(via.anchor — 지금 문서의 문단)만 옮긴다. 닻 문단이 지워졌으면 lost
+  const lateSplit = (op) => { const to = mapRef(op.via.anchor); if (to == null) { lost = true; return op; } if (to === op.via.anchor) return op; changed = true; return { ...op, via: { ...op.via, anchor: to } }; };
+  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'split_section' && op.late === true ? lateSplit(op) : op?.op === 'code' ? codeOp(op) : INSERT_OPS.has(op.op) || op?.op === 'insert_coded' ? { ...op, after: fix(op.after) } : op?.op === 'restyle' ? restyle(op) : op?.op === 'figure_edit' ? figureEdit(op) : op?.op === 'styles' ? stylesOp(op) : fix(op)));
   return { ops: changed || lost ? next : ops, changed, lost };
+}
+
+// [hwpx-cowork] 2026-12-25(3) 늦은 구역 나눔의 닻 — 그 문단을 '지금 문서에 이미 있는 문단에서 몇째 뒤'로 적어 둔다.
+// before_ref 는 이 요청의 앞 제안들을 반영한 사본의 주소라 대기 중에 옮길 수 없다(그 문단이 아직 없다). 그래서 처음에는 구역별 문단 수가 사본과 같을 때만 반영했는데, 그러면 다른 요청의 제안이
+// 먼저 반영되거나 사람이 문서의 다른 곳에 문단 하나를 넣기만 해도 이 제안이 다시는 반영되지 못했다(검증 지적 — 막다른 길). 닻은 지금 문서의 문단이라 보통 주소처럼 따라 옮겨지고,
+// 반영할 때 '닻 + 거리'의 문단이 그 문단인지는 닻 뒤부터 그 문단까지의 글 지문(near)으로 확인한다 — 다르면 엉뚱한 문단 앞에서 나누지 않고 멈춘다.
+const lateNear = (doc, si, from, to) => { const out = []; for (let i = from; i <= to; i++) { let s = ''; try { s = String(doc.text(`s${si}/p${i}`, 'final') ?? ''); } catch { s = ''; } out.push(s); } return digest(out).slice(0, 16); };
+/**
+ * 해 보기(사본 — 앞 제안들이 모두 반영된 그 시점)에서 부른다: ops 의 늦은 나눔마다 닻을 단다. origin = Map(사본 본문 주소 → 지금 문서 본문 주소 — server/check-fix.js takeOrigins 의 now).
+ * 그 구역에서 그 문단까지 지금 문서의 문단이 하나도 없으면(새 구역 안) 닻을 달지 않는다 — 그 나눔은 예전처럼 문단 수가 같을 때만 반영된다
+ */
+export function anchorLateSplits(doc, ops, origin) {
+  if (!origin || !Array.isArray(ops)) return ops;
+  return ops.map((op) => {
+    if (op?.op !== 'split_section' || op.late !== true || op.via) return op;
+    const m = /^s(\d+)\/p(\d+)$/.exec(String(op.before_ref ?? '')); if (!m) return op;
+    const si = Number(m[1]), pi = Number(m[2]); if (!doc.sections[si]?.bodyParas[pi]) return op;
+    let k = pi; while (k >= 0 && !origin.has(`s${si}/p${k}`)) k--;
+    if (k < 0) return op;
+    return { ...op, via: { anchor: origin.get(`s${si}/p${k}`), skip: pi - k, near: lateNear(doc, si, k + 1, pi) } };
+  });
+}
+/**
+ * 반영 직전에 부른다: 닻이 있는 늦은 나눔의 before_ref 를 지금 문서의 주소(닻 + 거리)로 바꾼 ops → { ops, ok }.
+ * ok = 닻 달린 나눔이 모두 제 문단을 찾았다(닻이 그 구역에 있고, 닻 뒤부터 그 문단까지의 글이 해 볼 때와 같다). 닻이 없는 나눔은 그대로 둔다(부르는 쪽이 문단 수로 지킨다).
+ * same = 닻 + 거리가 모두 적힌 주소 그대로다 — 글이 달라 찾지 못했어도 문단 수가 같고 same 이면 부르는 쪽이 적힌 주소에 반영한다
+ */
+export function resolveLateSplits(doc, ops) {
+  let ok = true; let any = false; let same = true;   // same = 닻 + 거리가 적힌 주소와 같다(닻이 옮겨지지 않았다)
+  const next = (ops || []).map((op) => {
+    if (op?.op !== 'split_section' || op.late !== true || typeof op.via?.anchor !== 'string') return op;
+    any = true;
+    const a = /^s(\d+)\/p(\d+)$/.exec(op.via.anchor); const b = /^s(\d+)\/p(\d+)$/.exec(String(op.before_ref ?? ''));
+    const skip = Number(op.via.skip);
+    if (!a || !b || !Number.isInteger(skip) || skip < 0 || a[1] !== b[1]) { ok = false; same = false; return op; }
+    const si = Number(a[1]), at = Number(a[2]) + skip;
+    if (at !== Number(b[2])) same = false;
+    if (!doc.sections[si]?.bodyParas[at] || lateNear(doc, si, Number(a[2]) + 1, at) !== op.via.near) { ok = false; return op; }
+    return at === Number(b[2]) ? op : { ...op, before_ref: `s${si}/p${at}` };
+  });
+  return { ops: next, ok, any, same };
 }
 
 function sectionOutlineId(sec) {
@@ -1001,6 +1063,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
   // 지워진 문단(to = null — 개체 → 본문이 비게 된 문단을 지운다)은 그대로 둔다
   // [hwpx-cowork] 2026-12-03 넣은 덩어리(blocks — 넣기 op 마다 첫·끝 본문 문단)도 같은 옮김으로 따라간다 → 반환 inserted(제안의 꼬리 — service._insertAfterRef)
   const blocks = [];
+  const splitHeads = new Map();   // [hwpx-cowork] 2026-12-25 늦은 구역 나눔이 나눈 문단의 글(이름표)
   // [hwpx-cowork] 2026-12-10 fit — 쪽 설정을 바꾼 구역(끝에서 표·그림을 본문 폭에). 구역 번호가 아니라 그 구역의 첫·끝 본문 문단을 기억해 같은 호출의
   // 구역 나누기·넣기·합치기를 따라간다(검토 2026-12-10 — 번호로 두면 뒤 split_section 이 그림을 다음 구역으로 밀고 엉뚱한 새 구역을 맞췄다).
   // before = 바꾸기 전 본문 폭(본문 폭이 실제로 줄었을 때만, 그 전 본문 안에 들던 개체만 줄인다). off = 그 op 의 fit:false(그 구역은 맞추지 않음)
@@ -1543,10 +1606,22 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
     }
     if (op.op === 'split_section') {
       const [, sn, pn] = /^s(\d+)\/p(\d+)$/.exec(op.before_ref) || [], si = Number(sn), pi = Number(pn), sec = doc.sections[si];
-      if (!sec || !sec.bodyParas[pi] || pi < 1) throw fail('PAGE_LAYOUT', `구역 나눔 위치가 본문 문단 범위 밖입니다: before_ref ${quote(op.before_ref)}(${sec ? `s${si} 는 p1~p${sec.bodyParas.length - 1} 앞에서 나눌 수 있습니다 — p0 앞은 이미 구역 시작` : sectionSpan(doc)}).`);
+      if (!sec || !sec.bodyParas[pi] || pi < 1) {
+        // [hwpx-cowork] 2026-12-25 오류 자리: 문단이 하나뿐인 구역은 'p1~p0' 이 아니라 나눌 자리가 없다고 알리고, 있는 문단 수를 넘는 주소(같은 호출이 넣을 문단을 가리킨 꼴 —
+        // 운영 실험 12-24 E4: 빈 문서에 [insert, split_section s0/p3, paper] 를 낸 모델이 까닭을 찾느라 두 차례를 더 썼다)에는 나눔이 문서에 있는 문단에만 걸린다는 사실을 적는다
+        const n = sec ? sec.bodyParas.length : 0;
+        const span = !sec ? sectionSpan(doc) : n < 2 ? `s${si} 의 본문 문단은 p0 하나라 나눌 자리가 없다` : `s${si} 는 p1~p${n - 1} 앞에서 나눌 수 있습니다 — p0 앞은 이미 구역 시작`;
+        // [hwpx-cowork] 2026-12-25(2) 같은 요청이 넣는 문단 앞의 구역 나눔은 받는다(늦은 구역 나눔 — server/mcp2/ops.js). 여기 오는 것은 넣을 내용이 없는 호출이거나, 넣기를 모두 반영한 뒤에도 없는 주소다
+        const later = op.late ? ' 이 요청의 넣기를 모두 반영한 사본에도 없는 주소다 — read(view=\'pages\'|\'text\', dry_run_id) 가 보여 준 주소로 낸다.'
+          : sec && pi >= n ? " 이 요청이 새로 넣는 문단 앞에서 나누려면 그 넣기와 같은 호출(또는 그 dry_run 의 patch)에 내고 before_ref 는 넣기를 반영한 사본의 주소(read(view='pages'|'text', dry_run_id))로 준다 — 넣을 내용이 없는 호출에서는 문서에 있는 문단 앞에만 걸린다." : '';
+        throw fail('PAGE_LAYOUT', `구역 나눔 위치가 본문 문단 범위 밖입니다: before_ref ${quote(op.before_ref)}(${op.late ? `넣기를 반영한 뒤 ${span}` : span}).${later}`);
+      }
       if (sec.bodyParas.some(p => p.members?.length > 1)) throw fail('PAGE_LAYOUT', `문단 나눔 변경을 먼저 정리하세요(s${si} ${sec.bodyParas.find(p => p.members?.length > 1).ref}).`);
       const props = elements(sec.xml, 'hp:secPr');
       if (props.length !== 1) throw fail('PAGE_LAYOUT', `구역 나눔 정의를 먼저 정리하세요(s${si} 에 구역 정의 ${props.length}개).`);
+      // 이름표: 어느 문단 앞에서 나뉘었는지(늦은 나눔의 사본 주소는 반영 뒤 달라 보인다). [hwpx-cowork] 2026-12-25(6) 보통 구역 나눔도 그 문단의 글을 싣는다 —
+      // 이 요청이 그 앞에 문단을 넣는 호출에서 모델이 사본(read dry_run_id)의 주소를 냈으면 지금 문서의 다른 문단 앞에서 나뉜다: 주소만 적힌 이름표로는 그 어긋남이 영수증·카드에서 보이지 않았다
+      { let head = ''; try { head = String(doc.text(op.before_ref, 'final') ?? '').replace(/\s+/g, ' ').trim(); } catch { head = ''; } splitHeads.set(op, head); }
       const open = sec.xml.slice(0, sec.xml.indexOf('>', sec.xml.indexOf('<hs:sec')) + 1), tail = '</hs:sec>', cut = sec.bodyParas[pi].start;
       const left = new Section(sec.xml.slice(0, cut) + tail, si), right = new Section(open + sec.xml.slice(cut), si + 1);
       firstRunInsert(right, props[0].xml + '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>');
@@ -1708,7 +1783,8 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
     if (op.op === 'figure_edit' || op.op === 'code' || op.op === 'page_default' || op.outline_from || op.page_parts_from || op.setup_from) return notes.get(op);   // [hwpx-cowork] 2026-12-19 page_default
     if (op.op === 'insert_coded') { const n = op.paragraphs.reduce((k, x) => k + (x.codes?.length || 0), 0); return `문단 넣기(${op.after} 뒤): 문단 ${op.paragraphs.length}개 · 조판 부호 ${n}개 — 「${String(op.paragraphs[0]?.text ?? op.paragraphs[0]?.runs?.map((r) => r.text).join('') ?? '').slice(0, 30)}」`; }
     const name = ({ paper:'용지·여백', section:'구역 설정', split_section:'구역 나누기', merge_section:'구역 합치기', header:'머리말', footer:'꼬리말', page_number:'쪽 번호', master_page:'바탕쪽' })[op.op];
-    if (op.op === 'split_section') return `${op.before_ref} 앞에서 구역 나누기`;
+    // 늦은 구역 나눔의 이름표는 그 문단의 글로(2026-12-25(4)) — 적어 둔 주소는 이 제안이 반영될 시점의 것이라 모델이 낸 사본 주소와 다를 수 있다(차례가 있으면 목차 줄 수만큼). 빈 문단이면 주소로
+    if (op.op === 'split_section') return op.late ? `${splitHeads.get(op) ? `「${splitHeads.get(op).slice(0, 30)}」` : `빈 문단(${op.before_ref})`} 앞에서 구역 나누기(이 요청의 앞 제안들을 반영한 뒤)` : `${op.before_ref}${splitHeads.get(op) ? ` 「${splitHeads.get(op).slice(0, 30)}」` : ''} 앞에서 구역 나누기`;
     const extra = op.clear ? '삭제' : [op.orientation === 'landscape' ? '가로' : op.orientation === 'portrait' ? '세로' : '', op.width_mm ? `${op.width_mm}×${op.height_mm || '기존'}mm` : '', op.margins ? Object.entries(op.margins).map(([k,v]) => `${({left:'왼쪽',right:'오른쪽',top:'위',bottom:'아래',header:'머리말',footer:'꼬리말',gutter:'제본'})[k]} ${v}mm`).join(' · ') : '', op.text?.slice(0,40), op.position, op.start != null ? `${op.start}부터` : '', op.attachment_id ? '배경 그림' : ''].filter(Boolean).join(' · ');
     return `구역 ${op.section+1} ${name}${extra ? ': '+extra : ''}`;
   }) };

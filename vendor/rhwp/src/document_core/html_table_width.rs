@@ -130,24 +130,8 @@ pub(super) fn reserve_content_widths(
 pub(super) fn reserve_content_heights(table: &mut Table, styles: &ResolvedStyleSet, dpi: f64) {
     // CSS에서 읽은 셀 높이는 최소 높이다. 내용 측정으로 늘리되 원문 치수를 줄이지 않는다.
     let minimum_heights = table.get_row_heights();
-    let measured = crate::renderer::height_measurer::HeightMeasurer::new(dpi)
-        .with_session_edited(true)
-        .measure_table(table, 0, 0, styles);
-    // 투명 래퍼 측정은 자식 행을 돌려준다. 부모 셀의 한 행에는 전체 자식 높이를 넣는다.
-    let rows = if crate::renderer::height_measurer::transparent_table_wrapper_child(table, styles)
-        .is_some()
-    {
-        vec![
-            crate::renderer::height_measurer::unwrapped_table_whole_height(
-                table,
-                measured.total_height,
-                dpi,
-                styles,
-            ),
-        ]
-    } else {
-        measured.row_heights
-    };
+    let Ok(measured) = crate::renderer::height_measurer::MeasuredTable::alone(table, styles, dpi, &crate::storage::Unbounded);
+    let rows = measured.row_heights;
     let heights: Vec<u32> = rows
         .iter()
         .enumerate()

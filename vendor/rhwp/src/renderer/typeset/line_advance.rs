@@ -31,12 +31,3 @@ pub(crate) fn rows_advance_px(rows: &[LineSeg], dpi: f64) -> f64 {
         .sum()
 }
 
-/// 첫 물리 줄의 기록(첫 조각 하나로 만든다 — 줄 기록은 그 줄 첫 조각의 높이·간격을 싣는다).
-pub(crate) fn first_line(rows: &[LineSeg]) -> Option<LineRecord> {
-    rows.first().and_then(|first| LineRecord::project(std::slice::from_ref(first)).pop())
-}
-
-/// 첫 물리 줄의 전진(HU).
-pub(crate) fn first_line_advance_hu(rows: &[LineSeg]) -> Option<i32> {
-    first_line(rows).map(|line| advance_hu(&line))
-}

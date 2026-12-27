@@ -954,7 +954,8 @@ fn parse_paragraph_body(
                     b"rect" | b"ellipse" | b"line" | b"connectLine" | b"arc" | b"polygon"
                     | b"curve" => {
                         // 그리기 객체 파싱
-                        let shape = parse_shape_object(local, ce, reader)?;
+                        let mut shape = parse_shape_object(local, ce, reader)?;
+                        hide_empty_drawing(&mut shape);
                         push_object_slot_placeholder(&mut text_parts);
                         para.controls.push(shape);
                     }
@@ -1193,6 +1194,7 @@ fn parse_paragraph_body(
                         // `fieldBegin` 은 다른 문단에 있어 여기서는 알 수 없다.
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        controls_before: Some(control_idx),
                     });
                 }
             }
@@ -4116,6 +4118,22 @@ fn apply_hwpx_missing_sz_default(common: &mut CommonObjAttr, has_pos: bool, w: u
     }
 }
 
+/// [hwpx-cowork] 2026-12-27 `orgSz` 와 `curSz` 가 모두 0×0 인 도형은 한/글이 자리를 두지 않는다. `sz` 는 파일의 값 그대로 다시 저장한다(한/글 2022 가 다시 저장한
+/// `codes_hangul_tac_codes`: sz 4000×2000 인 자리차지 사각형의 앵커 줄과 다음 줄이 1,600 걸음 그대로). 그림의 같은 규칙(카드 E-05)과 같은 칸에 적는다.
+fn hide_empty_drawing(control: &mut Control) {
+    let Control::Shape(shape) = control else { return };
+    let empty = shape.drawing().is_some_and(|drawing| {
+        let own = &drawing.shape_attr;
+        (own.original_width, own.original_height, own.current_width, own.current_height) == (0, 0, 0, 0)
+    });
+    let common = shape.common_mut();
+    if empty && common.hwpx_size_rule && (common.width, common.height) != (0, 0) {
+        common.hwpx_hidden_sz = Some((common.width, common.height));
+        common.width = 0;
+        common.height = 0;
+    }
+}
+
 /// HWPX 일부 샘플은 `<hp:curSz width="0" height="0">`를 기록하면서 실제 크기는
 /// `<hp:orgSz>`와 `renderingInfo` scale로 표현한다. HWP 저장/재로드 경로에서는
 /// current size 0이 effective size 0으로 해석되므로, 저장 가능한 IR에서는 current
@@ -5055,8 +5073,12 @@ fn parse_draw_text_body(
                 let local = local_name(cname.as_ref());
                 match local {
                     b"subList" => {
+                        // [hwpx-cowork] 연결된 글상자의 번호. 안 적혀 있으면 0(연결 없음), 번호가 아닌 글이면(한/글 클립보드의 목록 이름) 모르는 것이다.
+                        let mut link = [Some(0), Some(0)];
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
+                                b"linkListIDRef" => link[0] = attr_str(&attr).trim().parse().ok(),
+                                b"linkListNextIDRef" => link[1] = attr_str(&attr).trim().parse().ok(),
                                 b"vertAlign" => {
                                     let align_code = match attr_str(&attr).as_str() {
                                         "CENTER" => 1_u32,
@@ -5092,6 +5114,7 @@ fn parse_draw_text_body(
                                 _ => {}
                             }
                         }
+                        text_box.hwpx_link = link[0].zip(link[1]).map(|(id, next)| crate::model::shape::BoxLink { id, next });
                     }
                     // `<hp:p/>` 는 내용이 없는 문단이다 — 여는 태그로 보고 문단 파서를
                     // 태우면 다음 `</hp:p>` 까지, 즉 뒤 문단·형제 도형을 삼킨다.

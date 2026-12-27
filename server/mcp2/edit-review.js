@@ -142,24 +142,6 @@ function listRefs(at) {
   return /^s\d+\/p\d+(?:\/[nd]\d+)*$/.test(s) ? [s] : [];
 }
 
-// [hwpx-cowork] 2026-12-14 표 쪽 나눔을 NONE(나누지 않음)으로 바꾼 표 — 그 쪽 남은 자리에 들지 않으면 표가 통째로 다음 쪽으로 가고 앞 문단이 쪽 끝에 남는다.
-// Claude API 실측(mxmr0dg1d2ca47 r3): 마지막 저장의 patch 에 {op:'table', page_break:'NONE'} 을 더해 바로 done — 예시는 CELL 이던 상자 표가 3쪽으로 가고 제목 '다. 우대요건 등' 이 2쪽 끝에 홀로 남았다.
-// 막지 않는다(지시가 표를 한 쪽에 두라고 했을 수 있다) — 바뀐 쪽을 보는 길만 알린다. 뼈대·예시 넣기의 fill 안 table_edit 도 센다
-function tableNoBreak(ops) {
-  const out = [];
-  const scan = (index, op, where) => {
-    if (op?.op !== 'table_edit' || !Array.isArray(op.ops)) return;
-    if (op.ops.some((x) => x?.op === 'table' && String(x.page_break ?? '').toUpperCase() === 'NONE')) {
-      out.push({ op: index, note: `표 ${typeof op.table === 'string' ? op.table : '?'}${where}의 쪽 나눔을 NONE(나누지 않음)으로 바꿨다 — 표가 그 쪽 남은 자리에 들지 않으면 통째로 다음 쪽으로 가고 앞 문단(제목 등)이 쪽 끝에 남는다. 바뀐 쪽은 read(view='preview', id='changed')` });
-    }
-  };
-  for (const { index, op } of ops) {
-    scan(index, op, '');
-    if (Array.isArray(op?.fill)) op.fill.forEach((x, i) => scan(index, x, `(fill[${i}])`));
-  }
-  return out;
-}
-
 // [hwpx-cowork] 2026-12-19 ⑤ 통째 바꾼 문단의 글자 모양 조각(기관서식 샘플 30 평가 A3 — 01·05·08·15: 빨강 보도시점·파랑 날짜·앞 글머리 ◉ 가
 // 바탕 모양 하나가 됐다). 문단 전체를 바꾸면 새 글은 그 문단의 바탕 모양을 받는다 — edit 의 replace 는 같은 글자만 원래 모양을 지키고
 // 새 글자는 지운 구간의 다수 모양(engine/format-projection.js replacementShapes), fill 의 글 바꾸기 {find, with} 는 모양이 섞인 구간이면
@@ -281,8 +263,8 @@ function wholeEmphasis(doc, ops, sourceDoc) {
   if (!hits.length) return [];
   const total = hits.reduce((s, h) => s + h.frags.length, 0);
   const eg = hits.slice(0, SHOW).map((h) => `${h.where} ${h.frags.slice(0, 3).map((f) => `「${clip(f.text, 12)}」`).join('·')}${h.frags.length > 3 ? ` 외 ${h.frags.length - 3}` : ''}`).join(' · ');
-  const fillWay = hits.some((h) => h.fill) ? ' fill 의 글 바꾸기 {find, with} 는 바탕 모양 하나로 쓴다 — 그 항목을 {op:\'replace\', at, whole:true, with, runs} 로 주면 runs 의 모양대로 들어간다.' : '';
-  return [{ op: hits[0].index, note: `참고(통째 바꾼 문단의 글자 모양): 문단 전체를 바꾸는 바꿈 ${hits.length}건이 그 문단의 바탕과 다른 글자 모양 조각(색·굵게·음영·글머리 글자 등) ${total}개를 새 글에 남기지 않는다 — ${eg}${hits.length > SHOW ? ' …' : ''}. 새 글은 그 문단의 바탕 모양으로 들어간다. 조각 모양을 살리려면 runs 로 모양별 글을 주거나(runs:[{text:'◉ ', char:{…}}, {text:'나머지'}]) find 로 바뀌는 부분만 바꾼다.${fillWay}` }];
+  const fillWay = hits.some((h) => h.fill) ? ' fill 의 글 바꾸기 {find, with} 는 바탕 모양 하나로 쓴다 — 그 항목을 {op:\'replace\', at, whole:true, runs:[…]} 로 주면 runs 의 모양대로 들어간다(새 글 = runs 를 이은 글).' : '';
+  return [{ op: hits[0].index, note: `참고(통째 바꾼 문단의 글자 모양): 문단 전체를 바꾸는 바꿈 ${hits.length}건이 그 문단의 바탕과 다른 글자 모양 조각(색·굵게·음영·글머리 글자 등) ${total}개를 새 글에 남기지 않는다 — ${eg}${hits.length > SHOW ? ' …' : ''}. 새 글은 그 문단의 바탕 모양으로 들어간다. 조각 모양을 살리려면 with 대신 runs 로 모양별 글을 주거나(runs:[{text:'◉ ', char:{…}}, {text:'나머지'}] — 이은 글이 새 글) find 로 바뀌는 부분만 바꾼다.${fillWay}` }];
 }
 
 // [hwpx-cowork] 2026-12-21 ⑥ 빈 문단을 통째 바꾸는 바꿈의 숨은 글자 모양(19번 재시험 — 요약서 칸의 빈 문단 s0/p13/n23 은 글 없는 run 하나가 굵은 모양(자간 -20)이었고,
@@ -362,7 +344,7 @@ function blankHiddenLook(doc, ops, sourceDoc) {
  */
 export function reviewNotes(doc, ops, { target = null, sourceDoc = null } = {}) {
   const out = [];
-  for (const check of [() => outsideTarget(ops, target), () => changedNumbers(doc, ops), () => retyped(doc, ops), () => tableNoBreak(ops), () => wholeEmphasis(doc, ops, sourceDoc), () => blankHiddenLook(doc, ops, sourceDoc)]) {
+  for (const check of [() => outsideTarget(ops, target), () => changedNumbers(doc, ops), () => retyped(doc, ops), () => wholeEmphasis(doc, ops, sourceDoc), () => blankHiddenLook(doc, ops, sourceDoc)]) {
     try { out.push(...check()); } catch { /* 검토 참고는 저장을 막지 않는다 */ }
   }
   return out;

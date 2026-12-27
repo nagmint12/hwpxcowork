@@ -99,7 +99,6 @@ impl DocumentCore {
 
         let mut snapshot = self.layout_trace_snapshot();
         // [hwpx-cowork] 2026-12-23 사본은 표 길 스위치를 물려받지 않는다. 결정 기록은 지금 문서가 가는 길의 것이어야 하고, 사본이 낸 셈은 문서의 셈이 아니다.
-        snapshot.typeset_resume.table_route.set(self.typeset_resume.table_route.get());
         let _own = crate::renderer::list_layout::OwnTallies::begin();
         while !snapshot.step_format_rows(0.0, f64::INFINITY) {}
 
@@ -179,109 +178,7 @@ impl DocumentCore {
         // 검증 모드에서만 칸 목록의 기억을 거친다 — 찾은 결과마다 새로 짜 견준 수가 `layoutMemoStats` 의 `listLines` 에 남는다.
         let memo = Some(&*self.list_memo).filter(|memo| memo.verify_enabled());
         let cx = crate::renderer::list_layout::ListCx { memo, ..self.list_cx(&styles, owner) };
-        Ok(replay(&cx, host, control, table, &steps).to_string())
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용(그림자): 진단 사본을 제품의 길(`DEFAULT_ROUTE`)로 조판하고, 표마다 `mask` 의 종류를 켰다면 새 길이 같은
-    /// 자리에 무엇을 냈을지 셈한다. ① 한도 없이 짠 표(측정) ② 떠 있는 표가 문단 들머리에서 받을 A 와 첫 판정. 둘째 조각부터의 A 는 각주도
-    /// 이어받은 띠도 없는 단으로 **어림**한 것이다(`tries[].rest`). 살아 있는 문서의 쪽·기억·셈은 바뀌지 않는다.
-    pub(crate) fn table_shadow_json(&self, mask: u16) -> String {
-        use crate::document_core::typeset_tail::now_ms;
-        use crate::renderer::list_layout::{
-            cell_line_grid, columns_at, measure, shadow_paragraph, tallies, OwnTallies, RouteMask, RouteScope,
-            ShadowOld, ShadowRecording, TableSite,
-        };
-        use crate::renderer::pagination::PageItem;
-        let own = OwnTallies::begin();
-        let mut snapshot = self.layout_trace_snapshot();
-        while !snapshot.step_format_rows(0.0, f64::INFINITY) {}
-        let start = now_ms();
-        let recording = ShadowRecording::start();
-        snapshot.paginate();
-        let entries = recording.finish();
-        let paginated = now_ms();
-        // 새 길은 여기서부터 돈다. 쪽 나눔은 이미 끝났다.
-        let styles = snapshot.styles.for_lists();
-        let mut rows = Vec::new();
-        let (mut page0, mut memoed) = (0, 0.0);
-        for (index, section) in snapshot.document.sections.iter().enumerate() {
-            let _tabs = styles.section_tab_scope(section.section_def.default_tab_spacing, snapshot.dpi);
-            let cx = snapshot.list_cx(&styles, section);
-            let pages = snapshot.pagination.get(index).map_or(&[][..], |result| &result.pages);
-            // 표마다 첫 쪽 항목(쪽, 단, 이어지는가).
-            let mut firsts = std::collections::HashMap::new();
-            for (page, content) in pages.iter().enumerate() {
-                for column in &content.column_contents {
-                    for item in &column.items {
-                        let (para, control, more) = match item {
-                            PageItem::Table { para_index, control_index } => (*para_index, *control_index, false),
-                            PageItem::PartialTable { para_index, control_index, .. } => {
-                                let rows = match section.paragraphs.get(*para_index).and_then(|p| p.controls.get(*control_index)) {
-                                    Some(Control::Table(table)) => usize::from(table.row_count),
-                                    _ => 0,
-                                };
-                                (*para_index, *control_index, !item.ends_table(rows, None))
-                            }
-                            _ => continue,
-                        };
-                        firsts.entry((para, control)).or_insert((page, column.column_index, more));
-                    }
-                }
-            }
-            let measured: std::collections::HashMap<_, _> = snapshot
-                .measured_sections
-                .get(index)
-                .map_or(&[][..], |measured| &measured.tables)
-                .iter()
-                .map(|table| ((table.para_index, table.control_index), table))
-                .collect();
-            let paragraphs = snapshot.section_render_paragraphs(index);
-            let mut scope = RouteScope {
-                site: TableSite::Body,
-                mask: RouteMask(mask),
-                columns: 1,
-                line_grid: cell_line_grid(&section.paragraphs),
-                sole: section.paragraphs.len() == 1,
-                styles: Some(&snapshot.styles),
-            };
-            let first_scope = scope;
-            for (para_index, para) in section.paragraphs.iter().enumerate() {
-                scope.columns = columns_at(para, scope.columns);
-                if !para.controls.iter().any(|control| matches!(control, Control::Table(_))) {
-                    continue;
-                }
-                let visits = entries.get(&(index, para_index)).map_or(&[][..], |visits| visits);
-                let host = paragraphs.get(para_index).unwrap_or(para);
-                rows.extend(shadow_paragraph(&cx, (para, host), (index, para_index), page0, scope, visits, |control| ShadowOld {
-                    measured: measured.get(&(para_index, control)).copied(),
-                    first: firsts.get(&(para_index, control)).copied(),
-                }));
-            }
-            // 같은 측정을 칸 목록의 기억을 켜고 한 번 더 — 제품에서는 켜진 채 돈다. 시간만 본다.
-            let begin = now_ms();
-            let cx = crate::renderer::list_layout::ListCx { memo: Some(&*snapshot.list_memo), ..cx };
-            let mut scope = first_scope;
-            for para in &section.paragraphs {
-                scope.columns = columns_at(para, scope.columns);
-                for (control, owned) in para.controls.iter().enumerate() {
-                    if let Control::Table(table) = owned {
-                        let _ = measure(&cx, para, control, table, scope);
-                    }
-                }
-            }
-            memoed += now_ms() - begin;
-            page0 += pages.len();
-        }
-        let done = now_ms();
-        crate::renderer::layout::split_cell_deferred_bands_clear_doc(snapshot.split_cell_doc_id);
-        let tally: serde_json::Map<String, serde_json::Value> =
-            tallies().iter().map(|(name, count)| (name.to_string(), (*count).into())).collect();
-        drop(own);
-        serde_json::json!({
-            "v": 1, "mask": mask, "pages": page0, "tally": tally, "rows": rows,
-            "ms": { "paginate": paginated - start, "shadow": done - paginated - memoed, "memo": memoed },
-        })
-        .to_string()
+        Ok(replay(&cx, table, &steps).to_string())
     }
 
     /// 구역 하나의 목록 조판 문맥(기억 없이).
@@ -301,6 +198,13 @@ impl DocumentCore {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-26 그리기가 본문 밖 목록을 짤 때 쓰는 구역 값과 칸 목록의 기억. 그 종류(`LISTS`)를 켜지 않았으면 `None` — 옛 길이다.
+    pub(crate) fn site_list_setup(&self, section: usize) -> Option<(crate::renderer::list_layout::ListSetup, std::sync::Arc<crate::renderer::list_layout::ListMemo>)> {
+        use crate::renderer::list_layout::ListSetup;
+        let owner = self.document.sections.get(section)?;
+        Some((ListSetup::of(&self.list_cx(&self.styles, owner)), self.list_memo.clone()))
+    }
+
     /// [hwpx-cowork] 2026-12-23 진단용: 쪽에 놓인 새 길 표 조각의 기록(차례 = 문단, 조판 부호). 옛 길 표는 내지 않는다.
     pub(crate) fn table_records_json(&self, page_num: u32) -> Result<String, crate::error::HwpError> {
         let (page, ..) = self.find_page(page_num)?;
@@ -312,6 +216,8 @@ impl DocumentCore {
         let styles = self.styles.for_lists();
         let _tabs = owner.map(|owner| styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi));
         for column in &page.column_contents {
+            let area = page.layout.column_areas.get(usize::from(column.column_index)).unwrap_or(&page.layout.body_area);
+            let from = (hu(area.x) - body.0, hu(area.y) - body.1);
             let mut placed: Vec<_> = column
                 .placement_records
                 .iter()
@@ -323,7 +229,7 @@ impl DocumentCore {
                 let host = owner.paragraphs.get(para);
                 if let Some(Control::Table(table)) = host.and_then(|p| p.controls.get(control)) {
                     let (at, cx) = ((section, para, control), self.list_cx(&styles, owner));
-                    out.push(crate::renderer::list_layout::placed_json(piece, table, &cx, at, body));
+                    out.push(crate::renderer::list_layout::placed_json(piece, table, &cx, at, from));
                 }
             }
         }
@@ -405,42 +311,3 @@ impl DocumentCore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::document_core::DocumentCore;
-    use crate::renderer::list_layout::{reset_tallies, shadow_enabled, tallies, tally};
-
-    /// 그림자를 부르기 전후로 쪽과 셈이 같고, 두 번 불러도 같은 답이다. 본문 표마다 한 줄이고 떠 있는 표에는 들어선 자리가 있다.
-    #[test]
-    fn the_shadow_leaves_the_document_as_it_was() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/hwpx/2026_oss_rst.hwpx");
-        let core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-        let look = |core: &DocumentCore| {
-            let pages = 0..core.page_count();
-            let trees: Vec<_> = pages.map(|page| core.build_page_render_tree(page).unwrap().root.to_json()).collect();
-            (trees, core.layout_trace_json(), core.list_memo.stats().to_json(), core.table_route_stats())
-        };
-        reset_tallies();
-        tally("late_halt"); // 제품의 셈이라고 치는 것
-        let before = look(&core);
-        let read = |core: &DocumentCore| {
-            let mut shadow: serde_json::Value = serde_json::from_str(&core.table_shadow_json(0x7ff)).unwrap();
-            shadow["ms"] = serde_json::Value::Null;
-            shadow
-        };
-        let shadow = read(&core);
-        assert!(!shadow_enabled());
-        assert_eq!(read(&core), shadow);
-        assert!(look(&core) == before);
-        assert!(tallies().contains(&("late_halt", 1)));
-        reset_tallies();
-        let rows = shadow["rows"].as_array().unwrap();
-        let stats: serde_json::Value = serde_json::from_str(&core.table_route_stats()).unwrap();
-        let floating: Vec<_> = rows.iter().filter(|row| row["line_h"].is_null()).collect();
-        assert!(!floating.is_empty() && floating.len() < rows.len());
-        assert!(floating.iter().all(|row| !row["tries"].as_array().unwrap().is_empty()));
-        assert_eq!(rows.len() as u64, stats["tables"].as_u64().unwrap());
-        assert_eq!(stats["measured"]["compared"], stats["tables"]);
-        assert_eq!(stats["route_split"], 0);
-    }
-}

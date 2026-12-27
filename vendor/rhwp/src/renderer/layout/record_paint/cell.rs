@@ -3,11 +3,11 @@ use super::super::table_layout::border_style_has_diagonal;
 use super::super::table_layout::cell_piece_shift::piece_shift_hu;
 use super::super::*;
 use super::borders::Grid;
-use super::{border_style, note, note_split_fill, PieceHost};
+use super::{border_style, note_split_fill, PieceHost};
 use crate::model::style::CenterLine;
 use crate::model::table::{Cell, Table};
 use crate::renderer::layout::border_rendering::render_cell_diagonal;
-use crate::renderer::list_layout::{cell_padding, Hu, ListPiece, Slot, TablePieceRecord, CONTINUES, RESUMED};
+use crate::renderer::list_layout::{cell_padding, Hu, ListPiece, Slot, TablePieceRecord, CONTINUES, EMPTY, RESUMED};
 use crate::renderer::style_resolver::ResolvedBorderStyle;
 
 /// 셀 영역이 그린 것 — 대각선 마디와, 그 대각선이 대신하는 시작 칸 자리.
@@ -160,14 +160,14 @@ impl LayoutEngine {
         self.render_cell_background(
             tree, &mut node, fill, bounds.x, bounds.y, bounds.width, bounds.height, host.bins,
         );
+        if cell.text_direction != 0 && slot.flags & EMPTY == 0 {
+            self.paint_vertical_cell(tree, &mut node, table, slot.cell as usize, styles, host);
+            return node;
+        }
         // 내용이 없는 조각(빈 띠)도 칸 마디는 있어야 한다 — 편집기는 표가 걸친 쪽마다 칸 마디가 있다고 본다.
         let Some(list) = list else {
             return node;
         };
-        if cell.text_direction != 0 {
-            note("vertical_cell");
-            return node;
-        }
         let content = (
             bounds.x + px(Hu::from(pad.left)),
             bounds.y + px(content_top(cell, table, slot, list.used)),

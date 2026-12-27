@@ -366,16 +366,16 @@ const nextParaRef = (ref) => String(ref || '').replace(/(\/[pn])(\d+)$/, (_, k, 
  *  - '문단 넣음' = 넣은 나눔(ref r, 끝) + 다음 문단(r+1)의 0 부터 이어지는 넣은 글·개체
  * → [나눔, …짝] 목록(짝이 없으면 나눔 하나)
  */
-function paraGroups(list, used) {
+function paraGroups(list, used, refs) {
   const out = [];
   for (const br of list.filter((x) => x.kind === 'para')) {
     if (used.has(br.id)) continue;
     const mates = [];
     if (br.type === 'Delete') {
-      for (const x of list) if (x !== br && !used.has(x.id) && x.type === 'Delete' && x.kind !== 'para' && x.ref === br.ref && x.author === br.author && x.start === br.start) mates.push(x);
+      for (const x of refs.get(br.ref) || []) if (x !== br && !used.has(x.id) && x.type === 'Delete' && x.kind !== 'para' && x.ref === br.ref && x.author === br.author && x.start === br.start) mates.push(x);
     } else if (br.type === 'Insert') {
       const nr = nextParaRef(br.ref);
-      const cand = list.filter((x) => x !== br && !used.has(x.id) && x.type === 'Insert' && x.kind !== 'para' && x.ref === nr && x.author === br.author)
+      const cand = (refs.get(nr) || []).filter((x) => x !== br && !used.has(x.id) && x.type === 'Insert' && x.kind !== 'para' && x.ref === nr && x.author === br.author)
         .sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
       let at = 0;
       for (const x of cand) { if ((x.start ?? 0) > at) break; mates.push(x); at = Math.max(at, x.end ?? x.start ?? 0); }
@@ -394,9 +394,13 @@ export function groupChanges(list) {
   // 같은 번호가 두 번(가른 문단에 걸친 넣음을 같은 번호로 다시 연 것 — 엔진 splitParagraphTracked)이면 한 번만(정하면 둘 다 풀린다)
   list = uniqueChanges(list);
   const out = []; const used = new Set();
-  out.push(...paraGroups(list, used));
+  // [hwpx-cowork] 2026-12-27 짝은 같은(나눔은 다음) 문단에서만 찾으므로 문단마다 나눠 둔다(목록 차례 그대로) — 넣음마다 목록 전체를 훑어 변경 2만 개
+  // ('변경 추적으로' 99쪽 문서의 모두 바꾸기)에서 탭 머리줄의 수를 세는 데 화면이 36초 멈췄다
+  const refs = new Map();
+  for (const x of list) { const l = refs.get(x.ref); if (l) l.push(x); else refs.set(x.ref, [x]); }
+  out.push(...paraGroups(list, used, refs));
   for (const ins of list.filter((x) => x.type === 'Insert' && !used.has(x.id))) {
-    const del = list.find((x) => x.type === 'Delete' && !used.has(x.id) && x.ref === ins.ref && x.author === ins.author && pairKind(x) === pairKind(ins) && (x.start === ins.start || x.start === ins.end));
+    const del = refs.get(ins.ref).find((x) => x.type === 'Delete' && !used.has(x.id) && x.ref === ins.ref && x.author === ins.author && pairKind(x) === pairKind(ins) && (x.start === ins.start || x.start === ins.end));
     if (del) { used.add(del.id); used.add(ins.id); out.push([del, ins]); }
   }
   for (const x of list) if (!used.has(x.id)) out.push([x]);

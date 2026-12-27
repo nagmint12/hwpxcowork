@@ -24,7 +24,7 @@ function collect(doc, on) {
   const res = { labels: [], table: null };
   for (let p = 0; p < doc.pageCount(); p++) {
     const walk = (n) => {
-      if (n.type === 'TextRun' && n.pi === PARA && /^\[[^\]]+\]$/.test(n.text || '')) res.labels.push({ text: n.text, x: n.bbox.x, w: n.bbox.w, y: n.bbox.y });
+      if (n.type === 'TextRun' && n.pi === PARA && /^\[[^\]]+\]$/.test(n.text || '')) res.labels.push({ text: n.text, x: n.bbox.x, w: n.bbox.w, y: n.bbox.y, h: n.bbox.h });
       if (n.type === 'Table' && n.pi === PARA && !res.table) res.table = n.bbox;
       for (const c of n.children || []) walk(c);
     };
@@ -49,6 +49,7 @@ test('글자처럼 표만 든 문단: 표 앞·뒤 부호 표지가 한/글 차�
     if (i === 4) { assert.ok(on.labels[4].x >= on.table.x + on.table.w - 0.05, '[표] 는 표 뒤'); continue; }
     assert.ok(Math.abs(on.labels[i].x - (on.labels[i - 1].x + on.labels[i - 1].w)) < TOL, `${on.labels[i].text} 는 앞 표지 바로 뒤`);
   }
-  assert.ok(on.labels.every((l) => Math.abs(l.y - on.table.y) < 0.05), '모두 표 줄');
+  // 2026-12-27: 표지의 상자는 표의 것(옛 길)이거나 표가 앉은 줄의 것(표 줄 기록으로 그리는 길 — 바깥 위·아래 여백 283HU 까지)이다. 어느 쪽이든 표를 세로로 품어야 한 줄이다.
+  assert.ok(on.labels.every((l) => l.y <= on.table.y + 0.05 && l.y + l.h >= on.table.y + on.table.h - 0.05 && l.h <= on.table.h + 8), '모두 표 줄');
   assert.ok(Math.abs(on.table.y - off.table.y) < 0.01 && Math.abs(on.table.w - off.table.w) < 0.01, '표 세로 자리·폭은 보기와 무관');
 });

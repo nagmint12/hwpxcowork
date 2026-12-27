@@ -57,7 +57,6 @@ impl DocumentCore {
         self.host_font_environment = None;
         // Measurements and pending requests from the former font generation must not survive.
         self.canvas_metrics = None;
-        self.pending_pagination_job = None;
         self.deferred_pagination_descriptor = None;
         self.rebuild_derived_state();
         Ok(true)

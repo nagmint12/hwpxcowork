@@ -857,7 +857,7 @@ pub(crate) fn composed_tac_line_assignment_with_storage<S: crate::storage::Stora
     let Some(first) = para.line_segs.first() else {
         return Ok(None);
     };
-    let computed_rows = first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0;
+    let computed_rows = first.is_built();
     // 보이는 글자 없이 제어 슬롯만 완전히 보존된 문단도 서로 다른 저장 줄이
     // 같은 논리 문자 위치를 갖는다. 완전한 원시 슬롯을 증명할 수 있을 때만
     // 해당 슬롯으로 소유 줄을 구한다.
@@ -883,7 +883,7 @@ pub(crate) fn composed_tac_line_assignment_with_storage<S: crate::storage::Stora
             .zip(&para.line_segs)
             .enumerate()
             .any(|(i, (line, seg))| {
-                (seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0) != computed_rows
+                (seg.is_built()) != computed_rows
                     || line.line_height != stored_line_box_height(seg)
                     || line.segment_width != seg.segment_width
                     || line.char_start
@@ -931,7 +931,7 @@ pub(crate) fn control_slot_line_index_with_storage<S: crate::storage::Storage>(
         && para
             .line_segs
             .first()
-            .is_some_and(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+            .is_some_and(|seg| !seg.is_built())
     {
         if let Some(slot) = para.empty_control_stream_position(control_index) {
             return Ok((0..para.line_segs.len())

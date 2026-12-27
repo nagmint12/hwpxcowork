@@ -42,18 +42,23 @@ pub fn diff_exported_hwp_documents(expected: &Document, actual: &Document) -> Ir
 pub(crate) fn project_paragraphs(paragraphs: &mut [Paragraph]) {
     for para in paragraphs {
         // #5847: 임시 재조판 줄은 파일에 싣지 않는다. 정상 원본 줄은 유지한다.
-        if !crate::serializer::line_cache::can_serialize_hwpx_line_partition(para)
+        if !crate::serializer::line_cache::can_serialize_line_partition(para)
             || para
                 .line_segs
                 .iter()
-                .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+                .all(LineSeg::is_built)
         {
             para.line_segs.clear();
-        } else if let Some(positions) =
-            crate::serializer::line_cache::source_vertical_positions(para).map(<[i32]>::to_vec)
-        {
-            for (line, source) in para.line_segs.iter_mut().zip(positions) {
-                line.vertical_pos = source;
+        } else {
+            if let Some(positions) =
+                crate::serializer::line_cache::source_vertical_positions(para).map(<[i32]>::to_vec)
+            {
+                for (line, source) in para.line_segs.iter_mut().zip(positions) {
+                    line.vertical_pos = source;
+                }
+            }
+            for line in &mut para.line_segs {
+                line.tag = line.tag_to_write();
             }
         }
         for control in &mut para.controls {

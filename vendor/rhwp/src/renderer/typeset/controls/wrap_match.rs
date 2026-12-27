@@ -121,48 +121,6 @@ pub(in crate::renderer::typeset) fn anchor_is_picture(
         .unwrap_or(false)
 }
 
-/// 쪽·종이 기준 Square 표는 typeset_block_table에서 표 높이를 본문에
-/// 예약하지 않는다. 문단 상대 프레임과 혼재한 host는 같은 소유로 해석하지 않는다.
-pub(in crate::renderer::typeset) fn anchor_table_has_absolute_frame(
-    paragraphs: &[Paragraph],
-    band: WrapBand,
-) -> bool {
-    let Some(anchor) = paragraphs.get(band.anchor_para) else {
-        return false;
-    };
-    let mut tables = anchor
-        .controls
-        .iter()
-        .filter_map(|control| match control {
-            Control::Table(table)
-                if !table.common.treat_as_char
-                    && table.common.text_wrap == crate::model::shape::TextWrap::Square =>
-            {
-                Some(table.as_ref())
-            }
-            _ => None,
-        })
-        .peekable();
-    tables.peek().is_some()
-        && tables.all(|table| {
-            matches!(
-                table.common.vert_rel_to,
-                crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper
-            )
-        })
-}
-
-/// [hwpx-cowork] 2026-12-22 upstream v0.9.3 #9228: 뒤 문단의 모든 저장 조각이 밴드를 연 host 의 어울림 표 상자 옆에 놓였는가.
-pub(in crate::renderer::typeset) fn stored_rows_flank_anchor_table(
-    para: &Paragraph,
-    paragraphs: &[Paragraph],
-    band: WrapBand,
-) -> bool {
-    paragraphs.get(band.anchor_para).is_some_and(|host| {
-        crate::renderer::float_placement::stored_rows_flank_square_table(host, para)
-    })
-}
-
 pub(in crate::renderer::typeset) fn picture_anchor(
     paragraphs: &[Paragraph],
     band: WrapBand,

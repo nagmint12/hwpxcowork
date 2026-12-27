@@ -200,9 +200,9 @@ export const formatCheckMethods = {
         // [hwpx-cowork] 2026-12-14 평가 뒤 고침(4-4) — 예시 HWPX 를 넷이 저마다 다시 풀던 것을 한 번만(읽기만 하는 셈들이라 함께 쓴다)
         if (name) {
           const m = JSON.parse(Buffer.from(zip.files.get(name)).toString('utf8')); const exDoc = plainExDoc(zip, name); got = { m, free: freeLooksOf(zip, name, exDoc), sections: roleSectionsOf(zip, name, m, exDoc), ...placementOf(zip, name, exDoc) };
-          // [hwpx-cowork] 2026-12-19 예시 1 의 바이트 — 쪽 끝에 홀로 남은 제목을 셀 때 예시에도 같은 스타일의 홀로 남은 제목이 있는지(조판이 필요해 server/page-estimate.js 가 제목이 보일 때만 잰다)
+          // [hwpx-cowork] 2026-12-19 예시 1 의 바이트 — 좁은 칸 줄 바뀜·배경 그림 칸을 셀 때 예시에도 같은 꼴이 있는지(조판이 필요해 server/page-estimate.js exampleLooks 가 그런 칸이 보일 때만 잰다)
           const ex1 = zip.files.get(name.slice(0, name.length - 'manifest.json'.length) + 'example.hwpx');
-          if (ex1) got.headEx = { key, bytes: Buffer.from(ex1) };
+          if (ex1) got.lookEx = { key, bytes: Buffer.from(ex1) };
         }
       } catch { got = null; }
       manifests.set(key, got); while (manifests.size > 32) manifests.delete(manifests.keys().next().value);
@@ -219,7 +219,7 @@ export const formatCheckMethods = {
     if (got.widths) ctx.widthLooks = got.widths;   // [hwpx-cowork] 2026-12-20 예시에도 있는 장평·자간 꼴(학습이 범위 밖 값을 예시에 남긴다 — 레인 L10)
     if (got.wides) ctx.wideLooks = ctx.wideLooks ? new Set([...ctx.wideLooks, ...got.wides]) : got.wides;   // [hwpx-cowork] 2026-12-18 예시에도 있는 넘침(표·그림 폭) — 서식대로 옮긴 것은 세지 않는다
     if (Array.isArray(m.paper) && m.paper.length) ctx.paper = m.paper;
-    if (got.headEx) ctx.headExample = got.headEx;   // [hwpx-cowork] 2026-12-19 홀로 남은 제목 — 예시에도 같은 꼴이면 세지 않는다(server/page-estimate.js)
+    if (got.lookEx) ctx.lookExample = got.lookEx;   // [hwpx-cowork] 2026-12-19 좁은 칸 줄 바뀜·배경 그림 칸 — 예시에도 같은 꼴이면 세지 않는다(server/page-estimate.js)
     // [hwpx-cowork] 2026-12-18 '남은 틀 글' 갈래를 뺐다(server/format-check.js) — 그 갈래만 쓰던 안내 문구·예시 글·남은 틀 글 설정은 싣지 않는다
     let name = null; try { name = this.chat?.docAgencySkill?.(id, null)?.skill?.name || null; } catch { name = null; }
     ctx.skill = name || a?.name?.replace(/\.skill$/i, '') || '지정 서식';
@@ -277,7 +277,7 @@ export const formatCheckMethods = {
 
   /**
    * [hwpx-cowork] 2026-12-22 서버가 '그대로 내면 된다'고 적어 주는 본문 주소: 판 version(지금 문서)의 주소 → 받을 AI 가 읽은 판 readAt 의 주소 함수(그 판에 없던 문단은 null). 옮길 것이 없으면 null.
-   * edit 는 AI 의 주소를 읽은 판 → 지금으로 옮긴다(문단 변화 이력) — 지금 주소를 그대로 적어 주면 두 번 옮겨져 이웃 문단에 들어간다. 점검의 고침·거의 빈 쪽·홀로 남은 제목의 고치는 안이 쓴다
+   * edit 는 AI 의 주소를 읽은 판 → 지금으로 옮긴다(문단 변화 이력) — 지금 주소를 그대로 적어 주면 두 번 옮겨져 이웃 문단에 들어간다. 점검의 고침·거의 빈 쪽의 고치는 안이 쓴다
    */
   _refsBack(id, version, readAt) {
     if (readAt == null || version == null || readAt === version) return null;

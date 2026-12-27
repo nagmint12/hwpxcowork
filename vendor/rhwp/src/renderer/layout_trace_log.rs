@@ -107,15 +107,7 @@ pub fn fallback(site: &'static str, context: impl FnOnce() -> (usize, usize, usi
     }
 }
 
-// [hwpx-cowork] 쪽·단 배치에서 편집 조각까지 실제로 들어간 차례. 기존 fallback 셈과 별도다.
-#[track_caller]
-pub(crate) fn table_stage(stage: &'static str, sec: usize, page: usize, para: usize) {
-    if enabled() {
-        record_at(|| (sec, page, Some(para)), "tableRoute", 0.0, 0.0, stage.into(), std::panic::Location::caller());
-    }
-}
-
-/// [hwpx-cowork] 2026-11-27 줄 조각: 규칙이 기본값 밖의 입력으로 모델 안 된 갈래를 탈 때의 경보(결정 기록 `unmodeled`).
+/// [hwpx-cowork] 2026-11-27 N3: 노드가 관측 기본값 밖의 입력으로 모델 안 된 갈래를 탈 때의 경보(결정 기록 `unmodeled`).
 #[inline]
 #[track_caller]
 pub fn unmodeled(site: &'static str) {

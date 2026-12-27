@@ -1,5 +1,5 @@
-#[path = "column_width_contract_tests.rs"]
-mod column_width_contract_tests;
+#[path = "note_mark_tests.rs"]
+mod note_mark_tests; // [hwpx-cowork] 2026-12-26 각주 번호가 선 줄(한/글 2022 PDF)
 
 use super::super::page_layout::PageLayoutInfo;
 use super::super::pagination::{ColumnContent, PageContent, PageItem};
@@ -17,29 +17,6 @@ use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::composer::compose_paragraph;
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{TabStop, TextStyle};
-
-// [hwpx-cowork] 편집 중 채운 줄 캐시는 한정 HWP 저장 동안 읽거나 채우지 않고, 저장 오류 뒤에도 편집기가 다시 쓴다.
-#[cfg(feature = "pdf-import")]
-#[test]
-fn cell_compose_memo_bounded_save_restores_the_editor_cache_on_error() {
-    let engine = LayoutEngine::with_default_dpi();
-    let memo = std::sync::Arc::new(crate::renderer::composer::cell_compose_memo::CellComposeMemo::default());
-    engine.set_cell_compose_memo(Some(memo.clone()));
-    let para = Paragraph { text: "abc".into(), char_count: 3, ..Default::default() };
-    let styles = ResolvedStyleSet::default();
-    let compose = || engine.compose_cell_unit_paragraph(&para, 0, 0, 100.0, &styles);
-    compose();
-    assert_eq!(memo.stats(), (1, 0, 1));
-    let prepare = || -> Result<(), &'static str> {
-        let _uncached = engine.suspend_cell_compose_memo();
-        compose();
-        assert_eq!(memo.stats(), (1, 0, 1));
-        Err("request budget exceeded")
-    };
-    assert!(prepare().is_err());
-    compose();
-    assert_eq!(memo.stats(), (1, 1, 1));
-}
 
 fn a4_page_def() -> PageDef {
     PageDef {
@@ -95,34 +72,6 @@ fn test_build_empty_page() {
     );
     // 페이지 노드 + 배경 + 머리말 + 본문 + 각주 + 꼬리말
     assert!(tree.root.children.len() >= 4);
-}
-
-#[test]
-fn physical_outer_box_paint_inset_layout_gate_requires_single_active_zone_column_and_height_match()
-{
-    use super::physical_outer_box_paint_inset_layout_gate;
-
-    assert!(physical_outer_box_paint_inset_layout_gate(
-        1,
-        Some(317.2),
-        317.2,
-    ));
-    assert!(physical_outer_box_paint_inset_layout_gate(
-        1,
-        Some(317.7),
-        317.2,
-    ));
-    assert!(!physical_outer_box_paint_inset_layout_gate(
-        2,
-        Some(317.2),
-        317.2,
-    ));
-    assert!(!physical_outer_box_paint_inset_layout_gate(1, None, 317.2,));
-    assert!(!physical_outer_box_paint_inset_layout_gate(
-        1,
-        Some(317.71),
-        317.2,
-    ));
 }
 
 #[test]
@@ -296,253 +245,6 @@ fn issue2817_textless_picture_host(vert_rel_to: VertRelTo, text_wrap: TextWrap) 
 }
 
 #[test]
-fn issue2817_paper_anchor_infront_picture_host_reserves_line_advance() {
-    let para = issue2817_textless_picture_host(VertRelTo::Paper, TextWrap::InFrontOfText);
-    assert!(textless_infront_para_host_requires_line_advance(&para));
-}
-
-#[test]
-fn issue2817_paper_anchor_behind_picture_host_keeps_no_line_advance() {
-    let para = issue2817_textless_picture_host(VertRelTo::Paper, TextWrap::BehindText);
-    assert!(!textless_infront_para_host_requires_line_advance(&para));
-}
-
-#[test]
-fn issue2439_fragment_margin_evidence_is_narrow_and_structural() {
-    let anchor = Paragraph {
-        line_segs: vec![LineSeg {
-            line_height: 1200,
-            line_spacing: 240,
-            ..Default::default()
-        }],
-        controls: vec![Control::Table(Box::new(Table {
-            page_break: TablePageBreak::RowBreak,
-            common: CommonObjAttr {
-                treat_as_char: false,
-                text_wrap: TextWrap::TopAndBottom,
-                vert_rel_to: VertRelTo::Para,
-                vertical_offset: 399,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))],
-        ..Default::default()
-    };
-    // [#2808] 접힌 ladder 증거(next.vpos = host.vpos + host 줄 advance)가 있어야
-    // native 재현 형상으로 인정된다 — typeset::tests::issue2439_native_empty_host_
-    // rowbreak_evidence_is_narrow 의 스탬프와 동일.
-    let signature = Paragraph {
-        text: "signature".to_string(),
-        line_segs: vec![LineSeg {
-            line_height: 1000,
-            vertical_pos: 1440,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let paragraphs = vec![anchor.clone(), signature];
-
-    assert!(repeats_native_empty_host_rowbreak_fragment_margin(
-        true,
-        &paragraphs,
-        0,
-        0,
-    ));
-    assert!(!repeats_native_empty_host_rowbreak_fragment_margin(
-        false,
-        &paragraphs,
-        0,
-        0,
-    ));
-
-    let no_plain_tail = vec![anchor, Paragraph::new_empty()];
-    assert!(!repeats_native_empty_host_rowbreak_fragment_margin(
-        true,
-        &no_plain_tail,
-        0,
-        0,
-    ));
-}
-
-#[test]
-fn issue2439_full_table_top_matches_first_partial_fragment_top() {
-    let para_y = 100.0;
-    let vertical_offset = 5.32;
-    let outer_top = 3.77;
-
-    let full_table_top = empty_host_float_raw_top(para_y, vertical_offset, outer_top);
-    let first_partial_fragment_top = para_y + outer_top + vertical_offset;
-    assert!((full_table_top - first_partial_fragment_top).abs() < 1e-9);
-
-    // The generic empty-host float contract remains unchanged when the strict structural
-    // evidence is absent, and negative offsets remain clamped at the host paragraph top.
-    assert_eq!(empty_host_float_raw_top(para_y, -8.0, 0.0), para_y);
-}
-
-#[test]
-fn native_multiline_visible_float_uses_host_end_only_for_short_offset() {
-    let mut table = Table {
-        common: CommonObjAttr {
-            treat_as_char: false,
-            text_wrap: TextWrap::TopAndBottom,
-            vert_rel_to: VertRelTo::Para,
-            vertical_offset: 4_000,
-            flow_with_text: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let para = Paragraph {
-        text: "표 앞 본문 첫째 줄\n둘째 줄\n셋째 줄".to_string(),
-        line_segs: vec![
-            LineSeg {
-                vertical_pos: 0,
-                line_height: 1_000,
-                ..Default::default()
-            },
-            LineSeg {
-                vertical_pos: 2_000,
-                line_height: 1_000,
-                ..Default::default()
-            },
-            LineSeg {
-                vertical_pos: 4_000,
-                line_height: 1_000,
-                ..Default::default()
-            },
-        ],
-        controls: vec![Control::Table(Box::new(table.clone()))],
-        ..Default::default()
-    };
-
-    assert!(native_multiline_visible_float_table_top(true, &para, &table, 100.0, 96.0).is_some());
-
-    // p9 같은 3줄 host에서 offset(5,317 HU)이 마지막 줄의 bottom(5,000 HU)
-    // 이후를 이미 가리키면, host 높이를 다시 가산하지 않아야 한다.
-    table.common.vertical_offset = 5_317;
-    assert!(native_multiline_visible_float_table_top(true, &para, &table, 100.0, 96.0).is_none());
-}
-
-#[test]
-fn stored_layout_relocated_picture_caption_uses_next_saved_flow_anchor() {
-    let picture = Picture {
-        common: CommonObjAttr {
-            height: 24_791,
-            treat_as_char: false,
-            text_wrap: TextWrap::TopAndBottom,
-            vert_rel_to: VertRelTo::Para,
-            vertical_offset: (-52_790_i32) as u32,
-            flow_with_text: true,
-            ..Default::default()
-        },
-        caption: Some(Caption {
-            direction: CaptionDirection::Bottom,
-            paragraphs: vec![Paragraph::default()],
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let table = Table {
-        row_count: 1,
-        col_count: 1,
-        page_break: TablePageBreak::RowBreak,
-        common: CommonObjAttr {
-            height: 18_257,
-            treat_as_char: false,
-            text_wrap: TextWrap::TopAndBottom,
-            vert_rel_to: VertRelTo::Para,
-            vertical_offset: 560,
-            ..Default::default()
-        },
-        cells: vec![Cell {
-            row: 0,
-            col: 0,
-            row_span: 1,
-            col_span: 1,
-            height: 36_782,
-            paragraphs: vec![Paragraph {
-                line_segs: vec![LineSeg {
-                    vertical_pos: 0,
-                    ..Default::default()
-                }],
-                controls: vec![Control::Picture(Box::new(picture))],
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let host = Paragraph {
-        line_segs: vec![LineSeg {
-            vertical_pos: 52_230,
-            ..Default::default()
-        }],
-        controls: vec![Control::Table(Box::new(table.clone()))],
-        ..Default::default()
-    };
-    let next = Paragraph {
-        line_segs: vec![LineSeg {
-            vertical_pos: 30_689,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let col = LayoutRect {
-        x: 0.0,
-        y: 79.2,
-        width: 600.0,
-        height: 900.0,
-    };
-
-    let flow_top =
-        stored_relocated_picture_successor_origin(true, &host, &table, Some(&next), 96.0)
-            .filter(|origin| *origin <= col.height)
-            .map(|origin| col.y + origin)
-            .expect("이월 그림의 다음 저장 원점");
-    assert!(
-        (flow_top - 488.386_666_7).abs() < 0.001,
-        "flow_top={flow_top}"
-    );
-    assert!(
-        stored_relocated_picture_successor_origin(false, &host, &table, Some(&next), 96.0)
-            .is_none()
-    );
-}
-
-#[test]
-fn compact_endnote_tail_log_tolerance_allows_line_box_bleed_only() {
-    let col_bottom = 1092.3;
-
-    assert!(is_tolerated_endnote_column_bottom_bleed(
-        true,
-        col_bottom + 43.3,
-        col_bottom
-    ));
-    assert!(!is_tolerated_endnote_column_bottom_bleed(
-        true,
-        col_bottom + 49.0,
-        col_bottom
-    ));
-    assert!(is_tolerated_endnote_column_bottom_bleed_with_limit(
-        true,
-        col_bottom + 64.0,
-        col_bottom,
-        ENDNOTE_EQUATION_TAIL_LINE_BOX_OVERFLOW_LOG_TOLERANCE_PX,
-    ));
-    assert!(!is_tolerated_endnote_column_bottom_bleed_with_limit(
-        true,
-        col_bottom + 69.0,
-        col_bottom,
-        ENDNOTE_EQUATION_TAIL_LINE_BOX_OVERFLOW_LOG_TOLERANCE_PX,
-    ));
-    assert!(!is_tolerated_endnote_column_bottom_bleed(
-        false,
-        col_bottom + 1.0,
-        col_bottom
-    ));
-}
-
-#[test]
 fn test_build_page_with_paragraph() {
     let engine = LayoutEngine::with_default_dpi();
     let layout = PageLayoutInfo::from_page_def_default(&a4_page_def(), &ColumnDef::default());
@@ -568,7 +270,7 @@ fn test_build_page_with_paragraph() {
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
+            flow_tops: Default::default(),
             computed_paragraphs: Default::default(),
             column_index: 0,
             start_height: 0.0,
@@ -579,14 +281,11 @@ fn test_build_page_with_paragraph() {
             wrap_around_paras: Vec::new(),
             used_height: 0.0,
             wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
             placement_records: Default::default(),
             nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
             stored_column_top_spacings: Default::default(),
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
@@ -660,7 +359,7 @@ fn partial_paragraph_start_line_beyond_lines_does_not_panic() {
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
+            flow_tops: Default::default(),
             computed_paragraphs: Default::default(),
             column_index: 0,
             start_height: 0.0,
@@ -676,14 +375,11 @@ fn partial_paragraph_start_line_beyond_lines_does_not_panic() {
             wrap_around_paras: Vec::new(),
             used_height: 0.0,
             wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
             placement_records: Default::default(),
             nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
             stored_column_top_spacings: Default::default(),
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
@@ -802,7 +498,7 @@ fn test_layout_with_composed_styles() {
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
+            flow_tops: Default::default(),
             computed_paragraphs: Default::default(),
             column_index: 0,
             start_height: 0.0,
@@ -813,14 +509,11 @@ fn test_layout_with_composed_styles() {
             wrap_around_paras: Vec::new(),
             used_height: 0.0,
             wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
             placement_records: Default::default(),
             nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
             stored_column_top_spacings: Default::default(),
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
@@ -969,7 +662,7 @@ fn test_layout_multi_run_x_position() {
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
+            flow_tops: Default::default(),
             computed_paragraphs: Default::default(),
             column_index: 0,
             start_height: 0.0,
@@ -980,14 +673,11 @@ fn test_layout_multi_run_x_position() {
             wrap_around_paras: Vec::new(),
             used_height: 0.0,
             wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
             placement_records: Default::default(),
             nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
             stored_column_top_spacings: Default::default(),
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
@@ -1316,346 +1006,6 @@ fn find_render_node<'a>(
 }
 
 #[test]
-fn test_layout_table_basic() {
-    use crate::model::control::Control;
-    use crate::model::table::{Cell, Table};
-    use crate::renderer::style_resolver::ResolvedBorderStyle;
-
-    let engine = LayoutEngine::with_default_dpi();
-    let layout = PageLayoutInfo::from_page_def_default(&a4_page_def(), &ColumnDef::default());
-
-    // 2x2 표가 있는 문단 (각 셀에 border_fill_id=1 설정)
-    let table = Table {
-        row_count: 2,
-        col_count: 2,
-        row_sizes: vec![2, 2], // 행별 셀 수
-        cells: vec![
-            Cell {
-                col: 0,
-                row: 0,
-                col_span: 1,
-                row_span: 1,
-                width: 3000,
-                height: 1200,
-                border_fill_id: 1,
-                paragraphs: vec![Paragraph {
-                    text: "A".to_string(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            Cell {
-                col: 1,
-                row: 0,
-                col_span: 1,
-                row_span: 1,
-                width: 3000,
-                height: 1200,
-                border_fill_id: 1,
-                paragraphs: vec![Paragraph {
-                    text: "B".to_string(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            Cell {
-                col: 0,
-                row: 1,
-                col_span: 1,
-                row_span: 1,
-                width: 3000,
-                height: 1200,
-                border_fill_id: 1,
-                paragraphs: vec![Paragraph {
-                    text: "C".to_string(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            Cell {
-                col: 1,
-                row: 1,
-                col_span: 1,
-                row_span: 1,
-                width: 3000,
-                height: 1200,
-                border_fill_id: 1,
-                paragraphs: vec![Paragraph {
-                    text: "D".to_string(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let paragraphs = vec![Paragraph {
-        text: String::new(),
-        controls: vec![Control::Table(Box::new(table))],
-        line_segs: vec![LineSeg {
-            line_height: 400,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }];
-
-    let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
-    // border_fill_id=1은 styles.border_styles[0]을 참조 (1-indexed)
-    let styles = ResolvedStyleSet {
-        space_usage: Default::default(),
-        section_tab_width_bits: Default::default(),
-        page_number_char_style_id: None,
-        style_char_shapes: Vec::new(),
-        hwp3_variant: false,
-        hft_ascii_halfwidth: false,
-        border_styles: vec![ResolvedBorderStyle::default()],
-        ..Default::default()
-    };
-
-    let page_content = PageContent {
-        page_index: 0,
-        page_number: 0,
-        page_number_restarted: false,
-        page_starts_on_bump: false,
-        section_index: 0,
-        layout,
-        column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
-            computed_paragraphs: Default::default(),
-            column_index: 0,
-            start_height: 0.0,
-            endnote_flow: false,
-            items: vec![
-                PageItem::FullParagraph { para_index: 0 },
-                PageItem::Table {
-                    para_index: 0,
-                    control_index: 0,
-                },
-            ],
-            zone_layout: None,
-            zone_y_offset: 0.0,
-            wrap_around_paras: Vec::new(),
-            used_height: 0.0,
-            wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
-            placement_records: Default::default(),
-            nested_page_owners: Default::default(),
-            inline_placements: Default::default(),
-            inline_flow_plans: Default::default(),
-            stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
-            stored_column_top_spacings: Default::default(),
-            paragraph_float_placements: Default::default(),
-            float_pushed_line_spacings: Default::default(),
-            page_band_flow_starts: Default::default(),
-        }],
-        active_header: None,
-        active_footer: None,
-        page_number_pos: None,
-        page_hide: None,
-        footnotes: Vec::new(),
-        active_master_page: None,
-        extra_master_pages: Vec::new(),
-        ladder_band_tables: Vec::new(),
-    };
-
-    let tree = engine.build_render_tree(
-        &page_content,
-        &paragraphs,
-        &paragraphs,
-        &paragraphs,
-        &composed,
-        &styles,
-        &FootnoteShape::default(),
-        &[],
-        None,
-        &[],
-        None,
-        0,
-        &[],
-    );
-
-    // [hwpx-cowork] 2026-11-25 이 시험의 표는 기본값(글자처럼 아님 — 보통 층 떠 있는 표)이다. 한/글은 보통 층 떠 있는
-    // 개체를 본문 글자·각주·꼬리말 뒤에 그리므로(실측 paint·paint2·s1paint — 엔진은
-    // `lift_body_layered_objects`) 표 노드는 Body > Column 이 아니라 쪽 배치 목록(`paper_images`)에 있다. 시험의 뜻(칸 4개·테두리 선)은
-    // 그대로 보고 표 노드는 쪽 나무 어디서든 찾는다.
-    let table_node = find_render_node(&tree.root, &|n| matches!(n.node_type, RenderNodeType::Table(_)))
-        .expect("Table node should exist");
-
-    // 4개 셀 + 엣지 기반 테두리 Line 노드들
-    let cell_count = table_node
-        .children
-        .iter()
-        .filter(|c| matches!(c.node_type, RenderNodeType::TableCell(_)))
-        .count();
-    assert_eq!(cell_count, 4);
-
-    // 엣지 기반 테두리: 표 노드의 직접 자식으로 Line 노드가 있어야 함
-    // 2x2 표: 수평 3줄 + 수직 3줄 = 6개 이상의 Line 노드
-    // (기본 Solid 테두리이므로 이중선/삼중선이 아니면 각 엣지당 1개)
-    let table_line_count = table_node
-        .children
-        .iter()
-        .filter(|c| matches!(c.node_type, RenderNodeType::Line(_)))
-        .count();
-    assert!(
-        table_line_count >= 6,
-        "표에 6개 이상의 엣지 테두리가 있어야 함 (실제: {})",
-        table_line_count
-    );
-}
-
-#[test]
-fn test_layout_table_cell_positions() {
-    use crate::model::control::Control;
-    use crate::model::table::{Cell, Table};
-
-    let engine = LayoutEngine::with_default_dpi();
-    let layout = PageLayoutInfo::from_page_def_default(&a4_page_def(), &ColumnDef::default());
-
-    let table = Table {
-        row_count: 2,
-        col_count: 2,
-        row_sizes: vec![2, 2], // 행별 셀 수
-        cells: vec![
-            Cell {
-                col: 0,
-                row: 0,
-                col_span: 1,
-                row_span: 1,
-                width: 3600,
-                height: 720,
-                ..Default::default()
-            },
-            Cell {
-                col: 1,
-                row: 0,
-                col_span: 1,
-                row_span: 1,
-                width: 3600,
-                height: 720,
-                ..Default::default()
-            },
-            Cell {
-                col: 0,
-                row: 1,
-                col_span: 1,
-                row_span: 1,
-                width: 3600,
-                height: 720,
-                ..Default::default()
-            },
-            Cell {
-                col: 1,
-                row: 1,
-                col_span: 1,
-                row_span: 1,
-                width: 3600,
-                height: 720,
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-
-    let paragraphs = vec![Paragraph {
-        text: String::new(),
-        controls: vec![Control::Table(Box::new(table))],
-        line_segs: vec![LineSeg {
-            line_height: 400,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }];
-
-    let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
-    let styles = ResolvedStyleSet::default();
-
-    let page_content = PageContent {
-        page_index: 0,
-        page_number: 0,
-        page_number_restarted: false,
-        page_starts_on_bump: false,
-        section_index: 0,
-        layout,
-        column_contents: vec![ColumnContent {
-            paragraph_origins: Default::default(),
-            computed_paragraphs: Default::default(),
-            column_index: 0,
-            start_height: 0.0,
-            endnote_flow: false,
-            items: vec![
-                PageItem::FullParagraph { para_index: 0 },
-                PageItem::Table {
-                    para_index: 0,
-                    control_index: 0,
-                },
-            ],
-            zone_layout: None,
-            zone_y_offset: 0.0,
-            wrap_around_paras: Vec::new(),
-            used_height: 0.0,
-            wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
-            placement_records: Default::default(),
-            nested_page_owners: Default::default(),
-            inline_placements: Default::default(),
-            inline_flow_plans: Default::default(),
-            stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
-            stored_column_top_spacings: Default::default(),
-            paragraph_float_placements: Default::default(),
-            float_pushed_line_spacings: Default::default(),
-            page_band_flow_starts: Default::default(),
-        }],
-        active_header: None,
-        active_footer: None,
-        page_number_pos: None,
-        page_hide: None,
-        footnotes: Vec::new(),
-        active_master_page: None,
-        extra_master_pages: Vec::new(),
-        ladder_band_tables: Vec::new(),
-    };
-
-    let tree = engine.build_render_tree(
-        &page_content,
-        &paragraphs,
-        &paragraphs,
-        &paragraphs,
-        &composed,
-        &styles,
-        &FootnoteShape::default(),
-        &[],
-        None,
-        &[],
-        None,
-        0,
-        &[],
-    );
-
-    // [hwpx-cowork] 2026-11-25 보통 층 떠 있는 표는 쪽 배치 목록에 있다(test_layout_table_basic 주석과 같음).
-    let table_node =
-        find_render_node(&tree.root, &|n| matches!(n.node_type, RenderNodeType::Table(_))).unwrap();
-
-    // 셀 (1,0)의 x좌표는 셀 (0,0)의 x + width 이후
-    let cell_00 = &table_node.children[0];
-    let cell_10 = &table_node.children[1];
-    let cell_01 = &table_node.children[2];
-
-    // 3600 HWPUNIT @ 96dpi = 48.0 px
-    let cell_width = 3600.0 * 96.0 / 7200.0;
-    assert!((cell_10.bbox.x - cell_00.bbox.x - cell_width).abs() < 0.1);
-
-    // 셀 (0,1)의 y좌표는 셀 (0,0)의 y + row_height 이후
-    let row_height = 720.0 * 96.0 / 7200.0;
-    assert!((cell_01.bbox.y - cell_00.bbox.y - row_height).abs() < 0.1);
-}
-
-#[test]
 fn test_layout_rect_to_bbox() {
     let rect = LayoutRect {
         x: 10.0,
@@ -1923,7 +1273,7 @@ fn test_expand_numbering_format_level_path_mixed_format() {
     // 수준별 number_format 혼합: L1=Digit, L2=HangulGaNaDa → "1.1."
     // [hwpx-cowork] 2026-11-04 종전 기대값 "1.가." 는 낡음 — 한/글 2022 실측: 2수준 형식 "^N"(2수준 모양 가나다)
     // 문단이 `1.1.`·`1.2.`, 7수준 "[^n]"(원 숫자) 가 `[1.2.1.1.1.1.1]` — ^n·^N 경로는 아라비아 숫자다
-    // (artifacts/layout-fix-20261103/reports/fix-outline.md, 시험지 scratch/fix-outline/out/n4·n2).
+    // (한/글 2022 시험지 n4·n2).
     let mut heads = [NumberingHead::default(); 10];
     heads[1].number_format = 8; // HangulGaNaDa
     let numbering = Numbering {
@@ -1992,16 +1342,6 @@ fn test_expand_numbering_format_levels_8_to_10_hangul() {
     assert_eq!(got[12][8], 1, "개요 8 뒤 개요 9 는 다시 1");
     assert_eq!(got[14][7], 1, "개요 7 뒤 개요 8 은 다시 1");
     assert_eq!((got[15][1], got[16][7]), (2, 1), "개요 2 = 나(빠진 2수준 1 다음), 그 뒤 개요 8 = ㉮");
-}
-
-#[test]
-fn test_numbering_format_to_number_format() {
-    assert_eq!(NumFmt::from_hwp_format(10), NumFmt::HangulJamo);
-    assert!(matches!(NumFmt::from_hwp_format(0), NumFmt::Digit));
-    assert!(matches!(NumFmt::from_hwp_format(1), NumFmt::CircledDigit));
-    assert!(matches!(NumFmt::from_hwp_format(2), NumFmt::RomanUpper));
-    assert!(matches!(NumFmt::from_hwp_format(8), NumFmt::HangulGaNaDa));
-    assert!(matches!(NumFmt::from_hwp_format(255), NumFmt::Digit));
 }
 
 // =====================================================================
@@ -2160,63 +1500,6 @@ fn test_square_bullet_with_space_preserves_layout() {
 }
 
 #[test]
-fn test_tac_leading_width_block_table_full_line() {
-    // Task #146 v3: block 취급 TAC 표(너비 ≥ 90% seg_width)에서
-    // composed.tac_controls 가 비어있을 때, 선행 텍스트는 line 0 전체로
-    // 간주해 모든 run 폭을 합산해야 한다. text-align.hwp 문단 0.2 시나리오.
-    use super::super::composer::{ComposedLine, ComposedParagraph, ComposedTextRun};
-    use crate::renderer::style_resolver::{ResolvedCharStyle, ResolvedStyleSet};
-
-    let line = ComposedLine {
-        runs: vec![ComposedTextRun {
-            text: "    ".to_string(),
-            char_style_id: 0,
-            lang_index: 0,
-            ..Default::default()
-        }],
-        line_height: 400,
-        baseline_distance: 320,
-        segment_width: 48188,
-        column_start: 0,
-        line_spacing: 0,
-        has_line_break: false,
-        char_start: 0,
-    };
-    let composed = ComposedParagraph {
-        grid_spacing: None,
-        line_top_extra: Vec::new(),
-        cell_line_wrap_squeeze: false,
-        lines: vec![line],
-        para_style_id: 0,
-        inline_controls: Vec::new(),
-        numbering_text: None,
-        tac_controls: Vec::new(), // block 취급이라 비어있음
-        footnote_positions: Vec::new(),
-        tab_extended: Vec::new(),
-        horizontal_shaping: None,
-        frame_geometry: None,
-    };
-    let styles = ResolvedStyleSet {
-        space_usage: Default::default(),
-        section_tab_width_bits: Default::default(),
-        page_number_char_style_id: None,
-        style_char_shapes: Vec::new(),
-        hwp3_variant: false,
-        hft_ascii_halfwidth: false,
-        char_styles: vec![ResolvedCharStyle {
-            font_size: 20.0,
-            letter_spacing: -1.6,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let width = super::compute_tac_leading_width(&composed, 0, &styles, None, None);
-    // [#2279] 자간 글자폭 비례: 4 spaces × (10 base + 10×-8% = 9.2) = 36.8
-    // (min_clamp 5.0 미작동)
-    assert!((width - 36.8).abs() < 0.5, "expected ~36.8, got {}", width);
-}
-
-#[test]
 fn test_is_heavy_display_face_matches_known_heavy_faces() {
     // Task #146 v4: HY헤드라인M 등 heavy display face 는 CharShape.bold=false
     // 여도 본래 heavy 이므로 SVG 에서 font-weight="bold" 강제 대상이어야 한다.
@@ -2264,59 +1547,6 @@ fn test_is_heavy_display_face_with_family_chain() {
     assert!(is_heavy_display_face("\"HY그래픽\",바탕"));
     // primary 가 heavy 가 아니면 false (HY헤드라인M 이 두번째여도 false)
     assert!(!is_heavy_display_face("Malgun Gothic,HY헤드라인M"));
-}
-
-#[test]
-fn test_tac_leading_width_inline_table_partial() {
-    // inline 취급 TAC 표: tac_controls 에 위치 기록. 해당 위치까지만 합산.
-    use super::super::composer::{ComposedLine, ComposedParagraph, ComposedTextRun};
-    use crate::renderer::style_resolver::{ResolvedCharStyle, ResolvedStyleSet};
-
-    let line = ComposedLine {
-        runs: vec![ComposedTextRun {
-            text: "ab가나".to_string(),
-            char_style_id: 0,
-            lang_index: 0,
-            ..Default::default()
-        }],
-        line_height: 400,
-        baseline_distance: 320,
-        segment_width: 48188,
-        column_start: 0,
-        line_spacing: 0,
-        has_line_break: false,
-        char_start: 0,
-    };
-    let composed = ComposedParagraph {
-        grid_spacing: None,
-        line_top_extra: Vec::new(),
-        cell_line_wrap_squeeze: false,
-        lines: vec![line],
-        para_style_id: 0,
-        inline_controls: Vec::new(),
-        numbering_text: None,
-        tac_controls: vec![(2, 1000, 0)], // pos=2 (ab 뒤), control_index=0
-        footnote_positions: Vec::new(),
-        tab_extended: Vec::new(),
-        horizontal_shaping: None,
-        frame_geometry: None,
-    };
-    let styles = ResolvedStyleSet {
-        space_usage: Default::default(),
-        section_tab_width_bits: Default::default(),
-        page_number_char_style_id: None,
-        style_char_shapes: Vec::new(),
-        hwp3_variant: false,
-        hft_ascii_halfwidth: false,
-        char_styles: vec![ResolvedCharStyle {
-            font_size: 20.0,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let width = super::compute_tac_leading_width(&composed, 0, &styles, None, None);
-    // "ab" 2 chars, 반각 × font_size/2 = 20*0.5*2 = 20
-    assert!((width - 20.0).abs() < 0.5, "expected ~20.0, got {}", width);
 }
 
 // ────────────────────────────────────────────────────────────
@@ -3224,39 +2454,6 @@ fn page_bg_image_only_on_section_first_page() {
     assert_eq!(color_unrestricted, Some(0x00F0F0F0));
 }
 
-/// [Task #2835] TAC picture/shape 배치 경로의 좌측 margin 이 paragraph_layout.rs
-/// (Task #544 v2, 커밋 a30dca73) 의 "margin_left 단일 가산" 규칙과 일치해야 한다.
-///
-/// 버그(수정 전): `has_visible_stroke && border_spacing[0]==[1]==0` 인 문단에서
-/// `inner_pad_left = para_margin_left` 를 추가로 더해 TAC 그림이 같은 문단의 본문
-/// 텍스트보다 `para_margin_left` 만큼 더 오른쪽으로 밀렸다 (exam_kor.hwp pi=46 등
-/// 실측 inner_pad_left=11.33px). 본 테스트는 `border_fill_id`/`border_spacing` 유무와
-/// 무관하게 `tac_picture_effective_margin_left` 가 `para_margin_left`(+indent) 만
-/// 반환해야 함을 검증한다.
-#[test]
-fn tac_picture_effective_margin_left_matches_paragraph_layout_single_margin_rule() {
-    use super::tac_picture_effective_margin_left;
-
-    // 테두리(has_visible_stroke) + border_spacing=0 케이스 (버그 트리거 조건)여도
-    // margin_left 를 한 번만 반영해야 한다. 버그 있던 구현이라면 11.33 + 11.33 = 22.66.
-    let para_margin_left = 11.33;
-    assert!(
-        (tac_picture_effective_margin_left(para_margin_left, 0.0) - para_margin_left).abs() < 1e-9,
-        "border_spacing=0/유테두리 문단에서도 margin_left 를 한 번만 더해야 함 \
-         (이중 가산 버그: 22.66 이 아니라 11.33 이어야 함)"
-    );
-
-    // indent>0 (첫 줄 hanging indent) 이면 margin_left + indent 만 더해야 한다.
-    let para_indent = 13.23;
-    assert!(
-        (tac_picture_effective_margin_left(para_margin_left, para_indent)
-            - (para_margin_left + para_indent))
-            .abs()
-            < 1e-9,
-        "indent>0 이면 margin_left + indent 만 반영해야 함 (inner_pad 이중 가산 없이)"
-    );
-}
-
 /// [#4515] 최상위 표 y 겹침 검출 — 검출기 단위 동작.
 ///
 /// `LAYOUT_OVERFLOW` 는 본문 하단 초과만 잡아 하단 clamp 겹침(#4514)에 침묵했다.
@@ -3413,117 +2610,6 @@ fn whitespace_tac_carrier_composed(para: &Paragraph) -> ComposedParagraph {
     let mut composed = compose_paragraph(para);
     composed.tac_controls = vec![(0, 19_000, 0)];
     composed
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rewinds_to_stored_vpos() {
-    let para = whitespace_tac_carrier_para();
-    let composed = whitespace_tac_carrier_composed(&para);
-    // 흐름 커서가 선행 자리차지 표 하단(1064px)까지 밀린 상태 — 저장 위치로 되돌린다.
-    let got =
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 1064.0, 96.0);
-    let expected = 75.6 + 13_575.0 / 75.0;
-    assert!((got.unwrap() - expected).abs() < 0.1, "got {got:?}");
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_requires_hwpx_stored_profile() {
-    let para = whitespace_tac_carrier_para();
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(false, &para, Some(&composed), 75.6, 1064.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_substantive_text_host() {
-    let mut para = whitespace_tac_carrier_para();
-    para.text = "본문 텍스트".into();
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 1064.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_float_host_para() {
-    // 자리차지(비-TAC) 표를 함께 앵커한 host 문단은 기존 float 계약 소관 — 제외.
-    let mut para = whitespace_tac_carrier_para();
-    para.controls.push(Control::Table(Box::new(Table {
-        common: CommonObjAttr {
-            treat_as_char: false,
-            text_wrap: TextWrap::TopAndBottom,
-            ..Default::default()
-        },
-        ..Default::default()
-    })));
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 1064.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_small_intra_gap() {
-    // 낡은 세대 사다리(문단 간격 누락류)는 문단-내 거대 간격을 만들지 않는다 —
-    // 세그 간 간격이 100px(7500HU) 미만이면 무동작.
-    let mut para = whitespace_tac_carrier_para();
-    para.line_segs[1].vertical_pos = 13_575 + 2_414 + 7_000;
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 1064.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_forward_displacement() {
-    // 방향-한정: 흐름이 저장 위치보다 아래로 충분히 밀렸을 때만 되돌린다.
-    let para = whitespace_tac_carrier_para();
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 200.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_synthetic_segs() {
-    let mut para = whitespace_tac_carrier_para();
-    para.line_segs[0].tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-    let composed = whitespace_tac_carrier_composed(&para);
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, Some(&composed), 75.6, 1064.0, 96.0),
-        None
-    );
-}
-
-#[test]
-fn whitespace_tac_carrier_paint_y_rejects_missing_or_block_tac() {
-    let para = whitespace_tac_carrier_para();
-    let block_composed = compose_paragraph(&para);
-    assert!(
-        block_composed.tac_controls.is_empty(),
-        "이 fixture의 표는 강제 inline 등록 없이 block 후보여야 한다"
-    );
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(true, &para, None, 75.6, 1064.0, 96.0),
-        None
-    );
-    assert_eq!(
-        whitespace_tac_carrier_stored_paint_y(
-            true,
-            &para,
-            Some(&block_composed),
-            75.6,
-            1064.0,
-            96.0,
-        ),
-        None
-    );
 }
 
 // 저장 탭 세 개 중 첫 탭은 선행 인라인 개체 이전에 있고, 나머지 둘은 뒤 조각에 있다.

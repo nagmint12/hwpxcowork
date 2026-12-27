@@ -83,7 +83,7 @@ pub(crate) fn prepare_textbox_grid(
                 }
             }
         }
-        let use_saved = !paragraph.has_no_stored_line_segs()
+        let use_saved = !paragraph.lines_are_built()
             && !paragraph.stored_text_partition_is_dirty() && !paragraph.cell_format_vpos_dirty
             && paragraph.line_segs.iter().all(|line| line.segment_width == width_hu
                 && line.column_start == 0 && line.line_height > 0)

@@ -21,7 +21,7 @@ import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, paired
 import { SHAPE_TAGS, shapeProps, shapePrintText, shapeChange, shapeKey, pairShapes, patchShape, shapeName, shapeFlowsText } from './shapes.js';
 import { planBody, planBodyAnchored, planWithHints, charOps, entryKind, foldOwners } from './diff.js';
 import { crossrefFields, crossrefOps } from './crossref-text.js';
-import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, undoFormatting, validateTextFormatting, formattingTransaction, applyInsertedFormatting, replacementShapes, formattingFingerprint, formattingChanged, copyFormattingFrom, copyFormattingBatch, copyStyleDefinitionsFrom, placeStylesLike, orderStylesLike, normalizedInsertedText, importFormattingRefs, formattingPartsFor, breakChangeLabels } from './formatting.js';
+import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, undoFormatting, validateTextFormatting, formattingTransaction, applyInsertedFormatting, replacementShapes, formattingFingerprint, formattingChanged, copyFormattingFrom, copyFormattingBatch, copyStyleDefinitionsFrom, placeStylesLike, orderStylesLike, normalizedInsertedText, importFormattingRefs, formattingPartsFor, breakChangeLabels, styleDefinitions, isTitleStyleName } from './formatting.js';
 export { validateFormatSpec } from './formatting.js';
 
 const SUBLIST_ATTRS = 'id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"';
@@ -62,6 +62,7 @@ function rowsProblem(rows) {
 }
 /** 그림 바이트를 읽지 못한 까닭 한 토막(받은 크기) */
 const imageBytesNote = (data) => (data && data.length ? `받은 자료 ${data.length}바이트` : '받은 자료가 비었습니다');
+
 
 export class HwpxDoc {
   masterText(address) { return masterTextAt(this, address); }
@@ -333,7 +334,7 @@ export class HwpxDoc {
     return null;
   }
 
-  editTable(target, ops, { dryRun = false, images = null, charts = null } = {}) {
+  editTable(target, ops, { dryRun = false, images = null, charts = null, freshCaption = null } = {}) {   // freshCaption = 같은 제안에서 방금 만든 표의 캡션 제목(새 table op 의 edits 를 입힐 때만 준다)
     const { sec, t } = this._tableTarget(target);
     const before = sec.xml.slice(t.start, t.end);
     // [hwpx-cowork] 2026-12-04 {op:'look', look:<꼴 JSON>} = 있는 표에 꼴 입히기 — 지금 표(줄·칸·병합)에 맞춘 선·배경·여백·너비·높이 op 로 펼친다
@@ -388,7 +389,9 @@ export class HwpxDoc {
     const dropMade = () => { for (const x of made.charts) this._releaseShapeParts(x); for (const id of made.binIds) this.removeUnusedBinary(id); };
     let res;
     try {
-      res = editTableXml(before, ops, { header, cellMake: make, room: this._tableRoom(sec, t), captionXml: wantsCaption ? this._tableCaptionFactory(header, sec, t) : null });
+      res = editTableXml(before, ops, { header, cellMake: make, room: this._tableRoom(sec, t), captionXml: wantsCaption ? this._tableCaptionFactory(header, sec, t) : null,
+        // [hwpx-cowork] 2026-12-25 방금 만든 표를 그림 번호로 세게 하면 캡션을 그림 캡션 꼴로(engine/table-edit.js 의 numbering) — 있는 그림에 캡션을 넣을 때와 같은 꼴(_figureCaptionXml)
+        pictureCaption: freshCaption != null && String(freshCaption).trim() ? (width) => this._figureCaptionXml(sec, { owner: t.owner, start: t.start }, String(freshCaption), width) : null });
     } catch (e) {
       if (origin && typeof e?.message === 'string') {
         e.message = e.message.replace(/^(\d+)번째\(([^)]*)\)/, (all, n, op) => {
@@ -447,7 +450,7 @@ export class HwpxDoc {
         try {
           if (sp.look) applyTableLook(this, key, sp.look, { headerRows: sp.headerRows ?? null, merges: sp.merges || null, skipPageBreak: true, totalRow: sp.totalRow, lastLabel: String(sp.rows.at(-1)?.[0] ?? ''),
             imageOf: (name) => { const aid = sp.pictureAids?.[name]; if (!aid || !images) throw new EngineError('TABLE_LOOK', `칸 안 표 꼴의 그림 「${name}」 의 첨부가 없습니다`); return images(aid); } });
-          if (sp.edits?.length) for (let i = 0; i < sp.edits.length; i += 2000) this.editTable(key, sp.edits.slice(i, i + 2000), { images, charts });
+          if (sp.edits?.length) for (let i = 0; i < sp.edits.length; i += 2000) this.editTable(key, sp.edits.slice(i, i + 2000), { images, charts, freshCaption: sp.caption ?? null });
         } catch (e) { throw withWhere(e, `칸 안 새 표 ${key}`); }
       }
       if (cellLooks.length) {
@@ -1907,8 +1910,57 @@ export class HwpxDoc {
 
   // ───────── 글 비교 → 변경 추적 ─────────
 
-  /** 한 문단의 최종본을 newText 로 만드는 변경을 변경 추적으로 기록한다. 반환: 변경 id 목록 */
-  mergeParagraphText(ref, newText, { author, date } = {}) {
+  /**
+   * [hwpx-cowork] 2026-12-27 문단 ref 에 이 작성자의 처리 안 된 변경 가운데 글을 품고도 거절하지 않고 남겨 두는 것(글과 개체가 섞인 변경 kind 'mixed', 문단 나눔까지
+   * 든 글, 지운 문단의 글)의 번호들 — 실시간 '변경 추적으로'는 이것을 거절하지 않는다(거절하면 넣은 그림이 사라지고 지운 그림이 돌아온다). service.applyLiveText 가 쓴다
+   */
+  ownKeptChanges(ref, author, list = this.changes()) {
+    return list.filter((c) => c.ref === ref && c.author === author && (c.kind === 'mixed' || c.paraEnd || c.scope === 'paragraph') && !c.spansParagraph && c.text).map((c) => c.id);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-27 최종본 [start,end) 를 text 로 바꾸되, 제 넣음(ids — ownKeptChanges) 안의 글은 표식 없이 그 자리에서 고친다(아직 수락되지
+   * 않은 내가 넣은 글을 내가 고치면 넣은 글이 바뀔 뿐이다). 나머지 글은 예전처럼 변경 추적으로. 숨은 지운 글·다른 변경 표식을 만나면 나눠서 한다.
+   * 겹쳐서 다룰 수 없으면(남의 변경) replaceTracked 와 같은 OVERLAP → 새 변경 id 목록
+   */
+  _replaceInOwn(ref, start, end, text, ids, opt) {
+    const own = new Set(ids.map(String)); const out = [];
+    const { p } = this.resolve(ref); const fc = Section.visibleChars(p, 'final');
+    const at = (c) => (c?.ins != null && own.has(String(c.ins)) ? String(c.ins) : null);
+    const track = (a, b, t) => {
+      const r = a === b ? { insertId: this.insertTracked(ref, a, t, opt) } : this.replaceTracked(ref, a, b, t, opt);
+      out.push(...(r.deleteIds || [r.deleteId]), ...(r.insertIds || [r.insertId]));
+    };
+    if (start === end) {
+      if (!text) return out;
+      // 제 넣음 안(또는 그 끝)이면 앞 글자 바로 뒤에 이어 쓴다
+      if (at(fc[start - 1])) this._rewriteChars(ref, start - 1, start, text, true); else track(start, end, text);
+      return out;
+    }
+    const idx = new Map(p.chars.map((c, i) => [c, i])); const segs = [];
+    for (let i = start; i < end; i++) {
+      const s = segs[segs.length - 1]; const ci = idx.get(fc[i]); const mine = at(fc[i]);
+      const cut = !s || s.mine !== mine || ci !== idx.get(fc[i - 1]) + 1 || p.anchors.some((a) => a.kind === 'change' && !a.attach && !a.brk && a.pos === ci && a.start > fc[i - 1].raw[0] && a.end <= fc[i].raw[0]);
+      if (cut) segs.push({ a: i, b: i + 1, mine }); else s.b = i + 1;
+    }
+    for (let k = segs.length - 1; k >= 0; k--) {
+      const s = segs[k]; const t = k ? '' : text;   // 새 글은 첫 조각 자리에
+      if (s.mine) this._rewriteChars(ref, s.a, s.b, t); else track(s.a, s.b, t);
+    }
+    return out;
+  }
+
+  /** [hwpx-cowork] 2026-12-27 최종본 [a,b) 글자를 표식 없이 text 로 바꾼다(글자 모양 = 첫 글자의 것, 사이의 개체·부호는 남는다). keep = 글자를 지우지 않고 뒤에 잇는다 */
+  _rewriteChars(ref, a, b, text, keep = false) {
+    const { sec, p } = this.resolve(ref); const fc = Section.visibleChars(p, 'final').slice(a, b); const x = text ? inlineXml(text) : '';
+    const edits = keep ? [{ pos: fc[0].raw[1], insert: x }] : fc.map((c, i) => ({ start: c.raw[0], end: c.raw[1], insert: i ? '' : x }));
+    if (!keep) for (const n of p.anchors) if (n.kind === 'inline' && n.start >= fc[0].raw[1] && n.end <= fc[fc.length - 1].raw[0]) edits.push({ start: n.start, end: n.end, insert: '' });
+    dropLineseg(p, edits);
+    sec.load(applyEdits(sec.xml, dedupe(edits)));
+  }
+
+  /** 한 문단의 최종본을 newText 로 만드는 변경을 변경 추적으로 기록한다(own = 남겨 둔 제 변경 번호들 — 그 안의 글은 그 자리에서, _replaceInOwn). 반환: 변경 id 목록 */
+  mergeParagraphText(ref, newText, { author, date, own = null } = {}) {
     const oldText = this.text(ref, 'final');
     if (oldText === newText) return [];
     const { p } = this.resolve(ref);
@@ -1920,6 +1972,7 @@ export class HwpxDoc {
     // 지우는 범위에 개체(메모 경계·그림·표 등)가 끼면 replaceTracked 가 개체 앞뒤로 나눠 지운다(deleteIds)
     const ops = charOps(oldText, newText);
     const ids = [];
+    if (own?.length) return formattingTransaction(this, () => { for (const op of ops.reverse()) ids.push(...this._replaceInOwn(ref, op.start, op.end, op.text, own, { author, date })); return ids.filter((x) => x != null); });
     for (const op of ops.reverse()) {
       const r = op.start === op.end ? { insertId: this.insertTracked(ref, op.start, op.text, { author, date }) } : this.replaceTracked(ref, op.start, op.end, op.text, { author, date });
       for (const d of r.deleteIds || (r.deleteId ? [r.deleteId] : [])) ids.push(d);
@@ -2197,6 +2250,42 @@ export class HwpxDoc {
   }
 
   /**
+   * [hwpx-cowork] 2026-12-25(6) 제목 뒤에 스타일 없이 넣는 문단의 모양(사용자 지시 — '제목 뒤에 스타일 없이 넣으면 그 부분만 알맞은 수준의 스타일로'):
+   * AI 제안의 넣기는 앞 문단 모양을 잇는다(한/글 Enter 와 같게). 앞 문단이 제목 스타일이면 본문 글이 제목 꼴이 되고 차례가 그 문단까지 모은다
+   * (2차 운영 실험 E2 — Claude Code 가 제목에만 style 을 주고 본문 33문단은 주지 않아 모두 '&본문 1.'·'&본문1)' 이 됐다).
+   * 앞 문단이 제목 스타일일 때만: ① 이 구역에서 같은 스타일의 제목 바로 뒤 글 문단이 주로 쓰는 스타일(관찰 2개 이상이고 절반을 넘을 때 — 그 제목 아래 첫 본문 수준) ② 없으면 바탕 스타일(바탕글).
+   * 제목 스타일 = 이름에 제목·heading·title 이 든 문단 스타일(표·그림·차례·머리말 스타일은 아님)과 표준서식의 장·절(engine/formatting.js isTitleStyleName). 개요 스타일·글의 생김새로는 가르지 않는다
+   * (번호 붙은 본문 줄을 제목으로 읽으면 목록에 줄을 더하는 넣기의 스타일이 바뀐다). style 을 준 문단은 이 모양 위에 그 스타일이 입혀진다. shape = { paraPr, styleId, charPr } → 쓸 모양
+   */
+  _shapeAfterHeading(sec, P, shape) {
+    const defs = new Map(styleDefinitions(this).map((s) => [String(s.id), s]));
+    const isHeading = (id) => {
+      const s = defs.get(String(id)); if (!s || ['CHAR', 'CHARACTER'].includes(s.type)) return false;
+      return isTitleStyleName(s.name);
+    };
+    if (!isHeading(shape.styleId)) return shape;
+    // 본보기 = 같은 스타일의 제목 바로 뒤 글 문단(그 사이의 빈 줄·다른 제목은 건너뛴다 — 장 제목 뒤에 절 제목이 오는 문서의 첫 본문). 제목 스타일을 한데 세면 한 번뿐인 문서 제목 뒤의
+    // 부제 한 줄이 장 아래 본문 항목의 꼴(글머리표)을 받는다
+    const mine = String(shape.styleId); const tally = new Map(); let open = false;
+    for (const q of sec.bodyParas) {
+      const sid = attrOf(sec.xml, q, 'styleIDRef') || '0';
+      if (sid === mine) { open = true; continue; }
+      if (!open) continue;
+      if (isHeading(sid)) continue;
+      // 제목 바로 뒤가 표·그림이면 그 제목은 본보기가 아니다. 개체만 가른다(isObjectAnchor) — 변경 추적 표식(hp:insertBegin 등)도 anchors 에 있어, 이름으로 가르면 추적 문서의 글 문단이
+      // 모두 본보기에서 빠져 같은 문서가 추적 방식일 때만 바탕글로 물러났다(검증 12-25)
+      if (q.anchors.some((a) => !a.del && isObjectAnchor(a))) { open = false; continue; }
+      if (!Section.text(q, 'final').trim()) continue;   // 빈 줄은 건너 다음 문단을 본다
+      tally.set(sid, (tally.get(sid) || 0) + 1); open = false;
+    }
+    const total = [...tally.values()].reduce((a, b) => a + b, 0);
+    const [top, n] = [...tally].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+    const body = top != null && n >= 2 && n * 2 > total ? this.header.style({ id: top }) : null;   // 문서 다수 = 관찰 2개 이상·절반 넘게(새 표·그림의 개체 관례와 같은 기준 — engine/object-conventions.js)
+    const st = body || this.header.style({ engName: 'Normal' }) || this.header.style({ name: '바탕글' }) || this.header.style({ id: 0 });
+    return st ? { paraPr: st.paraPr, styleId: st.styleId, charPr: st.charPr } : shape;
+  }
+
+  /**
    * [hwpx-cowork] 실시간 최종본의 같은 틈에 여러 본문 문단을 한 번에 넣는다.
    * 변경 추적을 만들었다 곧바로 수락하는 대신 확정된 글을 기록한다. 승인/추적 문서는
    * 기존 insertParagraphAfter를 사용한다. 서식·개체는 호출자가 기존 import 경로로 옮긴다.
@@ -2218,7 +2307,11 @@ export class HwpxDoc {
     return texts.map((_, i) => `s${sectionIndex}/p${afterIdx + i + 1}`);
   }
 
-  _insertParagraphAfter(sectionIndex, afterIdx, text, { author, date, format, runs, atStart = false, trackBreak = false, skipSpacerModel = false } = {}) {
+  /**
+   * [hwpx-cowork] 2026-12-25(9) shape = 앞 문단 대신 이을 모양 { paraPr, styleId, charPr }(없으면 앞 문단의 지금 모양) · shapeOut = 이 문단이 제 서식(format·runs)을 입기 전의 모양을 적어 줄 객체.
+   * AI 가 문단 하나에만 준 서식(가운데 정렬한 수식·굵은 한 줄)이 다음 스타일 없는 본문으로 번지지 않게 하는 데 쓴다(server/service.js leadShapeOf)
+   */
+  _insertParagraphAfter(sectionIndex, afterIdx, text, { author, date, format, runs, atStart = false, trackBreak = false, skipSpacerModel = false, shape = null, shapeOut = null } = {}) {
     const sec = this.sections[sectionIndex];
     if (!sec) throw noSection(this, sectionIndex);
     const model = sec.bodyParas[Math.max(0, Math.min(afterIdx, sec.bodyParas.length - 1))];
@@ -2226,7 +2319,11 @@ export class HwpxDoc {
     let styleId = model ? attrOf(sec.xml, model, 'styleIDRef') : '0';
     // [hwpx-cowork] 나눔을 지워 이은 기록이면 최종본의 마지막 run(합칠 때 버릴 빈 run 말고 — Section.lastLiveRun). 묶지 않은 기록은 예전 그대로
     let charPr = model && model.runs.length ? (Section.lastLiveRun(model)?.charPr ?? '0') : '0';
+    if (shape && model && this.header.block('paraPr', shape.paraPr) && this.header.block('charPr', shape.charPr)) ({ paraPr, styleId, charPr } = shape);
     if (skipSpacerModel && model && !(atStart && afterIdx < 0)) ({ paraPr, styleId, charPr } = this._shapeAfterSpacer(sec, model, { paraPr, styleId, charPr }));
+    // 제목 뒤 = 본문 스타일(스타일을 준 넣기는 그 스타일이 뒤에 입혀지므로 본보기를 세지 않는다)
+    if (skipSpacerModel && model && !(atStart && afterIdx < 0) && format?.styleId === undefined) ({ paraPr, styleId, charPr } = this._shapeAfterHeading(sec, model, { paraPr, styleId, charPr }));
+    if (shapeOut) Object.assign(shapeOut, { paraPr, styleId, charPr });
     let inner = text ? this._trackedInsertXml(text, { author, date }) : '';
     // [hwpx-cowork] 문단 나눔 변경 추적(trackBreak — 추적 문서): 앞 문단 나눔을 넣은 나눔으로(A{+¶+} N — 한/글 Enter 뒤 입력과 같은 꼴). 앞 문단 나눔이
     // 이미 넣은 나눔이거나(한 밀어 넣기에 넣기 둘) 구역 첫머리 넣기면 새 문단 자기 나눔에. 거절하면 빈 줄 없이 원래 문단으로 돌아간다(engine/track-objects.js BREAK_TRACK)
@@ -2617,7 +2714,7 @@ export class HwpxDoc {
    * @param {{rows: string[][], headerRows?: number, caption?: string}} spec
    * @returns {{ref: string, captionRef: string|null, tableKey: string, bodyShift: 1}} captionRef 는 표 문단의 중첩 ref(`${ref}/n0`)
    */
-  insertTableAfter(sectionIndex, afterIdx, { rows, headerRows = 1, caption = '', like = null, conv = null } = {}, { author, date, trackBreak = false } = {}) {
+  insertTableAfter(sectionIndex, afterIdx, { rows, headerRows = 1, caption = '', like = null, conv = null, merges = null } = {}, { author, date, trackBreak = false } = {}) {
     const sec = this.sections[sectionIndex];
     if (!sec) throw noSection(this, sectionIndex);
     if (!sec.bodyParas.length) throw new EngineError('NO_PARAGRAPH', `구역에 본문 문단이 없습니다: s${sectionIndex}`);
@@ -2651,7 +2748,7 @@ export class HwpxDoc {
     const pos = sec.bodyParas[at].end;
     const capText = stripCaptionNumber(cellText(caption).replace(/\s*\n\s*/g, ' '));
     const captionXml = capText ? this._captionXml(style.caption, capText, { numType: 'TABLE', sectionIndex, pos, width, near: sec.bodyParas[at], author, date }) : '';
-    const tbl = tableXml({ id, zOrder, rows: grid, headerRows: hr, width, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml });
+    const tbl = tableXml({ id, zOrder, rows: grid, headerRows: hr, width, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges });
     const tp = style.para;
     const xml = `<hp:p id="0" paraPrIDRef="${tp.paraPr}" styleIDRef="${tp.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${tp.charPr}">${tbl}<hp:t/></hp:run></hp:p>`;
     const breakId = this._insertParagraphXml(sec, at, xml, { author, date, trackBreak });
@@ -4252,7 +4349,7 @@ export class HwpxDoc {
   /**
    * [hwpx-cowork] 칸 안 새 표 XML 을 만드는 함수(editTable 의 cell_paragraphs {table} — 2026-11-20 §22, engine/table-edit.js rebuildCell 이 부른다).
    * 꼴은 한/글·편집기 엔진이 칸 안에 만든 표와 같게(vendor/rhwp create_table_in_cell_by_path_native — 한/글 2020 표본 #8262): 글자처럼 취급,
-   * 세로 기준 문단·가로 기준 단, 바깥 여백 283, 폭 = 칸 안쪽 폭 − 2×283(열은 고르게), 칸 안 여백 510/141, 세로 가운데, 줄 높이 = 141 + 글자 높이 + 141,
+   * 세로 기준 문단·가로 기준 단, 바깥 여백 283, 폭 = 칸 안쪽 폭 − 2×283(열 너비는 글 길이로 — 본문 새 표와 같게, 12-25), 칸 안 여백 510/141, 세로 가운데, 줄 높이 = 141 + 글자 높이 + 141,
    * 칸 문단 모양·글자 모양 = 넣을 자리 칸 문단의 것, 테두리 = 네 변 실선. spec.like(본보기 표 열쇠)가 있으면 그 표의 칸 모양을 빌린다(위치·여백은 칸 안 표 그대로).
    * 머리행(header_rows)은 굵게. 캡션 없는 표라 번호 종류 '없음'(insertTableAfter 와 같은 까닭). merges 는 표 고치기 merge 로.
    * h = 쓸 머리(미리 보기는 사본). → ({ spec:{rows, headerRows?, merges?, like?}, width, paraPr, styleId, charPr }) → { xml, rows, cols }
@@ -4269,7 +4366,7 @@ export class HwpxDoc {
       if (nCols < 1 || rows.length > 200 || nCols > 30) throw new EngineError('TABLE_SIZE', `칸 안 표가 너무 크거나 열이 없습니다(${rows.length}×${nCols}, 최대 200×30)`);
       const grid = rows.map((r) => Array.from({ length: nCols }, (_, c) => cellText(r[c])));
       const hr = Math.max(0, Math.min(grid.length, parseInt(spec.headerRows ?? 0, 10) || 0));
-      // 열 폭은 고르게(한/글·편집기 엔진처럼 칸 안쪽 폭 − 2×바깥 여백을 열 수로 나눈 몫 — 표 폭 = 몫 × 열 수)
+      // 표 폭 = 칸 안쪽 폭 − 2×바깥 여백을 열 수로 나눈 몫 × 열 수(한/글·편집기 엔진과 같게). [hwpx-cowork] 2026-12-25(9) 열 너비는 똑같이 나누지 않고 글 길이로(engine/table.js columnWidths — 글이 없으면 똑같다)
       const full = Math.max(600, Math.floor((Math.round(width) - 2 * OUT) / nCols)) * nCols;
       const inlinePos = '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>';
       const outMargin = `<hp:outMargin left="${OUT}" right="${OUT}" top="${OUT}" bottom="${OUT}"/>`;
@@ -4286,7 +4383,7 @@ export class HwpxDoc {
         const head = hr ? h.boldCharPr(charPr) : charPr;
         const margin = '<hp:cellMargin left="510" right="510" top="141" bottom="141"/>';
         style = {
-          colWidths: Array(nCols).fill(1), em: h.charHeight(charPr),
+          colWidths: null, em: h.charHeight(charPr),
           cell: (r) => ({ borderFill: bf, paraPr, styleId, charPr: r < hr ? head : charPr, height, hasMargin: 0, margin, vertAlign: 'CENTER' }),
           pos: inlinePos, outMargin, inMargin: '<hp:inMargin left="510" right="510" top="141" bottom="141"/>',
           tblAttrs: new Map([['id', '0'], ['zOrder', '0'], ['numberingType', 'NONE'], ['textWrap', 'TOP_AND_BOTTOM'], ['textFlow', 'BOTH_SIDES'], ['lock', '0'], ['dropcapstyle', 'None'],
@@ -4310,7 +4407,7 @@ export class HwpxDoc {
       }
       const id = uniqueNumberBy((n) => used.has(Number(n)) || idTaken(all, n, 'id') || idTaken(all, n, 'beginIDRef'));
       used.add(id);
-      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml });
+      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges: spec.merges });
       // 글자처럼 취급 표는 쪽에서 나뉘지 않으므로 머리행 되풀이는 끈다(편집기 엔진이 칸 안에 만드는 표와 같게 — 머리행 표시는 칸의 header="1")
       xml = xml.replace(/^(<hp:tbl\b[^>]*?\s)repeatHeader="1"/, '$1repeatHeader="0"');
       const merges = Array.isArray(spec.merges) && spec.merges.length ? spec.merges : spec.like ? this.tableMergesLike(spec.like, grid.length, nCols) : null;

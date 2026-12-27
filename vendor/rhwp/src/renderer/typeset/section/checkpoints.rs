@@ -159,10 +159,6 @@ impl SectionCheckpoints {
         prune_rewound(&mut self.points, job);
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.points.len()
-    }
-
     /// [hwpx-cowork] 2026-12-22 별도 작업자가 화면 쪽에 보낼 꼴.
     pub(crate) fn pack(&self, data: &mut Vec<u8>) -> PackedCheckpoints {
         PackedCheckpoints {
@@ -295,29 +291,28 @@ impl SectionTypesetJob {
         let st = &self.state;
         let before = |index: usize| index < next;
         self.merged_note_refill.is_quiet()
-            && st.deferred_table_successor_start.is_none()
             && !st.has_pending_origin_or_terminal_gap()
-            && st.stored_paragraph_boundary_carry.is_none_or(|(para, _)| before(para))
-            && st.prefilled_paras.iter().all(|&para| before(para))
-            && st.prefilled_line_prefixes.keys().all(|&para| before(para))
             && st.pre_emitted_host_paras.iter().all(|&para| before(para))
             && st.pre_emitted_host_heights.keys().all(|&para| before(para))
             && st.pre_emitted_host_content_heights.keys().all(|&para| before(para))
-            && st.hangul2024_spill_para.is_none_or(before)
             && st.defer_host_line_item_para.is_none()
             && st.behind_float_table_para.is_none_or(before)
-            && st.overlay_shape_shortcut_para.is_none_or(before)
-            && st.deferred_table_controls.is_empty()
-            && st.deferred_column_shapes.is_empty()
             && st.deferred_next_page_square_pictures.is_empty()
             && st.deferred_next_page_footnotes.is_empty()
             && st.deferred_next_page_stored_frames.is_empty()
             && st.deferred_next_column_stored_frames.is_empty()
-            && st.queued_table_continuations.is_empty()
+            && st.queued_record_tables.is_empty()
+            && st.frames_behind.is_empty()
+            // [hwpx-cowork] 2026-12-26 단을 맞추는 띠 안에서는 띠를 연 문단으로 되돌아갈 수 있다.
+            && st.band_fill.is_none()
+            && self.chain.is_none()
+            && st.keep_break.is_none()
+            && st.next_band_fill.is_none()
+            && st.waiting_pieces.is_empty()
+            && st.record_notes.is_empty()
             && st.deferred_body_footnotes.is_empty()
             && st.pending_picture_pile.is_empty()
             && st.page_start_square_pictures.is_empty()
-            && st.pending_overlay_continuations.is_empty()
             && st.behind_pending_absorbs.is_empty()
             // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판이 남긴 기록·먼저 놓은 띠가 뒤 문단 개체를 가리키면 조용하지 않다.
             && st.reflow_kept.iter().all(|r| before(r.para_index))
@@ -327,7 +322,6 @@ impl SectionTypesetJob {
             // 처음에 붙일 기록, 쌓는 그림의 쪽 시작 몫, 떠나는 쪽에 남긴 개체(개체), 뒤 문단이 가진 배치 기록이 있으면 조용하지 않다.
             && st.page_start_stored_frames.is_empty()
             && st.page_start_pile_picture.is_none()
-            && st.page_tail_spilled_floats.iter().all(|&(para, _)| before(para))
             && st.placement_list.entries().iter().all(|record| before(record.para_index))
             && st.paragraph_float_placements.keys().all(|&(para, _)| before(para))
     }
@@ -344,9 +338,8 @@ fn begin_summary(engine: &TypesetEngine, input: &SectionTypesetInput<'_>, job: &
     let mut forced: Vec<usize> = input.force_break_before.iter().copied().collect();
     forced.sort_unstable();
     format!(
-        "{:?}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}|{:?}|{:?}|{}|{}|{}",
         input.profile,
-        engine.uniform_filler_ladder.get(),
         engine.float_carve_evidence.borrow(),
         engine.section_column_spacing_hu.get(),
         input.page_def,
@@ -359,11 +352,7 @@ fn begin_summary(engine: &TypesetEngine, input: &SectionTypesetInput<'_>, job: &
         forced,
         endnote_deferral,
         job.page_number_pos,
-        job.body_height_hu_for_variant,
         st.has_stored_line_segs,
-        st.stored_initial_column_band.to_bits(),
-        st.omit_fresh_recalc_doc,
-        st.stored_ladder_spacing_omitted,
         st.layout,
         st.footnote_placement,
         engine.dpi.to_bits(),
@@ -401,7 +390,6 @@ impl TypesetEngine {
     ) -> Result<ResumeOutcome, S::Error> {
         // 구역 조판 동안 이 구역 문단의 글자처럼 취급 표는 한 번만 잰다(`typeset_section_with_variant_with_storage` 와 같다).
         let _reflow_table_memo = crate::renderer::composer::reflow_table_memo_scope(
-            self.cell_compose_memo.clone().filter(|_| S::UNBOUNDED),
             S::UNBOUNDED.then_some((input.paragraphs, input.styles)),
         );
         // 한정된 Storage(PDF 들여오기 등)는 할당을 세므로 사본을 만들지도 쓰지도 않는다.
@@ -417,9 +405,13 @@ impl TypesetEngine {
             }
             _ => false,
         };
+        // [hwpx-cowork] 2026-12-25 앞 조판에는 다시 조판할 개체가 없어 쪽 처음 사본을 남기지 않았는데 고친 뒤에는 있으면(6종 표를 쪽 기준으로 바꿈) 이어 짤 수 없다 — 표가 앞 글
+        // 위로 올라가도 그 쪽을 다시 조판하지 못해 글이 표 밑에 깔린다.
+        let can_reflow = |job: &SectionTypesetJob| job.reflow.enabled || !fresh.reflow.enabled;
         let start = match (request.previous, request.unchanged_before) {
             (Some(previous), Some(floor)) if comparable => pick_checkpoint(previous, floor)
-                .and_then(|index| Some((index, previous.points[index].job()?))),
+                .and_then(|index| Some((index, previous.points[index].job()?)))
+                .filter(|(_, job)| can_reflow(job)),
             _ => None,
         };
         let resumed = start.is_some();
@@ -575,7 +567,6 @@ impl TypesetEngine {
         storage: &S,
     ) -> Result<bool, S::Error> {
         let _reflow_table_memo = crate::renderer::composer::reflow_table_memo_scope(
-            self.cell_compose_memo.clone().filter(|_| S::UNBOUNDED),
             S::UNBOUNDED.then_some((input.paragraphs, input.styles)),
         );
         let done =
@@ -595,7 +586,6 @@ impl TypesetEngine {
         storage: &S,
     ) -> Result<ParkedOutcome, S::Error> {
         let _reflow_table_memo = crate::renderer::composer::reflow_table_memo_scope(
-            self.cell_compose_memo.clone().filter(|_| S::UNBOUNDED),
             S::UNBOUNDED.then_some((input.paragraphs, input.styles)),
         );
         let ParkedSection { mut job, mut kept, summary, hf_entries, resumed_from } = parked;
@@ -749,7 +739,6 @@ impl TypesetEngine {
             &job.page_number_pos,
             input.paragraphs,
         );
-        super::publish_balanced_band_origins(&mut result.pages[..closed], &job.balanced_band_origins);
         Some(result)
     }
 
@@ -792,9 +781,17 @@ pub(crate) fn tail_items_fit(
         composed.get(pi).map_or(0, |c| c.lines.len()).max(paragraphs.get(pi).map_or(0, |p| p.line_segs.len()))
     };
     let control = |pi: usize, ci: usize| paragraphs.get(shifted(pi)).and_then(|p| p.controls.get(ci));
+    // [hwpx-cowork] 2026-12-24 새 길로 놓인 조각은 기록의 번호로 칸을 읽는다 — 앞 표의 조각이면 잇지 않는다(`PlacedPiece::fits`).
+    let placed_fits = |column: &crate::renderer::pagination::ColumnContent| {
+        column.placement_records.iter().all(|((pi, ci), record)| match (&record.piece, control(*pi, *ci)) {
+            (None, _) => true,
+            (Some(piece), Some(Control::Table(table))) => piece.fits(table),
+            _ => false,
+        })
+    };
     pages.iter().all(|page| {
         page.column_contents.iter().all(|column| {
-            column.items.iter().all(|item| match item {
+            placed_fits(column) && column.items.iter().all(|item| match item {
                 PageItem::FullParagraph { para_index } => shifted(*para_index) < paragraphs.len(),
                 PageItem::PartialParagraph { para_index, start_line, end_line } => {
                     shifted(*para_index) < paragraphs.len()
@@ -927,9 +924,8 @@ fn canonical_pagination(result: &PaginationResult) -> String {
         );
         for column in column_contents {
             let crate::renderer::pagination::ColumnContent {
-                paragraph_origins,
+                flow_tops,
                 computed_paragraphs,
-                host_compositions,
                 stored_paragraph_flow_ends,
                 stored_column_top_spacings,
                 paragraph_float_placements,
@@ -946,18 +942,15 @@ fn canonical_pagination(result: &PaginationResult) -> String {
                 wrap_around_paras,
                 used_height,
                 wrap_anchors,
-                overlay_continuations,
-                overlay_cuts,
                 placement_records,
                 nested_page_owners,
             } = column;
             let _ = write!(
                 out,
-                "|C{column_index:?}|{start_height:?}|{endnote_flow:?}|{items:?}|{zone_layout:?}|{zone_y_offset:?}|{wrap_around_paras:?}|{used_height:?}|{overlay_continuations:?}|{overlay_cuts:?}|{nested_page_owners:?}"
+                "|C{column_index:?}|{start_height:?}|{endnote_flow:?}|{items:?}|{zone_layout:?}|{zone_y_offset:?}|{wrap_around_paras:?}|{used_height:?}|{nested_page_owners:?}"
             );
-            map(&mut out, paragraph_origins.iter());
+            map(&mut out, flow_tops.iter());
             map(&mut out, computed_paragraphs.iter());
-            map(&mut out, host_compositions.iter());
             map(&mut out, stored_paragraph_flow_ends.iter());
             map(&mut out, stored_column_top_spacings.iter());
             map(&mut out, paragraph_float_placements.iter());

@@ -121,7 +121,7 @@ impl Walk {
                 Node::Para(p) => {
                     if self.source {
                         let skipped = p
-                            .source_line_seg_vertical_pos
+                            .file_vertical_pos
                             .as_ref()
                             .map_or(0, Vec::len)
                             .checked_mul(std::mem::size_of::<i32>())

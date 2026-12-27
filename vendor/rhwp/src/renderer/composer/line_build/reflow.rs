@@ -21,6 +21,10 @@ pub(crate) fn reflow_line_segs(
     dpi: f64,
 ) {
     let _ = reflow_line_segs_impl(para, paragraph_box, styles, dpi, None, false, true);
+    // [hwpx-cowork] 2026-12-25 새 길 표와 빈칸만 든 문단은 고친 뒤에도 연 때와 같은 채움으로 짓는다. 새 길의 크기가 얹혀 있을 때만 듣는다.
+    if let Some(rows) = super::super::inline_box_rows::rows_beside_blanks(para, styles, dpi, None) {
+        para.replace_line_segs(rows);
+    }
     super::super::equation_line_metrics::publish_regenerated_rows(para, styles);
 }
 
@@ -302,7 +306,8 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         // 합성 lineseg flags=0x8000_0000 관례와 정합).
         let orig_tag = orig
             .as_ref()
-            .map(|ls| ls.tag)
+            // [hwpx-cowork] 2026-12-27 새로 지은 줄은 파일의 줄이 아니다.
+            .map(|ls| ls.tag & !LineSeg::TAG_FILE_LINE)
             .unwrap_or(LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY);
         LineSeg {
             text_start: utf16_start,
@@ -698,7 +703,7 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
     // start로 접을 수 있으므로 duplicate/역행 경계는 full reflow가 안전하다.
     let has_valid_orig = original_line_segs
         .iter()
-        .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+        .all(|seg| !seg.is_built());
     let authoritative_line_seg_prefix = has_valid_orig
         && original_line_segs
             .first()
@@ -897,6 +902,17 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         .iter()
         .map(|(text_pos, _, fs)| (*text_pos, *fs))
         .collect();
+    // [hwpx-cowork] 2026-12-26 줄 바꿈으로 나뉜, 글 없이 개체만 든 문단의 글자처럼 표마다 (글 자리, 차지하는 높이).
+    let object_only_tables: Vec<(usize, i32)> = if text_chars.contains(&'\n') && !row_has_visible_text(&text_chars) {
+        para.controls
+            .iter()
+            .zip(para.control_text_positions())
+            .filter(|(control, _)| matches!(control, Control::Table(table) if table.common.treat_as_char))
+            .filter_map(|(control, position)| Some((position, inline_control_occupied_size_hwp(control, styles, dpi)?.1)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let preserved_prefix_len = preserved_prefix.len();
     let mut new_line_segs: Vec<LineSeg> = preserved_prefix;
     for (line_idx, lb) in line_breaks.iter().enumerate() {
@@ -1075,6 +1091,13 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
                         dpi,
                     );
                 }
+            }
+        }
+        // [hwpx-cowork] 2026-12-26 글 없이 개체와 줄 바꿈만 든 문단에서 글자처럼 표가 앉은 줄은 표가 차지하는 높이다(한/글 2022 의 저장 줄: 표 6000 + 줄 바꿈 + 그림 5000 =
+        // 6000/600 · 5000/600). 표만 빠져 표 줄이 글자 높이(1000)가 되고, 뒤 줄의 그림과 다음 문단이 그만큼 올라가 표를 덮었다(시험지 `z1_line`).
+        for (position, height) in &object_only_tables {
+            if (lb.start_idx..lb.end_idx).contains(position) || (line_idx + 1 == line_breaks.len() && *position == text_len) {
+                apply_inline_control_line_height(&mut text_seg, *height);
             }
         }
         // [hwpx-cowork] 2026-11-04 수식 기준선 = max(둘레 글자, 위 여백 + sz.height × baseLine%) — 줄 높이와 따로.

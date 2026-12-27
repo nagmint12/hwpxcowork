@@ -81,7 +81,6 @@ test('쪽 사실 ⚠ 셈 buildFacts — 꾸민 조판 사실 + 실제 문서 주
       pg({ shown: 4, paras: [[0, 4, 5]], firstCont: true }),
     ],
     short: [{ page: 1, sec: 0, host: 2, ctl: null, cell: null, row: null, col: null, text: '끝', lines: 2 }],
-    heads: [{ page: 1, sec: 0, para: 3, text: '1. 개요', headType: 'None', keepWithNext: false }],
     tables: [[0, 1, 0]],
   };
   const f = buildFacts(raw, doc);
@@ -92,7 +91,6 @@ test('쪽 사실 ⚠ 셈 buildFacts — 꾸민 조판 사실 + 실제 문서 주
   assert.match(p1, /표 s0\/p1#t0 이 본문 폭을 넘음\(오른쪽 2\.6mm\)/);
   assert.match(p1, /아래가 비었음\(채움 30%\) — 다음 쪽 첫 \[s0\/p2\]\(표\)/);
   assert.match(p2, /\[s0\/p2\] 마지막 줄이 1자 「끝」\(2줄\)/);
-  assert.match(p2, /\[s0\/p3\] 「1\. 개요」.*홀로 남음/);
   assert.equal(f.pages[2].flags.length, 0, '다음 쪽 첫 문단이 이어지는 쪽은 아래가 비어도 ⚠ 아님');
   assert.deepEqual(f.flagged, [1, 2]);
   const text = factsText(f, { head: ['머리'], tail: ", status='pending'" });

@@ -26,13 +26,6 @@ fn stored_cell_height(cell: &crate::model::table::Cell) -> Option<i32> {
         .then_some(line.line_height)
 }
 
-fn content_rows(table: &Table) -> Option<Vec<i32>> {
-    match content_rows_with_storage(table, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn content_rows_with_storage<S: crate::storage::Storage>(
     table: &Table,
     storage: &S,
@@ -63,13 +56,6 @@ fn total_height(table: &Table, rows: &[i32]) -> Option<i32> {
         i32::from(table.cell_spacing).checked_mul(rows.len().saturating_sub(1) as i32)?,
         |total, height| total.checked_add(*height),
     )
-}
-
-fn normalize_host(paragraph: &mut Paragraph, styles: &ResolvedStyleSet) -> Option<i32> {
-    match normalize_host_with_storage(paragraph, styles, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
 }
 
 pub(crate) fn normalize_host_with_storage<S: crate::storage::Storage>(
@@ -170,16 +156,6 @@ fn has_math_table(paragraphs: &[Paragraph]) -> bool {
             _ => false,
         })
     })
-}
-
-pub(crate) fn normalize(
-    original: &[Paragraph],
-    styles: &ResolvedStyleSet,
-) -> Option<Vec<Paragraph>> {
-    match normalize_with_storage(original, styles, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
 }
 
 pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(

@@ -18,7 +18,7 @@ pub(crate) fn compose_vertical_cell_lines(
 ) -> ComposedParagraph {
     let projected;
     let source = if !paragraph.line_segs.is_empty()
-        && crate::renderer::para_has_no_stored_line_segs(paragraph)
+        && paragraph.lines_are_built()
         && !paragraph.layout_float_band
         && !paragraph.layout_object_projection
     {

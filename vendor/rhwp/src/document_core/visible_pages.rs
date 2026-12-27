@@ -9,7 +9,6 @@ use super::flow_window::{splice_heights, splice_set};
 use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::renderer::height_measurer::HeightMeasurer;
 use crate::renderer::pagination::{EndnoteDeferral, PageItem};
 use crate::renderer::typeset::{SectionTypesetInput, TypesetEngine};
 
@@ -88,10 +87,18 @@ impl DocumentCore {
     /// 있다. (바꾼 지난 쪽 수, 넣은 쪽 수). 못 짜면 (0, 0).
     fn project_reshaped_pages(&mut self, section_idx: usize, local: usize) -> (usize, usize) {
         let pages = &self.pagination[section_idx].pages;
+        // [hwpx-cowork] 2026-12-25 싣던 표 조각이 모두 빠진 쪽(`piece_fit` — 쪽 나눔이 밀린 동안 행을 지움)은 비어 있다. 앞 쪽에서 이어지던 그 표의 쪽으로 읽는다:
+        // 앞에서 가장 가까운 빈 쪽 아닌 쪽의 마지막 문단. 문단을 못 찾고 그만두면 이어서 용지를 바꾸거나 표를 만들어도 보던 쪽이 낡은 채 남는다.
         let owners = |index: usize| {
-            pages[index].column_contents.iter().flat_map(|column| column.items.iter()).map(PageItem::para_index)
+            let shown = |page: usize| {
+                let items = pages[page].column_contents.iter().flat_map(|column| &column.items);
+                items.map(PageItem::para_index).filter(|&para| para != usize::MAX)
+            };
+            let from = (0..=index).rev().find(|&page| shown(page).next().is_some()).unwrap_or(index);
+            let skip = if from == index { 0 } else { shown(from).count() - 1 };
+            shown(from).skip(skip)
         };
-        let Some(first) = owners(local).filter(|&para| para != usize::MAX).min() else {
+        let Some(first) = owners(local).min() else {
             return (0, 0);
         };
         let section = &self.document.sections[section_idx];
@@ -100,7 +107,7 @@ impl DocumentCore {
         let end = if until == pages.len() {
             section.paragraphs.len()
         } else {
-            let Some(next) = owners(until).filter(|&para| para != usize::MAX).min() else {
+            let Some(next) = owners(until).min() else {
                 return (0, 0);
             };
             next + usize::from(owners(until - 1).any(|para| para == next))
@@ -134,22 +141,12 @@ impl DocumentCore {
         let _tabs = self.styles.section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
         let profile = self.effective_layout_profile();
         let spacing = i32::from(section.section_def.column_spacing);
-        let measurer = HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
-            .with_render_normalization(self.render_normalization.overlay.clone())
-            .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
-            .with_measure_frame_memo(Some(self.measure_frame_memo.clone()));
-        measurer.set_section_column_spacing_hu(spacing);
-        measurer.set_record_tables(self.record_tables_in(section_idx, first..end)); // [hwpx-cowork] 2026-12-23
-        let measured = measurer.measure_section(paragraphs, composed, &self.styles, Some(width));
+        let measured = match self.measure_tables(section_idx, paragraphs, Some(first..end), &crate::storage::Unbounded) {
+            Ok(measured) => measured,
+            Err(never) => match never {},
+        };
         let engine = TypesetEngine::new_with_render_normalization(self.dpi, self.render_normalization.overlay.clone())
             .with_section_column_spacing_hu(spacing)
-            .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
             .with_paragraph_format_memo(Some(self.paragraph_format_memo.clone()));
         let breaks = Default::default();
         let input = SectionTypesetInput {

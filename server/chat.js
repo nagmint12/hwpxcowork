@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { writeFileAtomic } from './store.js';
 import { removeFile } from './fs-safe.js';
 import { ServiceError } from './service.js';
@@ -717,12 +718,28 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     }
     return k;
   }
+  // [hwpx-cowork] 2026-12-25(9) 문서에 지정된 기관 서식 skill 의 id 를 읽는 한 곳. withPlannedSkill 이 도는 호출 안에서는 그 호출이 지정하려는 skill 을 읽는다 —
+  // dry_run 은 문서의 지정을 바꾸지 않으면서, 같은 호출의 skill_assign 이 적용된 결과(역할 문단의 빈 줄·새 쪽, 표 꼴 기본, 서식 점검)를 미리 보여야 한다.
+  // 그 전에는 지정 전 모습으로 미리 보고 저장 때는 지정이 먼저라 쪽 수가 달랐다(6차 운영 실험 E1 7쪽 → 8쪽). 문서의 설정 파일은 쓰지 않는다(다른 사람·다른 호출에는 보이지 않는다)
+  const planned = new AsyncLocalStorage();
+  const assignedId = (docId, t = null) => { const p = planned.getStore(); return p && p.docId === String(docId) ? p.skill : (t || mainThread(docId)).settings.agencySkill; };
+  /**
+   * fn 이 도는 동안(그 안의 모든 비동기 일까지) 이 문서에 그 skill 이 지정된 것으로 본다(skillId null = 지정을 푼 것으로). 묶음이 아직 문서에 붙지 않았으면 붙인다
+   * (지정할 때와 같은 첨부 — 붙이지 못하면 묶음 없이). → fn({ aid, added }) 의 결과. 부르는 쪽이 먼저 권한을 본다(assignAgencySkill dryRun)
+   */
+  async function withPlannedSkill(docId, user, skillId, fn) {
+    let aid = null; let added = false;
+    if (skillId) {
+      try { const k = agencySkillFor(skillId, user, docId); const had = k.archive ? bundleAid(metaOf(docId), k) : null; aid = had ?? await skillAttachment(docId, k, user); added = had == null && aid != null; } catch { aid = null; }
+    }
+    return planned.run({ docId: String(docId), skill: skillId || null }, () => fn({ aid, added }));
+  }
   /** [hwpx-cowork] 2026-12-04 문서에 지정한 기관 서식 skill(문서 대화 main 의 settings.agencySkill) */
   // [hwpx-cowork] 2026-12-20 사용자 지시 — 표준서식도 서식묶음 하나: 문서에 표준서식을 서식묶음으로 지정하면 settings.formatBundle = 'standard'
   // (기관 서식 지정 settings.agencySkill 과 함께 두지 않는다 — 하나를 지정하면 다른 하나를 지운다). 응답의 standard = 그 지정이 있는가
   function docAgencySkill(docId, user) {
     const t = mainThread(docId);
-    const id = t.settings.agencySkill;
+    const id = assignedId(docId, t);
     const standard = !id && t.settings.formatBundle === 'standard';
     if (!id) return { skill: null, standard };
     let k; try { k = agencySkillFor(id, user, docId); } catch { return { skill: null, standard: false }; }
@@ -755,7 +772,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
   }
   /** [hwpx-cowork] 2026-12-20 문서에 지정한 서식묶음이 표준서식인가(요청 내용 format·read(view='guide') — server/service.js briefFormat·formatGuide) */
   function docStandardBundle(docId) {
-    try { const t = mainThread(docId); return !t.settings.agencySkill && t.settings.formatBundle === 'standard'; } catch { return false; }
+    try { const t = mainThread(docId); return !assignedId(docId, t) && t.settings.formatBundle === 'standard'; } catch { return false; }
   }
   async function setDocAgencySkill(docId, user, sid, opts = {}) {
     const meta = metaOf(docId);
@@ -882,7 +899,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
   /** 문서에 지정한 기관 서식 skill 의 묶음이 이미 그 문서 첨부로 있으면 그 aid(AI 가 attachment_id 를 생략했을 때) */
   function assignedSkillAid(docId, user) {
     const t = mainThread(docId);
-    const id = t.settings.agencySkill;
+    const id = assignedId(docId, t);
     const k0 = id ? readSkill(String(id)) : null;
     if (!k0?.archive) return null;
     const meta = metaOf(docId);
@@ -897,7 +914,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
   function learnedSkill(docId, user) {
     if (!agencySkillOn()) return null;
     const meta = metaOf(docId); if (!meta || !canReadDoc(user, meta)) return null;
-    const set = mainThread(docId).settings || {}; if (set.agencySkill || set.formatBundle) return null;
+    const t = mainThread(docId); if (assignedId(docId, t) || t.settings?.formatBundle) return null;
     const got = new Map();   // skill id → 가장 나중에 붙은 묶음
     for (const a of meta.attachments || []) {
       const ref = a.generated ? bundleRef(a) : null; if (!ref) continue;
@@ -920,8 +937,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     if (user && !canReadDoc(user, meta)) return null;
     // 읽는 사이 skill 이 새 판이 되면(묶음을 갈아 씀) sha 가 맞지 않는다 — 한 번 더 읽는다
     for (let tries = 0; tries < 2; tries++) {
-      const t = mainThread(docId);
-      const id = t.settings.agencySkill;
+      const id = assignedId(docId);
       const k0 = id ? readSkill(String(id)) : null;
       if (!isAgency(k0) || (k0.agency?.format || 'hwpx') !== (meta.kind || 'hwpx')) return null;
       const allowed = user ? visible(k0, user)
@@ -951,6 +967,12 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     if (!ref) return false;
     const k = readSkill(String(ref.id));
     return isAgency(k) && !matchesBundle(ref, k);
+  }
+  /** [hwpx-cowork] 2026-12-24 이전 판 묶음 첨부 → 그 skill 의 지금 판과 이 문서에 붙은 지금 판 첨부 번호(없으면 aid null) — 오류·영수증이 바꿀 번호를 바로 알린다 */
+  function currentBundleOf(docId, entry) {
+    const ref = bundleRef(entry); const k = ref ? readSkill(String(ref.id)) : null;
+    if (!isAgency(k)) return null;
+    return { id: k.id, name: k.name, version: k.version || 1, aid: bundleAid(metaOf(docId), k) };
   }
   function bundleAid(meta, k) {
     return (meta?.attachments || []).findLast(a => matchesBundle(bundleRef(a), k))?.aid ?? null;
@@ -1590,7 +1612,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     withLock, config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
     listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill, putSkillVersion, findOwnSkill,
     removedBuiltins, restoreBuiltin, skillEvalTarget, skillsChanged,   // [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js)
-    skillWithArchive, learnedSkill, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, docStandardBundle, formatBundles, skillNamesOf, setDocAgencySkill, assignedSkillAid, isPastAgencyBundle, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
+    skillWithArchive, learnedSkill, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, docStandardBundle, formatBundles, skillNamesOf, setDocAgencySkill, assignedSkillAid, withPlannedSkill, isPastAgencyBundle, currentBundleOf, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
     attachAgencySkill: (docId, user, sid) => skillAttachment(docId, agencySkillFor(sid, user, docId), user),
     overview, listThreads, getThread, createThread, patchThread, deleteThread, duplicateThread, exportThread,
     send, stopTurn, retryTurn, contextFor, docContextFor, docSkillAttachments, requestSkills, noteSkillUses: noteUses, readHistory, normCommand,

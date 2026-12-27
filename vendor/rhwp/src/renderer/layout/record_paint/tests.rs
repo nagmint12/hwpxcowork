@@ -1,5 +1,7 @@
 //! 새 그리기의 시험. 자리와 높이의 기대값은 한/글 2022 의 표·칸 기록(자리마다 시험지 이름)이나 그리기 규칙이고, 엔진이 낸 값이 아니다. 일관성만 보는
 //! 시험은 그렇게 적었다.
+use crate::model::table::TablePageBreak;
+use crate::model::table::VerticalAlign;
 use super::cell::content_top;
 use super::list::{compose_piece, shown};
 use super::*;
@@ -10,10 +12,14 @@ use crate::model::table::{Cell, Table, TableZone};
 use crate::model::Padding;
 use crate::renderer::list_layout::{
     axis_inserts, lay_table, measure, table_spec, tallies, CellContent, Hu, LineRec, ListCx, ListPiece,
-    ParaRec, Reason, RowRec, Slot, TableCarry, TableOut, TablePiece, CONTINUES, DONE, EMPTY, RESUMED, SHADOW,
+    ParaRec, RowRec, Slot, TableCarry, TableOut, TablePiece, CONTINUES, DONE, EMPTY, RESUMED, SHADOW,
 };
-use crate::renderer::list_layout::{reset_tallies, RouteMask, RouteScope, TableSite};
+use crate::renderer::list_layout::reset_tallies;
 use crate::renderer::style_resolver::{ResolvedBorderStyle, ResolvedCharStyle, ResolvedParaStyle};
+
+mod floats;
+mod objects;
+mod one_line;
 
 const DPI: f64 = 96.0;
 const RED: u32 = 0x0000FF;
@@ -92,6 +98,8 @@ fn lay(styles: &ResolvedStyleSet, t: &Table, carry: Option<&TableCarry>, a: Opti
 }
 fn host(styles: &ResolvedStyleSet) -> PieceHost<'_> {
     PieceHost {
+        boxed: None,
+        anchor: None,
         section: 0,
         at: Some((3, 0)),
         cell_ctx: None,
@@ -539,7 +547,7 @@ fn guide_text_is_drawn_where_it_was_laid_and_kept_out_of_the_letter_numbers() {
 
 // ── 본문 표의 상태와 자리 ────────────────────────────────────────
 
-fn measured(at: (usize, usize), route: TableRoute, whole: Option<Arc<WholeTable>>) -> MeasuredTable {
+fn measured(at: (usize, usize), whole: Option<Arc<WholeTable>>) -> MeasuredTable {
     MeasuredTable {
         para_index: at.0,
         control_index: at.1,
@@ -558,30 +566,16 @@ fn measured(at: (usize, usize), route: TableRoute, whole: Option<Arc<WholeTable>
         page_break: TablePageBreak::None,
         row_block_start: vec![],
         row_block_end: vec![],
-        route,
         whole,
         spec: None,
+        seating: Default::default(),
     }
 }
 fn whole(styles: &ResolvedStyleSet, t: &Table) -> Arc<WholeTable> {
-    let host = Paragraph { controls: vec![Control::Table(Box::new(t.clone()))], ..Default::default() };
-    let scope = RouteScope {
-        site: TableSite::Body,
-        mask: RouteMask(1),
-        columns: 1,
-        styles: Some(styles),
-        ..Default::default()
-    };
-    let measured: Result<_, Reason> = measure(&cx(styles), &host, 0, t, scope);
-    measured.unwrap_or_else(|reason| panic!("{}", reason.name())).whole
+    measure(&cx(styles), t).whole
 }
 fn missing() -> u64 {
     tallies().iter().find(|(name, _)| *name == "record_missing").unwrap().1
-}
-fn engine_with(mask: u16) -> LayoutEngine {
-    let engine = LayoutEngine::new(DPI);
-    engine.set_layout_profile(crate::model::provenance::LayoutCompatibilityProfile::default().with_table_route(mask));
-    engine
 }
 fn inline_table() -> Table {
     let mut t = table(1, 1, vec![cell(0, 0, 3_000, vec![text("가")])]);
@@ -607,36 +601,23 @@ fn a_table_of_another_list_never_takes_the_record_of_the_body() {
     reset_tallies();
     let styles = styles();
     let t = inline_table();
-    let record = TableRoute::Record(1);
-    let tables = [
-        measured((0, 0), record, Some(whole(&styles, &t))),
-        measured((1, 0), TableRoute::default(), None),
-        measured((2, 0), record, None),
-    ];
+    let tables = [measured((0, 0), Some(whole(&styles, &t))), measured((2, 0), None)];
     let whole_at = |engine: &LayoutEngine, at| matches!(engine.body_table(0, at), BodyTable::Whole(_));
 
-    // 새 길이 꺼져 있으면 상태를 만들지 않고 아무것도 세지 않는다.
-    let off = engine_with(0);
     let paragraphs = body_of(0, &t);
-    let scope = off.enter_body_tables(0, &paragraphs, &tables, &styles, false);
-    assert!(table_of(&paragraphs).seat.get().is_none());
-    assert!(off.body_tables.borrow().is_none() && matches!(off.body_table(0, (0, 0)), BodyTable::Old));
-    drop(scope);
-
-    let engine = engine_with(1);
+    let engine = LayoutEngine::new(DPI);
     assert!(!whole_at(&engine, (0, 0)));
     {
         let _body = engine.enter_body_tables(0, &paragraphs, &tables, &styles, false);
         assert_eq!(table_of(&paragraphs).seat.get(), Some((3_000, 0)));
         assert!(whole_at(&engine, (0, 0)));
-        assert!(matches!(engine.body_table(0, (1, 0)), BodyTable::Old));
         {
             let _header = engine.leave_body_tables();
             assert!(matches!(engine.body_table(0, (0, 0)), BodyTable::Old));
         }
         assert!(whole_at(&engine, (0, 0)));
         assert_eq!(missing(), 0);
-        // 새 길인데 통째 기록이 없는 표, 측정에 없는 표, 다른 구역의 표.
+        // 통째 기록이 없는 표, 측정에 없는 표, 다른 구역의 표.
         for (section, at) in [(0, (2, 0)), (0, (9, 0)), (1, (0, 0))] {
             assert!(matches!(engine.body_table(section, at), BodyTable::Missing));
         }
@@ -675,8 +656,8 @@ fn the_outer_margin_is_not_added_twice() {
     ];
     for (direction, (left, top), bottom) in cases {
         t.caption = direction.map(caption);
-        let engine = engine_with(1);
-        let tables = [measured((3, 0), TableRoute::Record(1), Some(whole(&styles, &t)))];
+        let engine = LayoutEngine::new(DPI);
+        let tables = [measured((3, 0), Some(whole(&styles, &t)))];
         let paragraphs = body_of(3, &t);
         let _body = engine.enter_body_tables(0, &paragraphs, &tables, &styles, false);
         let t = table_of(&paragraphs);
@@ -707,20 +688,17 @@ fn the_outer_margin_is_not_added_twice() {
     }
 }
 
-/// 옛 길로 가는 표는 마디 번호를 하나도 쓰지 않는다. 그린 표의 셈은 서로 다른 본문 최상위 표의 수이고, 칸 안 표는 세지 않는다.
+/// 그리지 않은 표는 마디 번호를 하나도 쓰지 않는다. 그린 표의 셈은 서로 다른 본문 최상위 표의 수이고, 칸 안 표는 세지 않는다.
 #[test]
 fn painted_counts_distinct_body_tables_and_a_refusal_spends_nothing() {
     let _doc = split_cell_doc_scope(987_654_321);
     let doc = 987_654_321;
     let styles = styles();
     let t = inline_table();
-    let tables = [
-        measured((3, 0), TableRoute::Record(1), Some(whole(&styles, &t))),
-        measured((4, 0), TableRoute::default(), None),
-    ];
+    let tables = [measured((3, 0), Some(whole(&styles, &t)))];
     let area = LayoutRect { x: 0.0, y: 0.0, width: px(42_000), height: px(60_000) };
     let at = WholeAt { area: &area, y: 0.0, inline_x: Some(0.0), resolved: None, align: Alignment::Left, host_margins: (0.0, 0.0) };
-    let engine = engine_with(1);
+    let engine = LayoutEngine::new(DPI);
     let paragraphs = body_of(3, &t);
     let _body = engine.enter_body_tables(0, &paragraphs, &tables, &styles, false);
     let copy = t;
@@ -728,18 +706,13 @@ fn painted_counts_distinct_body_tables_and_a_refusal_spends_nothing() {
     let mut tree = PageLayoutContext::new(0, 2_000.0, 3_000.0);
     let mut parent = column();
     let mut paint = |host: &PieceHost<'_>| engine.paint_body_table(&mut tree, &mut parent, t, host, &at).is_some();
-    assert!(!paint(&PieceHost { at: Some((4, 0)), ..host(&styles) }));
     let ctx = CellContext { parent_para_index: 3, path: vec![], in_textbox: false };
     assert!(!paint(&PieceHost { cell_ctx: Some(ctx), ..host(&styles) }));
     assert_eq!(painted_tables(doc), 0);
     assert!(paint(&host(&styles)) && paint(&host(&styles)));
     assert_eq!((painted_tables(doc), painted_tables(doc + 1)), (1, 0));
-    reset_painted(doc);
-    assert_eq!(painted_tables(doc), 0);
 
     let before = tree.next_id();
-    let refused = PieceHost { at: Some((4, 0)), ..host(&styles) };
-    assert!(engine.paint_body_table(&mut tree, &mut parent, t, &refused, &at).is_none());
     // 번호는 본문 표와 같지만 본문 문단의 표가 아니다 — 크기가 얹혀 있지 않다. 상태를 끄지 않은 목록에서 온 것이라 센다.
     reset_tallies();
     assert!(engine.paint_body_table(&mut tree, &mut parent, &copy, &host(&styles), &at).is_none());
@@ -748,9 +721,10 @@ fn painted_counts_distinct_body_tables_and_a_refusal_spends_nothing() {
     assert_eq!(tree.next_id(), before + 1);
 
     // 높이만 재려고 지어 보는 단에서 그린 표는 세지 않는다.
+    let _other = split_cell_doc_scope(doc + 1);
     let _trial = engine.enter_body_tables(0, &paragraphs, &tables, &styles, true);
     assert!(engine.paint_body_table(&mut tree, &mut parent, t, &host(&styles), &at).is_some());
-    assert_eq!(painted_tables(doc), 0);
+    assert_eq!(painted_tables(doc + 1), 0);
 }
 
 /// 본문 스타일을 넘겨도 칸 글은 목록 글꼴로 그린다 — 줄을 끊은 글꼴과 그린 글꼴이 같아야 한다.
@@ -761,7 +735,7 @@ fn cells_are_drawn_with_the_fonts_that_broke_the_lines() {
     lists[0].font_size *= 2.0;
     styles.list_char_styles = Some(lists.into());
     let t = inline_table();
-    let engine = engine_with(1);
+    let engine = LayoutEngine::new(DPI);
     let record = whole(&styles.for_lists(), &t);
     let size = |engine: &LayoutEngine| {
         let node = paint(engine, &t, &record.table.record, &host(&styles));
@@ -770,7 +744,7 @@ fn cells_are_drawn_with_the_fonts_that_broke_the_lines() {
     };
     let want = 22.0 * DPI / 72.0;
     assert!((size(&engine) - want).abs() < 1e-9);
-    let tables = [measured((3, 0), TableRoute::Record(1), Some(record.clone()))];
+    let tables = [measured((3, 0), Some(record.clone()))];
     let _body = engine.enter_body_tables(0, &[], &tables, &styles, false);
     assert!((size(&engine) - want).abs() < 1e-9);
 }

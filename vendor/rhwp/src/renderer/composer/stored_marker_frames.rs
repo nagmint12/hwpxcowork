@@ -4,18 +4,6 @@ use super::{line_breaking, projects_current_marker_geometry, ResolvedStyleSet, S
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::renderer::layout_frame::{LayoutFrame, ParagraphBox};
 
-pub(super) fn project(
-    para: &Paragraph,
-    frame: &LayoutFrame,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> Option<(Vec<LineSeg>, Vec<(u32, SpaceMetric)>)> {
-    match project_with_storage(para, frame, styles, dpi, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn project_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     frame: &LayoutFrame,
@@ -34,7 +22,7 @@ pub(crate) fn project_with_storage<S: crate::storage::Storage>(
         || para
             .line_segs
             .iter()
-            .any(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+            .any(|line| line.is_built())
         {
             return Ok(None);
         }

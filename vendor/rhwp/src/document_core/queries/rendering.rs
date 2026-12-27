@@ -7,8 +7,7 @@ mod metafile_resources;
 
 use super::super::helpers::color_ref_to_css;
 use crate::document_core::{
-    header_footer_apply_from_u8, DeferredPaginationJobState, DeferredPaginationStepResult,
-    DeferredPaginationTargetStatus, DocumentCore, PendingPaginationJob,
+    header_footer_apply_from_u8, DeferredPaginationJobState, DeferredPaginationStepResult, DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -26,7 +25,7 @@ use crate::renderer::composer::{
     compose_paragraph, compose_paragraph_with_horizontal_shaping,
     compose_section_with_horizontal_shaping, ComposedParagraph,
 };
-use crate::renderer::height_measurer::{HeightMeasurer, MeasuredSection, MeasuredTable};
+use crate::renderer::height_measurer::MeasuredSection;
 use crate::renderer::html::HtmlRenderer;
 use crate::renderer::kerning::{
     ExactFontRegistryRegistration, ExactFontSlot, MAX_KERNING_REGISTRY_SLOTS,
@@ -35,7 +34,7 @@ use crate::renderer::layer_renderer::LayerRenderer;
 use crate::renderer::layout::{estimate_text_width_exact, CellContext};
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::{
-    HeaderFooterRef, MasterPageRef, PageContent, PaginationResult, Paginator,
+    HeaderFooterRef, MasterPageRef, PageContent, PaginationResult,
 };
 use crate::renderer::render_tree::{
     BoundingBox, FieldMarkerType, PageRenderTree, RenderNode, RenderNodeType, TextRunNode,
@@ -803,8 +802,9 @@ pub(crate) fn body_pile_stays_on_anchor_page(
         return false;
     };
     para.line_segs.first().is_some_and(|seg| {
+        // [hwpx-cowork] 2026-12-27 파일 줄에서는 가로 자리만 근거다 — 줄이 그림 옆에 서 있으면 그림은 앵커 쪽에 들었던 것이다.
         seg.column_start >= min_pic_w
-            && seg.vertical_pos.saturating_add(max_pic_h) <= body_bottom_hu
+            && (seg.is_file_line() || seg.vertical_pos.saturating_add(max_pic_h) <= body_bottom_hu)
     })
 }
 
@@ -829,7 +829,7 @@ fn has_widthless_stored_rows(para: &Paragraph) -> bool {
     (!para.line_segs.is_empty()
         && para.line_segs.iter().all(|seg| {
             seg.segment_width <= 0
-                && seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                && !seg.is_built()
         }))
         || para.controls.iter().any(|control| match control {
             Control::Table(table) => {
@@ -850,7 +850,7 @@ fn has_widthless_stored_rows(para: &Paragraph) -> bool {
 fn section_has_unplaced_stored_rows(paragraphs: &[Paragraph]) -> bool {
     fn unplaced(para: &Paragraph, found: &mut bool) -> bool {
         para.line_segs.iter().all(|seg| {
-            if seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 {
+            if seg.is_built() {
                 return true;
             }
             *found = true;
@@ -877,7 +877,7 @@ fn discard_widthless_rows_for_render(para: &mut Paragraph) {
     if !para.line_segs.is_empty()
         && para.line_segs.iter().all(|seg| {
             seg.segment_width <= 0
-                && seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                && !seg.is_built()
         })
     {
         para.replace_line_segs_with_space_metrics(Vec::new(), Vec::new());
@@ -4274,7 +4274,7 @@ impl DocumentCore {
             // TS `controlTopKey`/`isAboveControl`(input-handler-picture.ts)가 사전식
             // 배열 비교로 이미 갱신되어 있다.
             let (plane, z_order, doc_path) =
-                crate::renderer::layout::LayoutEngine::paper_node_sort_key(node);
+                crate::renderer::layout::LayoutEngine::node_sort_key_in(node, node.clicked_layer());
             let stable_index = format!(
                 "[{}]",
                 doc_path
@@ -4288,7 +4288,7 @@ impl DocumentCore {
             let wrap_extra = if matches!(node.node_type, RenderNodeType::Image(_)) {
                 ""
             } else {
-                match node.layer.and_then(|l| l.text_wrap) {
+                match node.clicked_wrap() {
                     Some(crate::model::shape::TextWrap::BehindText) => ",\"wrap\":\"behindText\"",
                     Some(crate::model::shape::TextWrap::InFrontOfText) => {
                         ",\"wrap\":\"inFrontOfText\""
@@ -4467,7 +4467,7 @@ impl DocumentCore {
                     };
                     // Task #516 결함 3: hit-test 정합 (옵션 3-C) — wrap 모드 노출.
                     // BehindText 그림은 텍스트 영역 위에서는 hit-test 후순위 처리.
-                    let wrap_str = match image_node.text_wrap {
+                    let wrap_str = match node.clicked_wrap() {
                         Some(crate::model::shape::TextWrap::BehindText) => {
                             ",\"wrap\":\"behindText\""
                         }
@@ -4771,14 +4771,7 @@ impl DocumentCore {
 
     /// 구역의 문단들에서 초기 ColumnDef를 추출한다.
     pub(crate) fn find_initial_column_def(paragraphs: &[Paragraph]) -> ColumnDef {
-        for para in paragraphs {
-            for ctrl in &para.controls {
-                if let Control::ColumnDef(cd) = ctrl {
-                    return cd.clone();
-                }
-            }
-        }
-        ColumnDef::default()
+        paragraphs.iter().find_map(Paragraph::band_definition).cloned().unwrap_or_default()
     }
 
     /// 특정 문단에 적용되는 ColumnDef를 찾는다.
@@ -4788,18 +4781,7 @@ impl DocumentCore {
         paragraphs: &[Paragraph],
         para_idx: usize,
     ) -> ColumnDef {
-        let mut last_cd = ColumnDef::default();
-        for (i, para) in paragraphs.iter().enumerate() {
-            if i > para_idx {
-                break;
-            }
-            for ctrl in &para.controls {
-                if let Control::ColumnDef(cd) = ctrl {
-                    last_cd = cd.clone();
-                }
-            }
-        }
-        last_cd
+        paragraphs.iter().take(para_idx.saturating_add(1)).rev().find_map(Paragraph::band_definition).cloned().unwrap_or_default()
     }
 
     /// 구역을 재조판하고 dirty로 표시한다.
@@ -4828,7 +4810,6 @@ impl DocumentCore {
     /// 렌더 정규화의 section revision은 구조/기하 변경을 뜻하므로 여기서는 유지한다.
     /// 해당 path revision은 mutation 진입점에서 별도로 증가시킨다.
     pub(crate) fn mark_section_pagination_dirty(&mut self, section_idx: usize) {
-        self.invalidate_batch_row_edits(); // [hwpx-cowork] 같은 칸 편집만 변경 직후 첫 컷을 다시 등록한다.
         self.invalidate_interactive_layout(section_idx); // [hwpx-cowork] 원본이 바뀌면 이전 세대의 미발행 쪽을 버린다.
         // [hwpx-cowork] 무엇이 바뀌었는지 모르는 dirty — 글 편집 경로는 끝에서 다시 켠다(`text_edit_trust_after`).
         self.only_text_edits_pending.set(false);
@@ -4845,7 +4826,7 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 2026-11-20 앞쪽 재사용: 알려진 편집의 바뀐 자리. `before` 는 일반 dirty 표시 전의 기록이다.
     pub(crate) fn note_typeset_change(&mut self, section_idx: usize, before: Option<Option<usize>>, para_idx: usize) {
-        if self.table_route().0 != 0 && !self.interactive_layout.advancing {
+        if !self.interactive_layout.advancing {
             self.interactive_layout.touched.insert((section_idx, para_idx));
         }
         if let (Some(slot), Some(before)) = (self.typeset_unchanged_before.get_mut(section_idx), before) {
@@ -4860,20 +4841,13 @@ impl DocumentCore {
         self.note_typeset_change(section_idx, before, para_idx);
         // [hwpx-cowork] 2026-12-24 깨끗하다고 적힌 문단의 표는 지난 측정을 그대로 쓴다. 문단을 표시하지 않는 명령(줄 칸 바꾸기)에서 새 길 표가 앞 표의
         // 기록으로 남았다.
-        if self.table_route().0 != 0 && self.holds_inline_table_at(section_idx, para_idx) {
+        if self.holds_record_table_at(section_idx, para_idx) {
             self.mark_paragraph_dirty(section_idx, para_idx);
         }
     }
 
     /// [hwpx-cowork] 2026-11-20 구역 조판 체크포인트와 바뀐 자리 기록을 모두 버린다(문서·스타일·환경이 통째로 바뀜).
     pub(crate) fn forget_typeset_checkpoints(&mut self) {
-        self.row_paint = None; // [hwpx-cowork] 문서·서식·측정 환경을 교체한 뒤 그리기 사본도 폐기
-        self.row_text = None; // [hwpx-cowork] 문서·측정 환경이 바뀐 경우 이전 행 컷을 다시 쓰지 않는다.
-        if let Some(tail) = self.row_tail.take() {
-            if let Some(dirty) = self.dirty_sections.get_mut(tail.section) {
-                *dirty = true;
-            }
-        }
         self.typeset_checkpoints.clear();
         self.typeset_unchanged_before.clear();
         self.flow_sections.clear(); // [hwpx-cowork] 문서 교체·서식 세대 변경
@@ -4950,7 +4924,7 @@ impl DocumentCore {
     /// 문단을 넣거나 빼며 '나머지는 깨끗함'으로 바꾸면 그 사실이 사라져, 앞 조판의 측정을 그대로 쓴다: 그사이 옛 길로 바뀐 표는 높이만 남은 빈 측정이라
     /// 줄마다 최소 높이로 눌린 채 남았다(`mel-001` 0/25/0: 199.7 → 64px, 처음부터 짜면 257.5). 새 표 조판을 끈 문서는 종전대로 둔다.
     fn remeasures_whole_section(&self, section_idx: usize) -> bool {
-        self.table_route().0 != 0 && matches!(self.dirty_paragraphs.get(section_idx), Some(None))
+        matches!(self.dirty_paragraphs.get(section_idx), Some(None))
     }
 
     /// composed 벡터에 새 문단 항목을 삽입한다 (문단 분할/붙여넣기 후).
@@ -5190,7 +5164,6 @@ impl DocumentCore {
 
     /// 모든 구역을 dirty로 표시한다.
     pub(crate) fn mark_all_sections_dirty(&mut self) {
-        self.invalidate_batch_row_edits(); // [hwpx-cowork] 문서 전체가 바뀐 뒤에는 배치의 첫 컷도 폐기한다.
         self.only_text_edits_pending.set(false); // [hwpx-cowork]
         self.forget_typeset_checkpoints(); // [hwpx-cowork] 2026-11-20
         for d in &mut self.dirty_sections {
@@ -5232,10 +5205,10 @@ impl DocumentCore {
         self.finish_range_source(); // [hwpx-cowork] 글꼴 환경 등 파생 상태 재구축 때 논리 편집 보존
         // [hwpx-cowork] 2026-12-22 되돌리기: 지난 쪽 목록이 되돌린 원문에도 들어맞으면 보던 쪽부터 짜고 나머지는 미룬다.
         if restoring {
+            self.restore_laid_pages();
             self.clamp_previous_lines();
         }
-        let previous = (restoring && self.previous_pages_fit())
-            .then(|| self.measured_sections.iter().map(|section| section.fallback_paragraphs.clone()).collect::<Vec<_>>());
+        let previous = (restoring && self.previous_pages_fit()).then(|| self.measured_sections.iter().map(|section| section.paragraphs).collect::<Vec<_>>());
         // [hwpx-cowork] 전체 문서나 과거 스냅샷을 교체하면 이전 측정·주소로 재개할 수 없다.
         self.interactive_layout = Default::default();
         if self.document.sections.iter().any(|s| s.paragraphs.iter().any(|p| p.interactive_format_dirty)) {
@@ -5286,10 +5259,10 @@ impl DocumentCore {
             self.render_normalization.unprojected_revisions.resize(sections, None);
         }
         if let Some(previous) = previous.filter(|_| cache.is_none()) {
-            // 잰 표는 되돌리기 전 원문의 것이라 버린다(행 높이의 하한으로 쓰인다). 문단 측정도 모두 다시 한다.
+            // 잰 표는 되돌리기 전 원문의 것이라 버린다.
             self.measured_sections = previous
                 .into_iter()
-                .map(|fallback_paragraphs| MeasuredSection { fallback_paragraphs, tables: Vec::new() })
+                .map(|paragraphs| MeasuredSection { paragraphs, tables: Vec::new() })
                 .collect();
             let sections = self.document.sections.len();
             self.dirty_sections = vec![true; sections];
@@ -5314,370 +5287,38 @@ impl DocumentCore {
 
     /// Batch 모드가 아닐 때만 paginate를 실행한다.
     /// Command 메서드에서 self.paginate() 대신 호출한다.
-    /// [#2424] 최신 deferred descriptor를 shadow pagination job으로 승격한다.
-    /// 지원하지 않는 문서 형상은 공개 pagination을 건드리지 않고 Fallback을 반환한다.
+    /// [#2424] 미룬 쪽 나눔을 시작한다. 표는 새 길(`list_layout`)이 한 번에 놓으므로 나눠서 이어 갈 작업이 없다 —
+    /// 미룬 편집이 있으면 `Fallback`(부르는 쪽이 전체 쪽 나눔을 한다)을 준다.
     pub fn begin_deferred_pagination(
         &mut self,
-        fragment_budget: usize,
+        _fragment_budget: usize,
     ) -> DeferredPaginationStepResult {
-        if self.settle_row_text() {
-            // [hwpx-cowork] 같은 변경을 맨 앞 행부터 다시 재생하지 않는다.
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Complete,
-                revision: self.deferred_pagination_revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        }
-        self.pending_pagination_job = None;
-        let Some(descriptor) = self.deferred_pagination_descriptor.clone() else {
-            // [hwpx-cowork] 2026-11-28 이 편집의 쪽 나눔은 행 창이 이미 발행했고 그 뒤 쪽만 이어 가는 중이다(`row_tail` — 쉬는 동안
-            // `step_typeset_tail` 이 잇는다). '없음'으로 알리면 편집기가 동기 마무리(flush)로 넘어가 이어 갈 쪽을 그 자리에서 모두
-            // 조판한다(1,000쪽 표 앞쪽 칸 줄 늘이기: 492창 4.3초). 끝난 것으로 알린다 — 저장·인쇄·탐색은 종전처럼 마무리한다.
-            if self.row_tail.is_some() {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Complete,
-                    revision: self.deferred_pagination_revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            }
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::None,
-                revision: self.deferred_pagination_revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
+        let state = match self.deferred_pagination_descriptor {
+            Some(_) => DeferredPaginationJobState::Fallback,
+            None => DeferredPaginationJobState::None,
         };
-        // [hwpx-cowork] 재개형 작업은 첫 문단의 표만 받는다. 다른 문단은 정규화·측정 전에 기존 전체 쪽 나눔으로 보낸다.
-        if !descriptor.cell_flow_changed
-            || descriptor.para_index != 0
-            || self.deferred_pagination_target_status(&descriptor)
-                != DeferredPaginationTargetStatus::Current
-            || self.document.sections.len() != 1
-        {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Fallback,
-                revision: descriptor.revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        }
+        self.deferred_pagination_result(state)
+    }
 
-        self.compute_render_normalized();
-        let section_index = descriptor.section_index;
-        let Some(section) = self.document.sections.get(section_index) else {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Fallback,
-                revision: descriptor.revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        };
-        let source_revision = self.render_normalization.section_revisions[section_index];
-        let normalized = self
-            .render_normalization
-            .sections
-            .get(section_index)
-            .and_then(|entry| entry.as_ref())
-            .filter(|entry| entry.source_revision == source_revision);
-        let paragraphs: &[Paragraph] = match normalized {
-            Some(normalized) => &normalized.paragraphs[..],
-            None => &section.paragraphs,
-        };
-        // [hwpx-cowork] 재개할 수 없는 표를 미리 걸러, 뒤이은 동기 쪽 나눔과 같은 구역 측정을 두 번 하지 않는다.
-        let column_def = Self::find_initial_column_def(paragraphs);
-        if !TypesetEngine::resumable_table_pagination_shape_supported(
-            paragraphs,
-            &column_def,
-            descriptor.para_index,
-            descriptor.control_index,
-        ) {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Fallback,
-                revision: descriptor.revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        }
-        let composed: &[ComposedParagraph] = match normalized {
-            Some(normalized) => &normalized.composed[..],
-            None => match self.composed.get(section_index) {
-                Some(composed) => composed,
-                None => {
-                    return DeferredPaginationStepResult {
-                        state: DeferredPaginationJobState::Fallback,
-                        revision: descriptor.revision,
-                        fragments_processed: 0,
-                        page_count: self.page_count(),
-                    };
-                }
-            },
-        };
-        let profile = self.effective_layout_profile();
-        let hwp3_origin_flow_spacing_before = uses_hwp3_origin_flow_spacing_before(&self.document);
-        let measurer = HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
-            .with_hwp3_origin_flow_spacing_before(hwp3_origin_flow_spacing_before)
-            .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-            .with_cell_compose_memo(Some(std::sync::Arc::clone(&self.cell_compose_memo))) // [hwpx-cowork]
-            .with_record_tables(self.record_tables(section_index)); // [hwpx-cowork] 2026-12-23
-        let layout =
-            PageLayoutInfo::from_page_def(&section.section_def.page_def, &column_def, self.dpi);
-        let column_width = layout
-            .column_areas
-            .first()
-            .map(|area| area.width)
-            .unwrap_or(layout.body_area.width);
-        let measured = if self
-            .measured_sections
-            .get(section_index)
-            .is_some_and(|cached| !cached.fallback_paragraphs.is_empty())
-        {
-            measurer.measure_section_selective(
-                paragraphs,
-                composed,
-                &self.styles,
-                &self.measured_sections[section_index],
-                self.dirty_paragraphs
-                    .get(section_index)
-                    .and_then(|dirty| dirty.as_deref()),
-                Some(column_width),
-            )
-        } else {
-            measurer.measure_section(paragraphs, composed, &self.styles, Some(column_width))
-        };
-        let typesetter = TypesetEngine::new(self.dpi)
-            .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
-            .with_cell_compose_memo(Some(std::sync::Arc::clone(&self.cell_compose_memo))); // [hwpx-cowork]
-        // [hwpx-cowork] 미룬 조판도 구역의 쪽·단 고리가 실제 표 조각을 준비한 경우에만 재개한다.
-        let Some(renderer_job) = typesetter.begin_resumable_table_pagination(
-            paragraphs,
-            composed,
-            &self.styles,
-            &section.section_def,
-            &column_def,
-            section_index,
-            &measured.tables,
-            profile,
-            hwp3_origin_flow_spacing_before,
-            uses_hwp3_origin_page_tolerance(&self.document),
-            descriptor.para_index,
-            descriptor.control_index,
-            fragment_budget,
-        ) else {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Fallback,
-                revision: descriptor.revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        };
-        self.pending_pagination_job = Some(PendingPaginationJob {
-            descriptor: descriptor.clone(),
-            renderer_job,
-            measured,
-        });
+    /// [#2424] 이어 갈 작업이 없다(`begin_deferred_pagination`).
+    pub fn step_deferred_pagination(
+        &mut self,
+        _fragment_budget: usize,
+    ) -> DeferredPaginationStepResult {
+        self.deferred_pagination_result(DeferredPaginationJobState::None)
+    }
+
+    fn deferred_pagination_result(&self, state: DeferredPaginationJobState) -> DeferredPaginationStepResult {
         DeferredPaginationStepResult {
-            state: DeferredPaginationJobState::Pending,
-            revision: descriptor.revision,
+            state,
+            revision: self.deferred_pagination_revision,
             fragments_processed: 0,
             page_count: self.page_count(),
         }
     }
 
-    /// [#2424] shadow job에서 fragment budget만큼 전진한다.
-    /// 완료 전에는 기존 공개 pagination과 render tree cache를 유지한다.
-    pub fn step_deferred_pagination(
-        &mut self,
-        fragment_budget: usize,
-    ) -> DeferredPaginationStepResult {
-        let Some(mut pending) = self.pending_pagination_job.take() else {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::None,
-                revision: self.deferred_pagination_revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        };
-        let revision = pending.descriptor.revision;
-        if self.deferred_pagination_target_status(&pending.descriptor)
-            != DeferredPaginationTargetStatus::Current
-        {
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Stale,
-                revision,
-                fragments_processed: 0,
-                page_count: self.page_count(),
-            };
-        }
-
-        let (paragraph_index, control_index) =
-            TypesetEngine::resumable_table_target(&pending.renderer_job);
-        let step = {
-            let Some(section) = self.document.sections.get(pending.descriptor.section_index) else {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Stale,
-                    revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            };
-            // Continue in the same normalized IR used by begin/measurement.
-            let paragraphs = self.section_render_paragraphs(pending.descriptor.section_index);
-            let Some(paragraph) = paragraphs.get(paragraph_index) else {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Stale,
-                    revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            };
-            let Some(Control::Table(table)) = paragraph.controls.get(control_index) else {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Stale,
-                    revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            };
-            let Some(measured_table) = pending.measured.tables.iter().find(|measured| {
-                measured.para_index == paragraph_index && measured.control_index == control_index
-            }) else {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Stale,
-                    revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            };
-            TypesetEngine::new(self.dpi)
-                .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-                .with_render_normalization(std::sync::Arc::clone(
-                    &self.render_normalization.overlay,
-                ))
-                .step_resumable_table_pagination(
-                    &mut pending.renderer_job,
-                    paragraph,
-                    paragraphs,
-                    table,
-                    measured_table,
-                    &self.styles,
-                    fragment_budget,
-                )
-        };
-        if !step.complete {
-            self.pending_pagination_job = Some(pending);
-            return DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Pending,
-                revision,
-                fragments_processed: step.fragments_processed,
-                page_count: self.page_count(),
-            };
-        }
-
-        let section_index = pending.descriptor.section_index;
-        let result = {
-            let section = &self.document.sections[section_index];
-            let Some(mut result) = TypesetEngine::new(self.dpi)
-                .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-                .with_render_normalization(std::sync::Arc::clone(
-                    &self.render_normalization.overlay,
-                ))
-                .finish_resumable_table_pagination(
-                    pending.renderer_job,
-                    self.section_render_paragraphs(section_index),
-                    section_index,
-                )
-            else {
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Fallback,
-                    revision,
-                    fragments_processed: step.fragments_processed,
-                    page_count: self.page_count(),
-                };
-            };
-            apply_page_number_layouts_for_section(&mut result, section);
-            assign_master_pages_for_section(&mut result, section_index, section, &None, &None);
-            result
-        };
-        if self.pagination.len() <= section_index {
-            self.pagination
-                .resize_with(section_index + 1, || PaginationResult {
-                    pages: Vec::new(),
-                    wrap_around_paras: Vec::new(),
-                    hidden_empty_paras: std::collections::HashSet::new(),
-                    pre_emitted_host_paras: std::collections::HashSet::new(),
-                    pre_emitted_host_heights: std::collections::HashMap::new(),
-                    pre_emitted_host_content_heights: std::collections::HashMap::new(),
-                    endnotes: Vec::new(),
-                    endnote_paragraphs: Vec::new(),
-                    endnote_para_sources: Vec::new(),
-                    endnote_measured_tables: Vec::new(),
-                    endnote_between_notes_hu: 0,
-                    endnote_separator_above_hu: 0,
-                    endnote_separator_below_hu: 0,
-                });
-        }
-        self.pagination[section_index] = result;
-        if self.measured_tables.len() <= section_index {
-            self.measured_tables
-                .resize_with(section_index + 1, Vec::new);
-        }
-        if self.measured_sections.len() <= section_index {
-            self.measured_sections
-                .resize_with(section_index + 1, || MeasuredSection {
-                    fallback_paragraphs: Vec::new(),
-                    tables: Vec::new(),
-                });
-        }
-        let tac_host_rows = self.tac_host_row_candidates();
-        self.measured_tables[section_index] = pending.measured.tables.clone();
-        self.measured_tables[section_index]
-            .extend_from_slice(&self.pagination[section_index].endnote_measured_tables);
-        self.measured_sections[section_index] = pending.measured;
-        self.dirty_sections
-            .resize(self.document.sections.len(), false);
-        self.dirty_sections[section_index] = false;
-        self.dirty_paragraphs
-            .resize_with(self.document.sections.len(), || None);
-        let paragraph_count = self.document.sections[section_index].paragraphs.len();
-        self.dirty_paragraphs[section_index] = Some(vec![false; paragraph_count]);
-        self.para_column_map
-            .resize_with(self.document.sections.len(), Vec::new);
-        self.para_column_map[section_index] = vec![0; paragraph_count];
-        for offset in &mut self.para_offset {
-            *offset = 0;
-        }
-        self.deferred_pagination_descriptor = None;
-        self.invalidate_page_tree_cache();
-        self.body_page_field_error = None;
-        let field_breaks =
-            vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
-        self.settle_body_page_fields(&field_breaks);
-        // 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        if self.sync_tac_host_rows(&tac_host_rows) {
-            self.paginate();
-        }
-        let completed_page_count = self.pagination[section_index].pages.len() as u32;
-        // [hwpx-cowork] 쪽마다 새로 각주 — 쪽이 바뀌었으면 번호도
-        self.settle_page_footnote_numbers();
-        DeferredPaginationStepResult {
-            state: DeferredPaginationJobState::Complete,
-            revision,
-            fragments_processed: step.fragments_processed,
-            page_count: completed_page_count.max(1),
-        }
-    }
-
     pub fn cancel_deferred_pagination(&mut self) -> bool {
-        self.pending_pagination_job.take().is_some()
+        false // 이어 갈 작업을 두지 않는다(`begin_deferred_pagination`)
     }
 
     // [hwpx-cowork] 글 편집을 시작할 때: 지금까지 밀린 변경이 없거나 글 편집뿐인가(일괄 편집 중이면 아니다).
@@ -5696,11 +5337,9 @@ impl DocumentCore {
     pub fn flush_deferred_pagination(&mut self) -> DeferredPaginationStepResult {
         self.finish_interactive_layout_for_export(); // [hwpx-cowork] 저장·인쇄 시 지연 서식을 먼저 확정
         // [hwpx-cowork] UI에 남은 입력 타이머가 이미 닫힌 구조 편집을 다시 조판하지 않게 한다.
-        if !self.settle_row_text() {
-            self.settle_flow_text();
-        } // [hwpx-cowork] 다음 키가 예약한 뒤쪽 조판도 아래 barrier에서 완주한다.
+        self.settle_flow_text(); // [hwpx-cowork] 다음 키가 예약한 뒤쪽 조판도 아래 barrier에서 완주한다.
         if self.typeset_resume.flow_window_edits.get() != 0
-            && self.pending_pagination_job.is_none() && self.deferred_pagination_descriptor.is_none()
+            && self.deferred_pagination_descriptor.is_none()
             && !self.typeset_tail_pending() && !self.batch_mode && !self.dirty_sections.contains(&true)
             && !self.progressive_open_pending() && !self.pending_cell_format_vpos
         {
@@ -5713,8 +5352,7 @@ impl DocumentCore {
         // 구역도 없으면 그것으로 다 정해졌다(결과는 종전의 '이어 갈 작업 없음 → 전체 쪽 나눔'과 같은 Fallback 으로 알린다).
         if self.typeset_tail_pending() {
             self.flush_typeset_tail();
-            if self.pending_pagination_job.is_none()
-                && self.deferred_pagination_descriptor.is_none()
+            if self.deferred_pagination_descriptor.is_none()
                 && !self.dirty_sections.iter().any(|dirty| *dirty)
             {
                 return DeferredPaginationStepResult {
@@ -5725,38 +5363,13 @@ impl DocumentCore {
                 };
             }
         }
-        if self.pending_pagination_job.is_none() {
-            let begin = self.begin_deferred_pagination(usize::MAX);
-            if begin.state != DeferredPaginationJobState::Pending {
-                self.paginate();
-                return DeferredPaginationStepResult {
-                    state: DeferredPaginationJobState::Fallback,
-                    revision: self.deferred_pagination_revision,
-                    fragments_processed: 0,
-                    page_count: self.page_count(),
-                };
-            }
-        }
-        let step = self.step_deferred_pagination(usize::MAX);
-        if step.state == DeferredPaginationJobState::Complete {
-            step
-        } else {
-            self.paginate();
-            DeferredPaginationStepResult {
-                state: DeferredPaginationJobState::Fallback,
-                revision: self.deferred_pagination_revision,
-                fragments_processed: step.fragments_processed,
-                page_count: self.page_count(),
-            }
-        }
+        self.paginate();
+        self.deferred_pagination_result(DeferredPaginationJobState::Fallback)
     }
 
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
             self.layout_after_change();
-        } else {
-            // [hwpx-cowork] 일반 쪽 나눔을 예약한 명령이 끼면 앞 칸의 컷만으로 배치를 끝내지 않는다.
-            self.invalidate_batch_row_edits();
         }
     }
 
@@ -5780,8 +5393,8 @@ impl DocumentCore {
         // [hwpx-cowork] 2026-11-28 구역 전체 쪽 나눔은 원문 전체를 읽는다 — 남은 표 칸 범위 서식을 먼저 끝낸다.
         self.finish_cell_range_passes();
         if self.interactive_layout.pending && !self.interactive_layout.advancing {
-            // [hwpx-cowork] 2026-12-24 본문 문단 수가 측정과 다르면 새 길 표의 기록이 다른 문단의 표를 가리킨다.
-            self.interactive_layout.unpublished_structure |= self.record_addresses_moved();
+            // [hwpx-cowork] 2026-12-24 본문 문단 수가 측정과 다르면 쪽 항목과 새 길 표의 기록이 다른 문단의 표를 가리킨다.
+            self.interactive_layout.unpublished_structure |= self.shown_addresses_moved();
             // [hwpx-cowork] 독립된 근접 쪽을 발행하지 못한 구조 변경에서는 이전 주소로
             // 그리면 다른 표를 참조할 수 있다. 이 드문 경우만 정규 조판으로 수렴시킨다.
             if std::mem::take(&mut self.interactive_layout.unpublished_structure) {
@@ -5795,7 +5408,11 @@ impl DocumentCore {
                 self.flush_typeset_tail();
                 return;
             }
-            self.mend_shown_records(); // [hwpx-cowork] 2026-12-24
+            if self.mend_shown_records() {
+                // [hwpx-cowork] 2026-12-24 쪽에 놓인 조각을 지금 표로 바꾸지 못했다 — 구조가 바뀐 편집처럼 바로 나눈다.
+                self.interactive_layout.unpublished_structure = true;
+                return self.paginate();
+            }
             return;
         }
         match self.paginate_with_storage(&crate::storage::Unbounded) {
@@ -5806,6 +5423,8 @@ impl DocumentCore {
         if !self.interactive_layout.pending {
             self.interactive_layout.touched.clear();
             self.interactive_layout.unseated.clear();
+            self.interactive_layout.laid.clear();
+            self.interactive_layout.displaced.clear();
         }
     }
 
@@ -5813,10 +5432,8 @@ impl DocumentCore {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        self.pending_pagination_job = None;
         // [hwpx-cowork] 글꼴·편집 등 일반 재조판은 진행 중 미리보기를 대체한다.
         self.progressive_open_job = None;
-        self.progressive_table_open = None; // [hwpx-cowork] 2026-11-29 행 단위 점진 열기도
         let sec_count = self.document.sections.len().max(1);
         let empty_breaks: Vec<std::collections::HashSet<usize>> = {
             let mut out = storage.vec(sec_count)?;
@@ -5826,7 +5443,7 @@ impl DocumentCore {
         self.body_page_field_error = None;
         self.paginate_pass_with_storage(&empty_breaks, storage)?;
         crate::document_core::open_mark("p.pass", false);
-        if self.interactive_layout.section.is_some() || self.interactive_layout.measuring.is_some() || self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 최종 쪽 번호가 정해진 세대에서만 필드와 각주를 확정한다.
+        if self.interactive_layout.section.is_some() || self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 최종 쪽 번호가 정해진 세대에서만 필드와 각주를 확정한다.
         self.settle_body_page_fields(&empty_breaks);
         crate::document_core::open_mark("p.fields", false);
         // [hwpx-cowork] 쪽마다 새로 각주는 쪽이 정해진 뒤에 번호가 정해진다.
@@ -5860,13 +5477,6 @@ impl DocumentCore {
         // 글 편집 표시는 종전처럼 여기서 끈다.
         self.only_text_edits_pending.set(false);
         // [hwpx-cowork] 2026-11-20 멈춰 둔 뒤쪽 조판은 이 쪽 나눔이 대신한다(끝낸 결과는 `typeset_tail_completed` 로 받는다).
-        if let Some(abandoned) = self.row_tail.take() {
-            if let Some(dirty) = self.dirty_sections.get_mut(abandoned.section) {
-                *dirty = true;
-            }
-        }
-        self.row_paint = None; // [hwpx-cowork] 전체 조판이 기존에 발행한 화면 조각을 대체한다.
-        self.row_text = None;
         if let Some(abandoned) = self.typeset_tail_job.take() {
             // [hwpx-cowork] 다른 구역을 고쳐 들어온 pass도 잠정 쪽을 발행한 구역을
             // 마무리해야 한다. clean으로 건너뛰면 이후 저장까지 옛 뒤쪽 줄이 남는다.
@@ -5874,23 +5484,12 @@ impl DocumentCore {
                 *dirty = true;
             }
         }
-        let keep_cell_compose_memo = true;
         // [#4968 R4C-3] 이번 pass의 모든 fresh-layout 경로가 동일한 exact-source
         // generation을 읽는다. 등록 source가 없으면 None으로 K0 fast path를 고정한다.
         self.ensure_exact_font_measurement_contexts();
-        // [hwpx-cowork] 한정된 Storage(PDF 들여오기)는 매 할당을 계수한다. 캐시에서 꺼낸
-        // 일반 clone과 캐시용 사본이 그 계수를 우회하므로 이 경로는 원래의 측정·배치를 쓴다.
-        let cell_compose_memo = S::UNBOUNDED.then(|| std::sync::Arc::clone(&self.cell_compose_memo));
-        // [hwpx-cowork] 칸 문단 줄 구성 기억: 측정 환경(dpi·글꼴 측정 문맥·보충 측정값·호환 정책)이 그대로이면
-        // 남긴다. 달라졌으면 여기서 비운다(`composer::cell_compose_memo`).
+        // [hwpx-cowork] 조판의 기억은 측정 환경(dpi·글꼴 측정 문맥·보충 측정값·호환 정책)이 그대로면 남긴다. 한정된 Storage(PDF 들여오기)는 매 할당을 계수하는데 기억에서 꺼낸
+        // 사본이 그 계수를 우회하므로 기억을 쓰지 않는다.
         let layout_environment = self.layout_environment_stamp();
-        if let Some(memo) = &cell_compose_memo {
-            if keep_cell_compose_memo {
-                memo.keep_for_next_pass();
-            }
-            memo.begin_pass(layout_environment);
-        }
-        self.layout_engine.set_cell_compose_memo(cell_compose_memo.clone());
         // [hwpx-cowork] 문단 구성 기억: 구조 편집 뒤에도 남긴다 — 환경이 달라졌을 때만 비운다(`renderer::layout_memo`).
         let paragraph_format_memo =
             S::UNBOUNDED.then(|| std::sync::Arc::clone(&self.paragraph_format_memo));
@@ -5908,9 +5507,7 @@ impl DocumentCore {
         // [hwpx-cowork] 나뉜 칸의 미룬 개체 띠 표: 이 문서 몫을 이번 조판이 새로 채운다.
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
         // [hwpx-cowork] 2026-12-23 새 구조로 짜는 표: 이 쪽 나눔 동안 정규화와 구역 측정이 같은 측정을 쓴다.
-        if self.table_route().0 != 0 {
-            self.list_memo.begin_pass(layout_environment);
-        }
+        self.list_memo.begin_pass(layout_environment);
         let _record_pass = self.record_pass_scope();
         // [#7436] 편집으로 문단이 늘거나 줄면 뒤 번호가 바뀐다. 측정·배치 전에 문서 순서로
         // 번호 문자열을 다시 정해 두 경로가 같은 값을 쓰게 한다.
@@ -5923,7 +5520,10 @@ impl DocumentCore {
         }
         // [hwpx-cowork] 글상자 글을 넣고 지운 뒤에도(되돌리기 포함) 한/글처럼 높이를 다시 정한다 —
         // 넘치면 늘리고, 줄면 보관한 지정 높이까지 줄인다(protect=0). 측정·배치 전에.
-        Self::grow_overflowing_textboxes(&mut self.document, &self.styles, self.dpi);
+        self.settle_box_links(); // [hwpx-cowork] 연결된 글상자는 늘리지 않으므로 먼저
+        Self::grow_overflowing_textboxes(&mut self.document, &self.styles, self.dpi, Some(&self.list_memo));
+        // [hwpx-cowork] 2026-12-26 어느 글상자를 사슬째 짰는지가 바뀌었을 수 있다.
+        self.overflow_links_cache.borrow_mut().clear();
         #[cfg(not(target_arch = "wasm32"))]
         let issue2424_profile_enabled =
             std::env::var("RHWP_2424_PROFILE").is_ok_and(|value| !value.is_empty() && value != "0");
@@ -5933,7 +5533,7 @@ impl DocumentCore {
         let issue2424_warm_sections = self
             .measured_sections
             .iter()
-            .filter(|section| !section.fallback_paragraphs.is_empty())
+            .filter(|section| section.paragraphs > 0)
             .count();
         let issue2424_dirty_sections = self
             .dirty_sections
@@ -5959,23 +5559,11 @@ impl DocumentCore {
             .map(|started| started.elapsed())
             .unwrap_or_default();
         let issue2424_setup_started = issue2424_profile_enabled.then(std::time::Instant::now);
-        let paginator = Paginator::new(self.dpi);
         let hwp3_origin_flow_spacing_before = uses_hwp3_origin_flow_spacing_before(&self.document);
         // [#2403] 소스분기 파생 일원화 — HWPX 시멘틱/HWP5→HWPX 마커/HWP3 변환본
         // 판단은 Document::layout_profile 이 단일 소유 (Issue #1770 규칙 승계).
         // 세션 호환 모드(hangul2024)는 effective_layout_profile 이 합성한다.
         let profile = self.effective_layout_profile();
-        let measurer = HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
-            .with_hwp3_origin_flow_spacing_before(hwp3_origin_flow_spacing_before)
-            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
-            .with_cell_compose_memo(cell_compose_memo.clone()) // [hwpx-cowork]
-            .with_measure_frame_memo(measure_frame_memo.clone()); // [hwpx-cowork]
 
         if self.document.sections.is_empty() {
             self.pagination.clear();
@@ -5983,20 +5571,23 @@ impl DocumentCore {
             self.measured_sections.clear();
             let default_section = Section::default();
             let empty_composed: Vec<ComposedParagraph> = Vec::new();
-            let measured = measurer.measure_section_with_storage(
+            let measured = MeasuredSection::default();
+            let result = crate::renderer::typeset::TypesetEngine::new(self.dpi).typeset_section_with_variant_with_storage(
                 &default_section.paragraphs,
                 &empty_composed,
                 &self.styles,
-                None,
-                storage,
-            )?;
-            let result = paginator.paginate_with_measured_with_storage(
-                &default_section.paragraphs,
-                &measured,
                 &default_section.section_def.page_def,
                 &ColumnDef::default(),
                 0,
-                &self.styles.para_styles,
+                &measured.tables,
+                false,
+                profile,
+                false,
+                false,
+                None,
+                None,
+                &Default::default(),
+                crate::renderer::pagination::EndnoteDeferral::None,
                 storage,
             )?;
             storage.push(&mut self.pagination, result)?;
@@ -6068,10 +5659,7 @@ impl DocumentCore {
         while self.measured_sections.len() < sec_count {
             storage.push(
                 &mut self.measured_sections,
-                MeasuredSection {
-                    fallback_paragraphs: Vec::new(),
-                    tables: Vec::new(),
-                },
+                MeasuredSection::default(),
             )?;
         }
         self.measured_sections.truncate(sec_count);
@@ -6103,16 +5691,6 @@ impl DocumentCore {
         // [hwpx-cowork] 2026-11-10: 이 pass 에서 첫 쪽 미리보기 작업이 멈춘 구역 뒤는 짜지 않는다(dirty 로 남아
         // 마무리 조판이 이어서 짠다). 단일 구역 문서는 멈춘 구역이 마지막이라 그대로다.
         let mut progressive_suspended = false;
-        // [hwpx-cowork] 2026-11-29 큰 표 하나뿐인 구역의 점진 열기: 첫 쪽들의 행만 투영해 재고 짠 앞쪽을 미리 보기로 낸다
-        // (`progressive_open::TableOpen` — 나머지 행은 `stepProgressiveOpen` 이 쉬는 동안 잇는다). 대상이 아니면 종전 길.
-        let mut table_open = (S::UNBOUNDED
-            && self.progressive_open_page_budget.is_some()
-            && !self.interactive_layout.advancing
-            && self.progressive_open_completed.is_none()
-            && self.typeset_tail_completed.is_none())
-        .then(|| self.begin_table_progressive_open())
-        .flatten();
-        crate::document_core::open_mark("p.table_open", false);
         // [hwpx-cowork] 2026-11-20 뒤쪽 미루기: 본문 쪽 번호 필드는 모든 쪽이 정해져야 값이 정해진다 — 그런 문서는 미루지 않는다.
         let tail_deferral_allowed = self.typeset_tail_deferral && !self.has_body_page_fields();
         if !tail_deferral_allowed {
@@ -6211,9 +5789,6 @@ impl DocumentCore {
                 }
             };
 
-            measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
-            measurer.set_record_tables(self.record_tables(idx)); // [hwpx-cowork] 2026-12-23
-            // 증분 측정: 이전 측정 데이터가 있으면 문단/표 수준 선택적 캐싱
             let issue2424_measure_started = issue2424_profile_enabled.then(std::time::Instant::now);
             // [hwpx-cowork] 완료된 초기 작업은 측정/조판을 반복하지 않고 기존 후처리를 공유한다.
             // [hwpx-cowork] 2026-11-10: 멈췄던 구역(여러 구역 문서는 0 이 아닐 수 있다)만 완주 결과를 쓴다.
@@ -6243,80 +5818,14 @@ impl DocumentCore {
                 }
                 _ => (None, None),
             };
-            // [hwpx-cowork] 2026-11-29 행 단위 점진 열기의 첫 행들(측정·미리 보기 쪽).
-            let (table_open_measured, table_open_preview) = match table_open.take_if(|(s, ..)| *s == idx) {
-                Some((_, measured, preview, open)) => {
-                    self.progressive_table_open = Some(open);
-                    (Some(measured), Some(preview))
-                }
-                None => (None, None),
-            };
             let measured = if let Some(measured) = completed_open_measured {
                 measured
             } else if let Some(measured) = supplied_measured {
                 measured.unwrap_or_else(|| self.measured_sections[idx].clone())
-            } else if let Some(measured) = table_open_measured {
-                measured
             } else if completed_tail_result.is_some() {
                 self.measured_sections[idx].clone()
-            } else if let Some((_, result)) = self.interactive_layout.measured.take_if(|(s, _)| *s == idx) {
-                result
-            } else if !self.measured_sections[idx].fallback_paragraphs.is_empty() {
-                let dirty_paras = self
-                    .dirty_paragraphs
-                    .get(idx)
-                    .and_then(|opt| opt.as_deref());
-                let column_def_sel = Self::find_initial_column_def(para_src);
-                let layout_sel =
-                    crate::renderer::page_layout::PageLayoutInfo::from_page_def_with_storage(
-                        &section.section_def.page_def,
-                        &column_def_sel,
-                        self.dpi,
-                        storage,
-                    )?;
-                let col_w_sel = layout_sel
-                    .column_areas
-                    .first()
-                    .map(|a| a.width)
-                    .unwrap_or(layout_sel.body_area.width);
-                if self.interactive_layout.slices_whole_section(para_src.len()) && S::UNBOUNDED {
-                    // [hwpx-cowork] 전체 글자 크기 변경 뒤 측정도 조판과 같은 세대에서 분할한다.
-                    self.interactive_layout.measuring = Some(crate::document_core::interactive_layout::InteractiveMeasurement {
-                        section: idx, width: col_w_sel, measurer,
-                        result: MeasuredSection { fallback_paragraphs: Vec::with_capacity(para_src.len()), tables: Vec::new() },
-                    });
-                    return Ok(());
-                }
-                measurer.measure_section_selective_with_storage(
-                    para_src,
-                    composed,
-                    &self.styles,
-                    &self.measured_sections[idx],
-                    dirty_paras,
-                    Some(col_w_sel),
-                    storage,
-                )?
             } else {
-                let column_def_pre = Self::find_initial_column_def(para_src);
-                let layout_pre =
-                    crate::renderer::page_layout::PageLayoutInfo::from_page_def_with_storage(
-                        &section.section_def.page_def,
-                        &column_def_pre,
-                        self.dpi,
-                        storage,
-                    )?;
-                let col_w_pre = layout_pre
-                    .column_areas
-                    .first()
-                    .map(|a| a.width)
-                    .unwrap_or(layout_pre.body_area.width);
-                measurer.measure_section_with_storage(
-                    para_src,
-                    composed,
-                    &self.styles,
-                    Some(col_w_pre),
-                    storage,
-                )?
+                self.measure_tables(idx, para_src, None, storage)?
             };
             if let Some(started) = issue2424_measure_started {
                 issue2424_measure_elapsed += started.elapsed();
@@ -6332,10 +5841,6 @@ impl DocumentCore {
                 self.interactive_layout.initial_columns.len().max(idx + 1), Default::default);
             self.interactive_layout.initial_columns[idx] = column_def.clone(); // [hwpx-cowork] 서식 미리보기와 같은 단 폭
 
-            // TypesetEngine을 main pagination으로 사용. RHWP_USE_PAGINATOR=1 로 fallback 가능.
-            let use_paginator = std::env::var("RHWP_USE_PAGINATOR")
-                .map(|v| v == "1")
-                .unwrap_or(false);
             let mut result = if let Some(result) = completed_open_result {
                 // [hwpx-cowork] 열린 동안 같은 구역의 입력으로 남긴 체크포인트.
                 pending_checkpoints = self.typeset_checkpoints.get_mut(idx).and_then(Option::take);
@@ -6361,30 +5866,6 @@ impl DocumentCore {
                     normalized: norm.is_some(),
                 });
                 result
-            } else if let Some(preview) = table_open_preview {
-                progressive_suspended = true;
-                preview
-            } else if use_paginator {
-                let profile = self.document.layout_profile();
-                paginator.paginate_with_measured_profile_with_storage(
-                    para_src,
-                    &measured,
-                    &section.section_def.page_def,
-                    &column_def,
-                    idx,
-                    &self.styles.para_styles,
-                    crate::renderer::pagination::PaginationOpts {
-                        hide_empty_line: section.section_def.hide_empty_line,
-                        respect_vpos_reset: self.respect_vpos_reset,
-                        is_hwp3_variant: profile.hwp3_layout(),
-                        footnote_shape: Some(crate::storage::try_clone(
-                            &section.section_def.footnote_shape,
-                            storage,
-                        )?),
-                    },
-                    profile,
-                    storage,
-                )?
             } else {
                 use crate::renderer::pagination::{DeferredEndnote, EndnoteDeferral};
                 use crate::renderer::typeset::TypesetEngine;
@@ -6452,8 +5933,6 @@ impl DocumentCore {
                     self.dpi,
                     std::sync::Arc::clone(&self.render_normalization.overlay),
                 ).with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-                    // [hwpx-cowork] 표 컷의 칸 유닛도 측정과 같은 줄 구성 기억을 쓴다.
-                    .with_cell_compose_memo(cell_compose_memo.clone())
                     // [hwpx-cowork] 바뀌지 않은 문단의 구성은 문서의 기억에서 찾는다.
                     .with_paragraph_format_memo(paragraph_format_memo.clone());
                 // [hwpx-cowork] 2026-11-10: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
@@ -7138,123 +6617,14 @@ impl DocumentCore {
         Ok(())
     }
 
-    /// [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표마다 (구역, 문단, 조판 부호, 요구하는 종류 비트, 지금 스위치로 갈 길)을 낸다.
-    /// 조판하지 않고 문서의 성질만 본다. 칸을 다 짜 봐야 아는 까닭(`line_unfit`)은 여기 나오지 않는다.
-    pub(crate) fn survey_table_routes(
-        &self,
-        mut each: impl FnMut(usize, usize, usize, u16, crate::renderer::list_layout::TableRoute),
-    ) {
-        use crate::renderer::list_layout::{columns_at, survey, RouteScope, TableSite};
-        for (section_index, section) in self.document.sections.iter().enumerate() {
-            let mut scope = RouteScope {
-                site: TableSite::Body,
-                mask: self.table_route(),
-                columns: 1,
-                line_grid: crate::renderer::list_layout::cell_line_grid(&section.paragraphs), // [hwpx-cowork] 2026-12-23 칸은 세로쓰기·원고지 구역에서도 격자를 쓴다
-                sole: section.paragraphs.len() == 1,
-                styles: Some(&self.styles),
-            };
-            for (para_index, para) in section.paragraphs.iter().enumerate() {
-                scope.columns = columns_at(para, scope.columns);
-                for (control_index, control) in para.controls.iter().enumerate() {
-                    if let Control::Table(table) = control {
-                        let (bits, route) = survey(para, control_index, table, scope);
-                        each(section_index, para_index, control_index, bits, route);
-                    }
-                }
-            }
-        }
-    }
-
-    /// [hwpx-cowork] 2026-12-23 새 길로 짠 글자처럼 표인데 쪽에 조각으로 나온 것의 수(0 이어야 한다 — 글자처럼 표는 쪽을 넘어 나뉘지 않는다).
-    /// 조각에 기록이 없어 `route_mixed` 는 이것을 못 본다.
-    fn split_inline_records(&self) -> usize {
-        let mut found = std::collections::HashSet::new();
-        for (section, (result, measured)) in self.pagination.iter().zip(&self.measured_sections).enumerate() {
-            let records: std::collections::HashSet<(usize, usize)> = measured
-                .tables
-                .iter()
-                .filter(|t| t.is_record())
-                .map(|t| (t.para_index, t.control_index))
-                .collect();
-            if records.is_empty() {
-                continue;
-            }
-            for item in result.pages.iter().flat_map(|page| &page.column_contents).flat_map(|column| &column.items) {
-                if let crate::renderer::pagination::PageItem::PartialTable { para_index, control_index, .. } = item {
-                    if records.contains(&(*para_index, *control_index)) {
-                        found.insert((section, *para_index, *control_index));
-                    }
-                }
-            }
-        }
-        found.len()
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용: 표 길 통계. `route` 의 수를 모두 더하고 `record` 를 더하면 `tables` 다. 나머지 이름은 0 이어야 한다.
-    pub(crate) fn table_route_stats(&self) -> String {
-        use crate::renderer::list_layout::{kind_name, tallies, MeasuredRoutes, TableRoute};
-        use std::collections::BTreeMap;
-        let (mut tables, mut record) = (0u64, 0u64);
-        let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
-        let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
-        // 길은 원본의 성질로 묻지만(`survey`) 조판은 정규화 사본을 잰 길로 간다. 칸 수만 견주면 길이 다른 표가 안 보이므로 표마다 둘을 견준다.
-        let measured: std::collections::HashMap<_, _> = self
-            .measured_sections
-            .iter()
-            .enumerate()
-            .flat_map(|(section, measured)| {
-                measured.tables.iter().map(move |t| ((section, t.para_index, t.control_index), t.route))
-            })
-            .collect();
-        let mut routes = MeasuredRoutes::default();
-        self.survey_table_routes(|section, para, control, bits, route| {
-            routes.compare(route, measured.get(&(section, para, control)).copied());
-            tables += 1;
-            *kinds.entry(kind_name(bits)).or_default() += 1;
-            match route {
-                TableRoute::Legacy(reason) => *reasons.entry(reason.name()).or_default() += 1,
-                TableRoute::Record(_) => record += 1,
-            }
-        });
-        // 길은 원본에서 정하고 조판은 정규화 사본을 읽는다. 칸·칸 문단 수가 다르면 두 쪽의 번호가 어긋난다.
-        fn same_cells(a: &[Paragraph], b: &[Paragraph]) -> bool {
-            fn tables(paras: &[Paragraph]) -> impl Iterator<Item = &crate::model::table::Table> {
-                paras.iter().flat_map(|p| &p.controls).filter_map(|c| match c {
-                    Control::Table(table) => Some(&**table),
-                    _ => None,
-                })
-            }
-            a.len() == b.len()
-                && tables(a).count() == tables(b).count()
-                && tables(a).zip(tables(b)).all(|(a, b)| {
-                    a.cells.len() == b.cells.len()
-                        && a.cells.iter().zip(&b.cells).all(|(a, b)| same_cells(&a.paragraphs, &b.paragraphs))
-                })
-        }
-        let split: usize = self.document.sections.iter().enumerate().map(|(index, section)| {
-            let (source, normal) = (&section.paragraphs[..], self.section_render_paragraphs(index));
-            // 문단 수부터 다르면 짝지은 뒤쪽이 잘려 안 보인다 — 그것도 하나로 센다.
-            let differ = source.iter().zip(normal)
-                .filter(|(a, b)| !same_cells(std::slice::from_ref(*a), std::slice::from_ref(*b)))
-                .count();
-            differ + usize::from(source.len() != normal.len())
-        }).sum();
+    /// [hwpx-cowork] 2026-12-23 진단용: `{"tables": 본문 최상위 표, "painted": 그린 것, …}` 과 0 이어야 하는 셈([`tallies`](crate::renderer::list_layout::tallies)).
+    pub(crate) fn table_layout_stats(&self) -> String {
+        let bodies = self.document.sections.iter().flat_map(|section| &section.paragraphs).flat_map(|para| &para.controls);
         let mut out = serde_json::json!({
-            "mask": self.table_route().0,
-            "tables": tables,
-            "record": record,
-            "kinds": kinds,
-            "route": reasons,
-            "cell_count_split": split,
-            "inline_split": self.split_inline_records(),
+            "tables": bodies.filter(|control| matches!(control, Control::Table(_))).count(),
             "painted": crate::renderer::layout::record_paint::painted_tables(self.split_cell_doc_id),
-            "route_split": routes.split,
-            "measured": {
-                "compared": routes.compared, "missing": routes.missing, "record": routes.record, "refused": routes.refused,
-            },
         });
-        for (name, count) in tallies() {
+        for (name, count) in crate::renderer::list_layout::tallies() {
             out[name] = count.into();
         }
         out.to_string()
@@ -7306,47 +6676,6 @@ impl DocumentCore {
         }
     }
 
-    // [hwpx-cowork] 2024's non-overlapping full-width block covers its empty
-    // host. The old source proves a same-frame table followed by a host line;
-    // automatic source origins after that line are therefore stale in 2024.
-    fn hangul2024_collapsed_table_hosts(&self, section: &Section) -> Vec<usize> {
-        use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertRelTo};
-        use crate::model::paragraph::LineSeg;
-        if !self.hangul2024_compat || !self.document.layout_profile().hwpx_stored_layout() {
-            return Vec::new();
-        }
-        let body_width = PageAreas::from_page_def(&section.section_def.page_def).body_area.width();
-        section.paragraphs.iter().enumerate().filter_map(|(i, p)| {
-            if p.stored_text_partition_is_dirty() || !p.text.trim().is_empty()
-                || p.controls.len() != 1 || p.line_segs.len() != 1
-                || !self.styles.para_styles.get(p.para_shape_id as usize)
-                    .is_some_and(|ps| ps.head_type == crate::model::style::HeadType::None)
-            { return None; }
-            let Control::Table(t) = &p.controls[0] else { return None; };
-            if t.common.treat_as_char || t.common.allow_overlap || t.caption.is_some()
-                || !matches!(t.common.vert_rel_to, VertRelTo::Para)
-                || t.common.vertical_offset != 0
-            { return None; }
-            let full_width_square = matches!(t.layout_text_wrap(), TextWrap::Square)
-                && matches!(t.common.horz_rel_to, HorzRelTo::Column)
-                && matches!(t.common.horz_align, HorzAlign::Left)
-                && t.common.horizontal_offset == 0
-                && i64::from(t.common.width) + i64::from(t.outer_margin_left)
-                    + i64::from(t.outer_margin_right) >= i64::from(body_width);
-            if !matches!(t.common.text_wrap, TextWrap::TopAndBottom) && !full_width_square { return None; }
-            let host = &p.line_segs[0];
-            let previous = section.paragraphs.get(i.checked_sub(1)?)?.line_segs.last()?;
-            if host.segment_width <= 0 || [host, previous].iter()
-                .any(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
-            { return None; }
-            let previous_end = i64::from(previous.vertical_pos) + i64::from(previous.line_height)
-                + i64::from(previous.line_spacing);
-            let outer_height = i64::from(t.common.height) + i64::from(t.outer_margin_top)
-                + i64::from(t.outer_margin_bottom);
-            (i64::from(host.vertical_pos) - previous_end == outer_height).then_some(i)
-        }).collect()
-    }
-
     /// [#2004] 부동 전면 이미지 스택 섹션의 정규화본(그림 tac=true 재분류 + 재구성)을 재계산.
     /// 원본 `document`/`composed` 는 무손상(save 무결). paginate 시작 시 호출.
     pub(crate) fn compute_render_normalized(&mut self) {
@@ -7366,8 +6695,6 @@ impl DocumentCore {
         if let Some(memo) = &stored_rows_memo {
             memo.sync_environment(self.layout_environment_stamp());
         }
-        let collapsed_hosts: Vec<Vec<usize>> = self.document.sections.iter()
-            .map(|s| self.hangul2024_collapsed_table_hosts(s)).collect();
         let profile = self.effective_layout_profile();
         let normalize_widthless_rows =
             profile.hwpx_stored_layout() && !profile.legacy_hwp3_stored_geometry();
@@ -7446,7 +6773,6 @@ impl DocumentCore {
                     })
                     .map(|(i, _)| i),
             )?;
-            let stale_table_hosts = &collapsed_hosts[idx];
             let stale_glyph_partitions: Vec<usize> = section.paragraphs.iter().enumerate()
                 .filter(|(_, p)| crate::renderer::missing_glyph_policy::body_partition_needs_reflow(p, &self.styles))
                 .map(|(i, _)| i).collect();
@@ -7519,7 +6845,7 @@ impl DocumentCore {
             let refresh_markers = (profile.hwp5_stored_pagination_layout()
                 || profile.hwpx_stored_layout())
                 && !profile.legacy_hwp3_stored_geometry();
-            let stored_word_tails = if let Some((_, result)) = self.interactive_layout.ready_rows.take_if(|(s, _)| *s == idx) {
+            let mut stored_word_tails = if let Some((_, result)) = self.interactive_layout.ready_rows.take_if(|(s, _)| *s == idx) {
                 result
             } else if !profile.session_edited() {
                 // 구판 자체 변환본은 원 HWP의 줄을 보존했지만 XML 1.2의
@@ -7568,6 +6894,11 @@ impl DocumentCore {
             } else {
                 None
             };
+            // [hwpx-cowork] 2026-12-25 떠 있는 종류를 켠 문서만 — 끈 길의 결과는 그대로다.
+            if let Some(rows) = stored_word_tails.as_mut() {
+                let source = text_metrics.as_deref().or(math_textboxes.as_deref().or(math_tables.as_deref())).unwrap_or(source_paragraphs);
+                crate::renderer::render_normalization::stored_word_tail::keep_page_origins(source, rows);
+            }
             let paragraph_geometry_changed = cached_frames.is_some()
                 || stored_word_tails.is_some()
                 || math_textboxes.is_some()
@@ -7582,24 +6913,47 @@ impl DocumentCore {
                     .map(|(index, _)| index),
             )?;
             let mut inline_frames = storage.vec(0)?;
-            if (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-                && !profile.session_edited()
-            {
+            let stored_frames = (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout()) && !profile.session_edited();
+            // [hwpx-cowork] 2026-12-25 표와 빈칸만 든 문단은 저장 줄이 없는 문서와 고친 문서에서도 엔진이 지은 줄을 다시 짓는다 — 본문 채움은
+            // 빈칸과 안 드는 표를 한 줄로 보고, 여는 단계는 뒤에서 단 수가 바뀐 문단도 첫 단 정의의 폭으로 짓는다(공개 문서 `issue6140` 문단 137, 저장 줄 지운 판:
+            // 표 한/글 6,413 · 엔진 13,899).
+            let (mut columns, mut width) = (None, None);
+            for (index, paragraph) in source_paragraphs.iter().enumerate() {
+                if let Some(definition) = paragraph.band_definition() {
+                    columns = Some(definition.clone());
+                    width = None;
+                }
+                if paragraph.stored_text_partition_is_dirty() || !paragraph.controls.iter().any(|c| matches!(c, Control::Table(table) if table.seat.get().is_some())) {
+                    continue;
+                }
+                let areas = width.get_or_insert_with(|| PageLayoutInfo::from_page_def(pd, columns.as_ref().unwrap_or(&Default::default()), self.dpi).column_areas);
+                let column = self.para_column_map.get(idx).and_then(|map| map.get(index)).map_or(0, |column| usize::from(*column));
+                let across = areas.get(column).or(areas.first()).map(|area| {
+                    let style = self.styles.para_styles.get(usize::from(paragraph.para_shape_id));
+                    crate::renderer::composer::ParagraphBox::body_for_style(area.width, style, self.dpi).effective()
+                });
+                if let Some(rows) = crate::renderer::composer::inline_box_rows::rows_beside_blanks(paragraph, &self.styles, self.dpi, across) {
+                    let mut projected = storage.clone_paragraph(paragraph)?;
+                    projected.line_segs = rows;
+                    storage.push(&mut inline_frames, (index, projected))?;
+                }
+            }
+            if stored_frames {
+                let beside_blanks = std::mem::replace(&mut inline_frames, storage.vec(0)?);
+                let mut beside_blanks = beside_blanks.into_iter().peekable();
                 for (index, paragraph) in source_paragraphs.iter().enumerate() {
-                    let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(paragraph, &self.styles, self.dpi, storage)?;
+                    if let Some(made) = beside_blanks.next_if(|(at, _)| *at == index) {
+                        storage.push(&mut inline_frames, made)?;
+                        continue;
+                    }
+                    let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(
+                        paragraph, &self.styles, self.dpi, true, storage,
+                    )?;
                     if projected.is_none() {
                         projected = crate::renderer::composer::inline_box_rows::normalized_host_with_table_height_with_storage(paragraph, &self.styles, |table, ci| {
-                            // [hwpx-cowork] 2026-12-23 새 길 표는 구역 측정과 같은 값(위·아래 캡션 포함).
-                            if let Some((body, extra)) = table.seat.get() {
-                                return Ok(Some(body + extra));
-                            }
-                            let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
-                                .with_stored_geometry_policy(profile.stored_geometry_policy())
-                                .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-                                .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-                                .with_session_edited(profile.session_edited())
-                                .measure_table_with_storage(table, 0, ci, &self.styles, storage)?;
-                            Ok((measured.total_height.is_finite() && measured.total_height > 0.0).then(|| crate::renderer::px_to_hwpunit(measured.total_height, self.dpi)))
+                            // [hwpx-cowork] 2026-12-23 구역 측정과 같은 값(위·아래 캡션 포함).
+                            let _ = ci;
+                            Ok(table.seat.get().map(|(body, extra)| body + extra))
                         }, storage)?;
                     }
                     if let Some(projected) = projected {
@@ -7609,7 +6963,6 @@ impl DocumentCore {
             }
             if matches.is_empty()
                 && !has_cell_stack
-                && stale_table_hosts.is_empty()
                 && stale_glyph_partitions.is_empty()
                 && widthless.is_empty()
                 && inline_frames.is_empty()
@@ -7655,12 +7008,22 @@ impl DocumentCore {
                         .is_some_and(|(i, _)| *i == index)
                         .then(|| frames.next().unwrap().1);
                     if let Some(projected) = projected {
-                        let old_height =
-                            source.line_segs.first().map_or(0, |line| line.line_height);
-                        let new_height = projected
-                            .line_segs
-                            .first()
-                            .map_or(old_height, |line| line.line_height);
+                        let (old_height, new_height) = if source.line_segs.len().max(projected.line_segs.len()) > 1 {
+                            // [hwpx-cowork] 2026-12-25 줄 수가 달라졌거나 표가 둘째 줄이면(`rows_beside_blanks`) 문단 전체의 걸음으로 뒤 문단을 옮긴다.
+                            let advance = |lines: &[crate::model::paragraph::LineSeg]| {
+                                let end = |line: &crate::model::paragraph::LineSeg| line.vertical_pos + crate::renderer::composer::line_spacing::line_advance(line);
+                                lines.first().zip(lines.last()).map_or(0, |(first, last)| end(last) - first.vertical_pos)
+                            };
+                            (advance(&source.line_segs), advance(&projected.line_segs))
+                        } else {
+                            let old_height =
+                                source.line_segs.first().map_or(0, |line| line.line_height);
+                            let new_height = projected
+                                .line_segs
+                                .first()
+                                .map_or(old_height, |line| line.line_height);
+                            (old_height, new_height)
+                        };
                         *paragraph = projected;
                         if shift_hu != 0 {
                             for line in &mut paragraph.line_segs {
@@ -7677,7 +7040,6 @@ impl DocumentCore {
                         for line in &mut paragraph.line_segs {
                             line.vertical_pos = line.vertical_pos.saturating_sub(shift_hu);
                         }
-                        paragraph.source_line_seg_vertical_pos = None;
                         storage.push(&mut frame_changes, index)?;
                     }
                 }
@@ -7692,7 +7054,7 @@ impl DocumentCore {
                     grid,
                 )
             });
-            let repaired_partitions = !stale_table_hosts.is_empty() || !stale_glyph_partitions.is_empty();
+            let repaired_partitions = !stale_glyph_partitions.is_empty();
             if repaired_partitions {
                 let mut projected = Section {
                     section_def: storage.clone_section_def(&section.section_def)?,
@@ -7703,15 +7065,7 @@ impl DocumentCore {
                 let layout = PageLayoutInfo::from_page_def(pd, &columns, self.dpi);
                 let column_width = layout.column_areas.first().map(|a| a.width)
                     .unwrap_or(layout.body_area.width);
-                let mut needs_vertical_reflow = !stale_table_hosts.is_empty();
-                for &i in stale_table_hosts {
-                    projected.paragraphs[i].line_segs.clear();
-                    // A Square that excludes the entire line is a block in
-                    // this render projection; source wrap remains untouched.
-                    if let Control::Table(t) = &mut projected.paragraphs[i].controls[0] {
-                        t.common.text_wrap = crate::model::shape::TextWrap::TopAndBottom;
-                    }
-                }
+                let mut needs_vertical_reflow = false;
                 for &i in &stale_glyph_partitions {
                     needs_vertical_reflow |= crate::renderer::missing_glyph_policy::refresh_body_partition(
                         &mut projected.paragraphs[i], &self.styles, column_width, self.dpi,
@@ -7732,6 +7086,9 @@ impl DocumentCore {
             }
             for &i in &matches {
                 reclassify_floating_pictures_inline(&mut np[i]);
+            }
+            if let Some(tables) = &record_tables {
+                tables.restore_float_cells(&section.paragraphs, &mut np); // [hwpx-cowork] 2026-12-25 새 길의 쪽 조각은 원본 칸으로 짠다
             }
             let base = self.composed.get(idx);
             let nc: Vec<ComposedParagraph> = storage
@@ -7839,35 +7196,6 @@ impl DocumentCore {
                     let Control::Table(table) = control else {
                         continue;
                     };
-                    // [hwpx-cowork] Retain source host ownership independently
-                    // of the suffix's now-invalid absolute coordinate cache.
-                    if self.hangul2024_compat {
-                        if let Some(projected_para) = self.render_normalization.sections
-                            .get(section_index).and_then(|s| s.as_ref())
-                            .and_then(|s| s.paragraphs.get(paragraph_index))
-                        {
-                            use crate::renderer::float_placement::{stored_empty_host_line_position, StoredEmptyHostLine};
-                            let source_host = stored_empty_host_line_position(None, paragraph, table);
-                            let collapsed = collapsed_hosts[section_index].binary_search(&paragraph_index).is_ok();
-                            let headless = self.styles.para_styles.get(paragraph.para_shape_id as usize)
-                                .is_some_and(|p| p.head_type == crate::model::style::HeadType::None);
-                            let reflowed = projected_para.line_segs.first().is_some_and(|line|
-                                line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
-                            if headless && reflowed && (collapsed || source_host.is_some()) {
-                                if let Some(Control::Table(projected_table)) = projected_para.controls.get(control_index) {
-                                    let retained_tail = !collapsed && source_host == Some(StoredEmptyHostLine::AfterTable);
-                                    let trailing_line_hu = if retained_tail {
-                                        paragraph.line_segs.first().map_or(0, |s| s.line_height.saturating_add(s.line_spacing))
-                                    } else { 0 };
-                                    overlay.register_table_host(projected_table, crate::renderer::render_normalization::TableHostProjection {
-                                        top_inset_hu: if collapsed || retained_tail { i32::from(table.outer_margin_top) } else { 0 },
-                                        trailing_line_hu,
-                                        absorbs_spacing_after: collapsed || source_host == Some(StoredEmptyHostLine::AtTableTop),
-                                    });
-                                }
-                            }
-                        }
-                    }
                     let key = super::super::TableTextReflowKey::from_table(table);
                     if !self
                         .render_normalization
@@ -8271,7 +7599,7 @@ impl DocumentCore {
     }
 
     /// 프로덕션 조판(`TypesetEngine::format_paragraph`)이 부여하는 문단 높이.
-    /// dump-pages 가 fallback `MeasuredSection` 이 아니라 이 값을 말한다 (#4628).
+    /// dump-pages 가 이 값을 말한다 (#4628).
     pub fn production_paragraph_height(
         &self,
         section_idx: usize,
@@ -8282,17 +7610,6 @@ impl DocumentCore {
             column_width_px.or_else(|| self.dump_paragraph_column_width(section_idx, para_index));
         self.dump_production_paragraph_height(section_idx, para_index, col_w)
             .map(|h| h.total)
-    }
-
-    /// HeightMeasurer fallback `total_height`. 프로덕션 페이지네이션은 읽지 않는다 (#4628).
-    pub fn fallback_measured_paragraph_total_height(
-        &self,
-        section_idx: usize,
-        para_index: usize,
-    ) -> Option<f64> {
-        self.measured_sections
-            .get(section_idx)?
-            .get_paragraph_height(para_index)
     }
 
     fn dump_section_typesetter(&self, sec_idx: usize) -> TypesetEngine {
@@ -8380,27 +7697,11 @@ impl DocumentCore {
         } else {
             None
         };
-        let next_stored_vpos = (para_index + 1 < body_len)
-            .then(|| paragraphs.get(para_index + 1))
-            .flatten()
-            .and_then(|next| next.line_segs.first())
-            .filter(|line| {
-                line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            })
-            .map(|line| line.vertical_pos);
         Some(typesetter.dump_formatted_paragraph_height(
             para,
             composed,
             &self.styles,
             column_width_px,
-            para_index >= body_len,
-            self.pagination.get(sec_idx).and_then(|pr| {
-                pr.pages
-                    .iter()
-                    .flat_map(|page| &page.column_contents)
-                    .find_map(|column| column.inline_flow_plans.get(&para_index))
-            }),
-            next_stored_vpos,
         ))
     }
 
@@ -8551,26 +7852,6 @@ impl DocumentCore {
                                 end_row_height_override,
                                 ..
                             } => {
-                                // [hwpx-cowork] Trace the independently admitted source frame.
-                                let frame_evidence = paragraphs.get(*para_index)
-                                    .and_then(|p| p.controls.get(*control_index))
-                                    .and_then(|c| match c { Control::Table(t) => Some(t), _ => None })
-                                    // [hwpx-cowork] 2026-12-23 새 길 조각의 컷은 '비었나'만 뜻한다 — 옛 유닛 번호로 읽지 않는다.
-                                    .filter(|_| cc.placement_records.get(&(*para_index, *control_index))
-                                        .is_none_or(|record| record.piece.is_none()))
-                                    .map(|t| {
-                                        let layout = crate::renderer::layout::LayoutEngine::new(dpi);
-                                        layout.set_layout_profile(self.effective_layout_profile());
-                                        layout.set_render_normalization_overlay(std::sync::Arc::clone(&self.render_normalization.overlay));
-                                        serde_json::json!({
-                                            "storedProfile": self.effective_layout_profile().hwpx_stored_layout(),
-                                            "sessionEdited": self.effective_layout_profile().session_edited(),
-                                            "declaredHeightHU": t.common.height,
-                                            "rawRowHeightsHU": t.get_raw_row_heights(),
-                                            "savedBlockOpeningPx": layout.saved_block_reset_opening_frame_height(t, end_row.saturating_sub(1), end_cut, &self.styles),
-                                            "savedBlockResumePx": layout.saved_block_reset_opening_frame_height(t, *start_row, start_cut, &self.styles),
-                                        })
-                                    });
                                 serde_json::json!({
                                 "kind": "partialTable",
                                 "paraIndex": para_index,
@@ -8580,9 +7861,6 @@ impl DocumentCore {
                                 "isContinuation": is_continuation,
                                 "startCut": start_cut,
                                 "endCut": end_cut,
-                                // [hwpx-cowork] Physical frame/cut ownership is required to
-                                // diagnose split-cell alignment independently of paint.
-                                "sourceFrameEvidence": frame_evidence,
                                 "isBlockSplit": is_block_split,
                                 "startCutIsBlock": start_cut_is_block,
                                 "startRowHeightOverride": start_row_height_override,
@@ -9627,12 +8905,6 @@ impl DocumentCore {
         let page_content = overridden_page_content
             .as_ref()
             .unwrap_or(base_page_content);
-        // [hwpx-cowork] 화면·커서·SVG가 모두 편집 직후의 동일한 두 쪽 조각을 사용한다.
-        let row_paint = if header_footer_override.is_none() {
-            self.row_paint_page(page_content)
-        } else {
-            None
-        };
         // 구역의 각주 모양 정보
         let footnote_shape = if page_content.section_index < self.document.sections.len() {
             &self.document.sections[page_content.section_index]
@@ -9703,6 +8975,8 @@ impl DocumentCore {
                 .get(sec_idx)
                 .map_or(0, |section| crate::renderer::typeset::paragraph::grid::section_line_grid(&section.section_def)),
         );
+        // [hwpx-cowork] 2026-12-26 본문 밖 목록(글상자)을 그리면서 짤 문맥. 켜지 않았으면 만들지 않는다.
+        self.layout_engine.set_list_setup(self.site_list_setup(sec_idx));
         let sec_page_offset: usize = self
             .pagination
             .iter()
@@ -9710,39 +8984,37 @@ impl DocumentCore {
             .map(|p| p.pages.len())
             .sum();
         let local_idx = (page_num as usize).saturating_sub(sec_page_offset);
-        if row_paint.is_none() {
-            let mut replayed_partial: std::collections::HashSet<(usize, usize)> =
-                std::collections::HashSet::new();
-            // 이전 구역들의 모든 페이지 replay
-            for prev_sec in 0..sec_idx {
-                if let Some(pr) = self.pagination.get(prev_sec) {
-                    let prev_paras = &self.document.sections[prev_sec].paragraphs;
-                    let prev_outline_id = self.document.sections[prev_sec]
-                        .section_def
-                        .outline_numbering_id;
-                    for pg in &pr.pages {
-                        self.replay_numbering_page(
-                            pg,
-                            prev_paras,
-                            prev_outline_id,
-                            &mut replayed_partial,
-                            prev_sec,
-                        );
-                    }
+        let mut replayed_partial: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        // 이전 구역들의 모든 페이지 replay
+        for prev_sec in 0..sec_idx {
+            if let Some(pr) = self.pagination.get(prev_sec) {
+                let prev_paras = &self.document.sections[prev_sec].paragraphs;
+                let prev_outline_id = self.document.sections[prev_sec]
+                    .section_def
+                    .outline_numbering_id;
+                for pg in &pr.pages {
+                    self.replay_numbering_page(
+                        pg,
+                        prev_paras,
+                        prev_outline_id,
+                        &mut replayed_partial,
+                        prev_sec,
+                    );
                 }
             }
-            // 현재 구역의 이전 페이지들 replay
-            if let Some(pr) = self.pagination.get(sec_idx) {
-                for prev_local in 0..local_idx {
-                    if let Some(prev_page) = pr.pages.get(prev_local) {
-                        self.replay_numbering_page(
-                            prev_page,
-                            paragraphs,
-                            outline_num_id,
-                            &mut replayed_partial,
-                            sec_idx,
-                        );
-                    }
+        }
+        // 현재 구역의 이전 페이지들 replay
+        if let Some(pr) = self.pagination.get(sec_idx) {
+            for prev_local in 0..local_idx {
+                if let Some(prev_page) = pr.pages.get(prev_local) {
+                    self.replay_numbering_page(
+                        prev_page,
+                        paragraphs,
+                        outline_num_id,
+                        &mut replayed_partial,
+                        sec_idx,
+                    );
                 }
             }
         }
@@ -9858,24 +9130,9 @@ impl DocumentCore {
 
         // [hwpx-cowork] 그리기도 이 문서의 나뉜 칸 미룬 개체 띠를 읽는다.
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
-        let original_overlay = row_paint.as_ref().map(|(paint, _)| {
-            let original = self.layout_engine.render_normalization_overlay();
-            self.layout_engine.clear_layout_caches();
-            self.layout_engine
-                .set_render_normalization_overlay(paint.overlay.clone());
-            original
-        });
-        let (paint_page, paint_paragraphs, paint_measured) = match row_paint.as_ref() {
-            Some((paint, page)) => (
-                page,
-                std::slice::from_ref(&paint.host),
-                std::slice::from_ref(&paint.measured),
-            ),
-            None => (page_content, render_paragraphs, sec_measured),
-        };
         let mut tree = self.layout_engine.build_render_tree(
-            paint_page,
-            paint_paragraphs,
+            page_content,
+            render_paragraphs,
             header_paragraphs,
             footer_paragraphs,
             render_composed,
@@ -9883,20 +9140,11 @@ impl DocumentCore {
             footnote_shape,
             &self.document.bin_data_content,
             active_mp,
-            paint_measured,
+            sec_measured,
             page_border_fill,
             outline_num_id,
             wrap_around_paras,
         );
-        if let (Some((paint, _)), Some(original)) = (row_paint, original_overlay) {
-            self.typeset_resume
-                .table_paints
-                .set(self.typeset_resume.table_paints.get() + 1);
-            self.layout_engine
-                .set_render_normalization_overlay(original);
-            self.layout_engine.clear_layout_caches();
-            paint.restore_source_rows(&mut tree.root);
-        }
         // 확장 바탕쪽 추가 렌더링
         for ext_mp in &extra_mps {
             self.layout_engine.build_master_page_into(
@@ -10776,24 +10024,6 @@ mod tests {
     }
 
     #[test]
-    fn hangul2024_full_width_square_requires_column_left_origin() {
-        use crate::model::shape::{HorzAlign, HorzRelTo};
-        let bytes = include_bytes!("../../../../../tests/fixtures/layout/regression-20261103/inputs/REAL-police.hwpx");
-        let mut core = DocumentCore::from_bytes(bytes).expect("police fixture parses");
-        core.hangul2024_compat = true;
-        assert!(core.hangul2024_collapsed_table_hosts(&core.document.sections[3]).contains(&158));
-        for (rel, align, offset) in [(HorzRelTo::Page, HorzAlign::Left, 0),
-            (HorzRelTo::Column, HorzAlign::Center, 0), (HorzRelTo::Column, HorzAlign::Left, 100)] {
-            let mut section = core.document.sections[3].clone();
-            let Control::Table(table) = &mut section.paragraphs[158].controls[0] else { unreachable!() };
-            table.common.horz_rel_to = rel;
-            table.common.horz_align = align;
-            table.common.horizontal_offset = offset;
-            assert!(!core.hangul2024_collapsed_table_hosts(&section).contains(&158), "{rel:?} {align:?} {offset}");
-        }
-    }
-
-    #[test]
     fn hangul2024_missing_glyph_horizontal_partition_preserves_vertical_frame() {
         let bytes = include_bytes!("../../../../../tests/fixtures/layout/regression-20261103/inputs/REAL-police.hwpx");
         let mut core = DocumentCore::from_bytes(bytes).expect("police fixture parses");
@@ -11296,7 +10526,7 @@ mod tests {
 
         // "page 2" 단: para 1 만 포함.
         let cc = ColumnContent {
-            paragraph_origins: Default::default(),
+            flow_tops: Default::default(),
             computed_paragraphs: Default::default(),
             column_index: 0,
             start_height: 0.0,
@@ -11307,14 +10537,11 @@ mod tests {
             wrap_around_paras: vec![],
             used_height: 0.0,
             wrap_anchors: std::collections::HashMap::new(),
-            overlay_continuations: Vec::new(),
-            overlay_cuts: Vec::new(),
             placement_records: Default::default(),
             nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
-            host_compositions: Default::default(),
             stored_column_top_spacings: Default::default(),
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),

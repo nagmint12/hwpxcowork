@@ -11,13 +11,6 @@ fn content_end(paragraphs: &[Paragraph]) -> Option<i32> {
         .max()
 }
 
-fn normalize_host(paragraph: &mut Paragraph, styles: &ResolvedStyleSet) -> Option<i32> {
-    match normalize_host_with_storage(paragraph, styles, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn normalize_host_with_storage<S: crate::storage::Storage>(
     paragraph: &mut Paragraph,
     styles: &ResolvedStyleSet,
@@ -120,16 +113,6 @@ pub(crate) fn normalize_host_with_storage<S: crate::storage::Storage>(
             / i64::from(old_line_height)) as i32;
         Some(delta)
     })
-}
-
-pub(crate) fn normalize(
-    original: &[Paragraph],
-    styles: &ResolvedStyleSet,
-) -> Option<Vec<Paragraph>> {
-    match normalize_with_storage(original, styles, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
 }
 
 pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(

@@ -11,7 +11,7 @@
 // 쪽 수는 편집기(rhwp) 조판이라 한/글과 다를 수 있다(알려진 차이 vendor/README.md) — 응답에 basis 로 적는다.
 // 끄기: 환경 HWPX_COWORK_PAGE_ESTIMATE=0 또는 config.verify.pages === false. 한도: config.verify.pages = { maxChars, maxPending, budgetMs, waitMs }
 import { HwpxDoc, EngineError } from '../engine/doc.js';
-import { firstParagraphHoldsNoContent } from '../engine/page-layout.js';
+import { firstParagraphHoldsNoContent, pageLayoutState, layoutSizesDigest } from '../engine/page-layout.js';
 import { EDIT_CALL } from './format-bundle.js';
 import { docBytesSync, containerFromBytesSync } from '../engine/toc.js';
 import { expandFieldFill } from '../engine/fields.js';
@@ -35,7 +35,7 @@ const memoCheck = (key, make) => {
   const v = make(); checkMemo.set(key, v); while (checkMemo.size > CHECK_MEMO_MAX) checkMemo.delete(checkMemo.keys().next().value);
   return v;
 };
-const ctxSig = (c) => JSON.stringify([c.roles ? [...c.roles] : null, c.paper || null, c.known || null, c.skill || null, c.fonts?.size || 0, c.leftover || null, c.sourceKey || null, c.cellShare?.share || null, c.leadLooks ? [...c.leadLooks].sort() : null, c.wideLooks ? [...c.wideLooks].sort() : null, c.headExample?.key || null, c.widthLooks ? [...c.widthLooks].sort() : null, ...(c.askedStyles?.length ? [{ asked: c.askedStyles }] : [])]);   // [hwpx-cowork] 2026-12-22 askedStyles = 지시 글이 이름을 적은 스타일   // [hwpx-cowork] 2026-12-20 widthLooks = 예시에도 있는 장평·자간 꼴   // [hwpx-cowork] 2026-12-19 headExample = 홀로 남은 제목을 셀 때 견줄 예시   // [hwpx-cowork] 2026-12-11 남은 틀 글 설정·예시 글(레인 W)
+const ctxSig = (c) => JSON.stringify([c.roles ? [...c.roles] : null, c.paper || null, c.known || null, c.skill || null, c.fonts?.size || 0, c.leftover || null, c.sourceKey || null, c.cellShare?.share || null, c.leadLooks ? [...c.leadLooks].sort() : null, c.wideLooks ? [...c.wideLooks].sort() : null, c.lookExample?.key || null, c.widthLooks ? [...c.widthLooks].sort() : null, ...(c.askedStyles?.length ? [{ asked: c.askedStyles }] : [])]);   // [hwpx-cowork] 2026-12-22 askedStyles = 지시 글이 이름을 적은 스타일   // [hwpx-cowork] 2026-12-20 widthLooks = 예시에도 있는 장평·자간 꼴   // [hwpx-cowork] 2026-12-19 lookExample = 좁은 칸 줄 바뀜·배경 그림 칸을 견줄 예시   // [hwpx-cowork] 2026-12-11 남은 틀 글 설정·예시 글(레인 W)
 
 // [hwpx-cowork] 2026-12-12 dry_run 결과 다시 쓰기의 셈(관리자 상태 GET /api/admin/perf-cache 의 dryReuse) — save*: 저장 전 검사를 건너뛴 수·못 건너뛴 수, pages*: 영수증 쪽 수 어림을 다시 쓴 수·다시 잰 수
 const DRY_REUSE_STATS = { saveHit: 0, saveMiss: 0, pagesHit: 0, pagesMiss: 0 };
@@ -98,13 +98,11 @@ const SPARSE_NOTE = (list) => `${list.map((x) => `${x.page}쪽`).join('·')}이 
 const TAIL_NOTE = (list) => `${list.map((x) => `${x.page}쪽`).join('·')}에는 앞 쪽 문단의 끝 줄만 있다(tail — 다음 쪽이 서식이 정한 새 쪽이라 서식대로 생긴 짧은 쪽). 분량을 줄이는 일이면 그 몇 줄을 줄여 한 쪽을 줄일 수 있다`;
 // 가려진 쪽(2026-11-17 — 24쪽 PDF 변환 문서: 개체 → 본문 뒤 쪽 배경 그림이 글 앞에 남아 16쪽의 본문 글이 그 그림 밑에 그려졌다). 작업자가 개체 → 본문 결과만 잰다
 const COVERED_NOTE = (list, total) => `${list.join('·')}쪽${total > list.length ? ` 등 ${total}쪽` : ''}에서 글 앞 그림이 본문 글을 덮는다(covered) — 그 그림을 지우거나(remove_rest) 글 뒤로(objects_to_body background:'behind') 보낸다`;
-// [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목(server/layout-worker.js orphanHeadsOf — 쪽 사실표와 같은 판정): 막지 않는 사실 + 바로 낼 고치기(그 제목 앞에서 새 쪽)
-const HEADS_NOTE = (list) => `${list.map((x) => `${x.page}쪽 [${x.at}]`).join('·')} 제목이 쪽 맨 아래에 홀로 남았다(heads — 다음 글은 다음 쪽). 고치기는 heads[].fix`;
 // [hwpx-cowork] 2026-12-19 마지막 쪽에 통째로 밀린 표·개체 하나만(server/layout-worker.js lastAloneOf — 08번 재확인: 마지막 연락처 표만 2쪽에): 사실 한 줄(tail 과 같은 성격 — 막지 않는다)
 const KIND_WORD = { table: '표', image: '그림', equation: '수식', shape: '도형', textbox: '글상자' };
 const LAST_ALONE_NOTE = (x) => `${x.page}쪽(마지막 쪽)에는 앞 쪽에 들지 않아 통째로 넘어간 ${KIND_WORD[x.kind] || '개체'} [${x.at}] 하나만 있다(last_alone). 한 쪽에 담으려면 앞 쪽 글을 줄이거나 그 ${KIND_WORD[x.kind] || '개체'}를 줄인다 — 따로 두는 것이 서식이면 그대로 둔다`;
-// 지정 서식 예시에도 홀로 남은 같은 스타일의 제목이면 서식대로 옮긴 것이라 세지 않는다(server/format-check.js exampleWideLooks 와 같은 생각) — 열쇠 = 묶음 내용, 스타일 이름 모음
-const exampleHeadMemo = new Map();
+// 지정 서식 예시에도 있는 꼴은 서식대로 옮긴 것이라 세지 않는다(server/format-check.js exampleWideLooks 와 같은 생각) — 열쇠 = 묶음 내용
+const exampleLookMemo = new Map();
 // [hwpx-cowork] 2026-12-20 좁은 칸 줄 바뀜(server/layout-worker.js cellWrapsOf)의 꼴 열쇠: 예시와 견주는 꼴 = 칸 안쪽 폭(mm 반올림)·글자 크기, 지금 문서와 견주는 지문 = 표·칸·글
 const wrapLook = (c) => `${Math.round(Number(c.widthMm) || 0)}|${Math.round(Number(c.sizePt) || 0)}`;
 const wrapSig = (c) => `${c.text}|${c.widthMm}|${c.lines}`;
@@ -117,30 +115,6 @@ export function imgBoxesOf(list, slacks, before = null) {
     .map((c) => ({ ...c, example: slacks.get(c.key), ...(before && !before.has(`${c.key}|${c.slack}`) ? { fresh: true } : {}) }));
 }
 export const imgSlackLooks = (list) => { const m = new Map(); for (const c of list || []) if (c?.key && Number.isFinite(c.slack)) m.set(c.key, Math.min(m.get(c.key) ?? Infinity, c.slack)); return m; };
-/**
- * 홀로 남은 제목 하나 → 영수증 heads[] 항목의 fix: 그 제목 앞에서 새 쪽(다음 문단이 쪽 나눔으로 시작했으면 그 쪽 나눔은 끈다 — 제목이 다음 글과 함께 간다).
- * 지금 문서 주소면 format op(dry_run 은 patch add), 이번 호출 insert 의 문단이면 그 문단의 merge, 잇지 못한 것이 있으면 글로
- */
-function orphanFix(h, map, ops, { dry, dryRunId }) {
-  const want = [[h.ref, true], ...(h.nextBreak && h.next ? [[h.next, false]] : [])];
-  const again = dry ? ` — ${dryRunId ? `edit({dry_run_id:'${dryRunId}', patch, dry_run:true})` : 'edit({dry_run_id, patch, dry_run:true})'} 로 다시 확인한다` : '';
-  const what = h.nextBreak ? '그 제목 앞에서 새 쪽(다음 문단의 쪽 나눔은 끈다)' : '그 제목 앞에서 새 쪽(쪽 나눔)';
-  const adds = []; const merges = []; let lost = false;
-  for (const [ref, on] of want) {
-    const src = map ? map.get(ref) : { now: ref };
-    if (src?.now) { adds.push({ op: 'format', at: src.now, paragraph: { pageBreakBefore: on }, reason: '쪽 끝에 홀로 남은 제목을 다음 쪽으로' }); continue; }
-    if (dry && src && Number.isInteger(src.op)) {
-      const o = ops[src.op]; const base = Array.isArray(o?.paragraphs) ? o.paragraphs[src.paragraph] : o;
-      const f = base?.format && typeof base.format === 'object' ? base.format : {};
-      merges.push({ op: src.op, paragraph: src.paragraph, merge: { format: { ...f, paragraph: { ...(f.paragraph || {}), pageBreakBefore: on } } } });
-      continue;
-    }
-    lost = true;
-  }
-  if (lost) return { text: `저장·반영 뒤 format {at:'<그 제목 문단>', paragraph:{pageBreakBefore:true}}${h.nextBreak ? " · 다음 문단은 paragraph:{pageBreakBefore:false}" : ''} — 다음 쪽에서 시작한다(이 영수증에서는 op 로 잇지 못함)` };
-  if (dry) return { text: `${what}${again}`, patch: [...merges, ...(adds.length ? [{ add: adds }] : [])] };
-  return adds.length === 1 ? { text: `${what} — 아래 op 를 edit 로`, op: adds[0] } : { text: `${what} — 아래 ops 를 edit 로`, op: adds[0], ops: adds };
-}
 const isolated = (e) => e instanceof ServiceError || e instanceof EngineError;
 // 문서를 건드렸는가(service.js docSig·sameDoc 과 같은 생각 — 같은 글 객체면 비교가 빠르다)
 const docSig = (doc) => [doc.header?.xml, ...doc.sections.map((s) => s.xml)];
@@ -211,7 +185,7 @@ export const pageEstimateMethods = {
     // [hwpx-cowork] 2026-12-10 서식 점검(wantCheck): 반영 흉내를 했으면 그 사본, 아니면 지금 문서에서 센다 → pages.format_check(영수증이 한 줄로 올린다 — server/format-check-service.js)
     let fc = null; let fcCtx = null; let applied = null;
     // [hwpx-cowork] 2026-12-20 pages.cellWraps = 좁은 칸 줄 바뀜(열거되지 않는 칸 — 영수증에는 서식 점검 항목으로만)
-    const result = (pages) => { if (fc && pages && typeof pages === 'object') pages.format_check = addSparse(fc, pages.sparse, pages.heads, pages.cellWraps, pages.imgBoxes); if (keepBytes && applied && pages && typeof pages === 'object') Object.defineProperty(pages, 'applied_bytes', { value: applied, enumerable: false }); return dry ? { ...(sim ? { made: sim.made, failed: sim.failed, skipped_ops: sim.skippedOps, created: !!sim.created, reached: sim.reached || [], layouts: sim.layouts || [] } : {}), pages } : pages; };   // [hwpx-cowork] 2026-12-21 C3 created·reached·layouts = 흉내가 만들기를 어디까지 했나(server/mcp2/service.js 가 저장 전 검사·미리 보기를 다시 하지 않게)
+    const result = (pages) => { if (fc && pages && typeof pages === 'object') pages.format_check = addSparse(fc, pages.sparse, pages.cellWraps, pages.imgBoxes); if (keepBytes && applied && pages && typeof pages === 'object') Object.defineProperty(pages, 'applied_bytes', { value: applied, enumerable: false }); return dry ? { ...(sim ? { made: sim.made, failed: sim.failed, skipped_ops: sim.skippedOps, created: !!sim.created, reached: sim.reached || [], layouts: sim.layouts || [] } : {}), pages } : pages; };   // [hwpx-cowork] 2026-12-21 C3 created·reached·layouts = 흉내가 만들기를 어디까지 했나(server/mcp2/service.js 가 저장 전 검사·미리 보기를 다시 하지 않게)
     if (wantCheck) { try { fcCtx = await this._formatCheckCtx(id, { rid, steps }); } catch (e) { console.error('[서식 점검]', e?.stack || e); fcCtx = null; } }
     const fcSig = fcCtx ? ctxSig(fcCtx) : '';
     // 지금 문서의 점검(판마다 한 번 — 기억). 실패는 null
@@ -292,7 +266,6 @@ export const pageEstimateMethods = {
       if (!res.ok) return result(dropUndef({ skipped: BUSY[res.reason] || `쪽 수를 빼었다(${res.error || res.reason})`, stopped: out.stopped,
         ...(sim && !sim.abort ? { pending: sim.applied + sim.applyFailed.length } : {}), ...(sim?.applyFailed?.length ? { apply_failed: sim.applyFailed.slice(0, 10) } : {}) }));
       const now = cached || res.results[0];
-      if (now?.texts) delete now.texts;   // [hwpx-cowork] 2026-12-19 본문 글은 사본(after)의 주소를 잇는 데만 — 기억하지 않는다
       if (!cached) remember(snap.key, now);
       let after = docs.length > (cached ? 0 : 1) ? res.results[cached ? 0 : 1] : null;
       // 구조 op 를 작업자에서 반영하지 못했으면(지문이 바뀐 대기 제안 등) '모두 반영하면'을 뺀다
@@ -324,18 +297,17 @@ export const pageEstimateMethods = {
       if (out.sparse && after?.sparsePlans?.plans?.length) await this._sparseFixes(id, out, after.sparsePlans, { version: snap.version, rawOps, dryRunId, readAt });
       const tail = (shown.tailShort || []).map(([p, f]) => ({ page: p + 1, fill: f }));
       if (tail.length) { out.tail = tail.slice(0, 10); out.note = [out.note, TAIL_NOTE(out.tail)].filter(Boolean).join(' · '); }
-      // [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목(막지 않는다) — 지정 서식 예시에도 홀로 남은 같은 스타일이면 세지 않는다
-      // [hwpx-cowork] 2026-12-20 예시의 꼴(홀로 남은 제목의 스타일·좁은 칸 줄 바뀜의 칸 폭·글자 크기)은 한 번 재어 함께 기억한다 — 좁은 칸 줄 바뀜도 예시에 같은 꼴이면 세지 않는다
+      // [hwpx-cowork] 2026-12-20 예시의 꼴(좁은 칸 줄 바뀜의 칸 폭·글자 크기, 배경 그림 칸의 여유)은 한 번 재어 함께 기억한다 — 좁은 칸 줄 바뀜도 예시에 같은 꼴이면 세지 않는다
       const exampleLooks = async () => {
-        const ex = fcCtx?.headExample;
+        const ex = fcCtx?.lookExample;
         if (!ex?.key || !ex.bytes) return null;
-        if (!exampleHeadMemo.has(ex.key)) {
+        if (!exampleLookMemo.has(ex.key)) {
           let got = null;
-          try { const r = await layoutChecker().estimate([{ bytes: ex.bytes, headsOnly: true }], { waitMs: lim.waitMs }); if (r.ok && r.results?.[0] && !r.results[0].error) got = { styles: new Set((r.results[0].heads || []).map((h) => h.style).filter(Boolean)), cells: new Set((r.results[0].cellWraps || []).map(wrapLook)), slacks: imgSlackLooks(r.results[0].imgSlacks) }; }
+          try { const r = await layoutChecker().estimate([{ bytes: ex.bytes, looksOnly: true }], { waitMs: lim.waitMs }); if (r.ok && r.results?.[0] && !r.results[0].error) got = { cells: new Set((r.results[0].cellWraps || []).map(wrapLook)), slacks: imgSlackLooks(r.results[0].imgSlacks) }; }
           catch { got = null; }
-          if (got) { exampleHeadMemo.set(ex.key, got); while (exampleHeadMemo.size > 32) exampleHeadMemo.delete(exampleHeadMemo.keys().next().value); }
+          if (got) { exampleLookMemo.set(ex.key, got); while (exampleLookMemo.size > 32) exampleLookMemo.delete(exampleLookMemo.keys().next().value); }
         }
-        return exampleHeadMemo.get(ex.key) || null;
+        return exampleLookMemo.get(ex.key) || null;
       };
       if (shown.cellWraps?.length) {
         const exLooks = await exampleLooks();
@@ -351,24 +323,6 @@ export const pageEstimateMethods = {
         const list = imgBoxesOf(shown.imgSlacks, slacks, before);
         if (list.length) Object.defineProperty(out, 'imgBoxes', { value: list, enumerable: false, configurable: true });
       }
-      if (shown.heads?.length) {
-        let heads = shown.heads;
-        const same = (await exampleLooks())?.styles;
-        if (same?.size) heads = heads.filter((h) => !(h.style && same.has(h.style)));
-        if (heads.length) {
-          let map = null;
-          if (shown === after && after.texts) {
-            try {
-              const nowTexts = await this._read(id, async () => { const { doc, meta } = await this._load(id); return meta.version === snap.version ? docBodyTexts(doc) : null; });
-              if (nowTexts) map = this._readerRefs(id, mapAfterRefs(nowTexts, after.texts, rawOps || []), snap.version, readAt);
-            } catch (e) { console.error('[홀로 남은 제목]', e?.stack || e); map = null; }
-            if (!map) map = new Map();   // 주소를 잇지 못하면 글로만
-          }
-          out.heads = heads.map((h) => ({ page: h.page + 1, at: h.ref, ...(h.next ? { next: h.next } : {}), text: h.text, ...(h.style ? { style: h.style } : {}), fix: orphanFix(h, map, rawOps || [], { dry, dryRunId }) }));
-          out.note = [out.note, HEADS_NOTE(out.heads)].filter(Boolean).join(' · ');
-        }
-      }
-      if (after?.texts) delete after.texts;
       if (shown.lastAlone) { out.last_alone = { page: shown.lastAlone.page + 1, at: shown.lastAlone.ref, kind: shown.lastAlone.kind, ...(shown.lastAlone.fill != null ? { fill: shown.lastAlone.fill } : {}) }; out.note = [out.note, LAST_ALONE_NOTE(out.last_alone)].filter(Boolean).join(' · '); }
       // 가려진 쪽(2026-11-17 — 개체 → 본문 결과): 글 앞 그림이 본문 글 위에 그려지는 쪽(쪽 번호 1부터 — 엔진 배치로 잰 값, 그림의 투명도는 보지 않는다)
       if (after?.covered?.length) { out.covered = after.covered.slice(0, 10).map((p) => p + 1); out.note = [out.note, COVERED_NOTE(out.covered, after.covered.length)].filter(Boolean).join(' · '); }
@@ -386,7 +340,7 @@ export const pageEstimateMethods = {
       const ret = result(out);
       // [hwpx-cowork] 2026-12-12 저장 때 다시 쓸 수 있는 dry_run 결과(사용자 지시 '같은 걸 3번 넣지 않게'): 흉내를 끝까지 했고 만들기·반영 실패·건너뛴 op 가 없고
       // dry_run 에만 있는 칸(sparse[].fix — 이번 호출의 patch 안)이 없을 때만. 영수증·JSON 에는 싣지 않는다(열거되지 않는 칸)
-      if (dry && snap.state && sim && !sim.abort && after && !sim.failed.length && !sim.skippedOps.length && !sim.applyFailed.length && !(out.sparse || []).some((x) => x.fix) && !(out.heads || []).some((x) => x.fix?.patch)) {
+      if (dry && snap.state && sim && !sim.abort && after && !sim.failed.length && !sim.skippedOps.length && !sim.applyFailed.length && !(out.sparse || []).some((x) => x.fix)) {
         Object.defineProperty(ret, 'reuse', { value: { ...snap.state, version: snap.version, todo: sim.todo, at: Date.now(), ...(fcCtx?.askedStyles ? { askedStyles: fcCtx.askedStyles } : {}) }, enumerable: false });
       }
       return ret;
@@ -407,7 +361,9 @@ export const pageEstimateMethods = {
       : meta.proposals.filter((p) => (pids || []).includes(p.pid) && p.status === 'pending').map((p) => p.pid)).sort((a, b) => a - b);
     // 문서 설정(편집 방식·지정 서식 등)·첨부 목록은 판을 올리지 않고 바뀔 수 있다 — 지문에 넣는다(바뀌면 저장 전 검사를 다시 한다)
     const atts = (meta.attachments || []).map((a) => `${a.aid}:${a.size ?? ''}`).sort();
-    return { sig: JSON.stringify([meta.version, meta.seq?.proposal ?? null, rid != null ? Number(rid) : null, String(author ?? ''), fcSig, sel, meta.settings ?? null, atts]), sel };
+    // [hwpx-cowork] 2026-12-25(9) 지정한 기관 서식(역할 문단의 빈 줄·새 쪽·표 꼴 기본을 정한다 — 대화 설정에 있어 meta 로는 보이지 않는다). dry_run 이 지정하려는 서식으로 미리 본 것이면 그 서식
+    let skill = null; try { skill = this.chat?.assignedSkillAid?.(meta.id) ?? null; } catch { skill = null; }
+    return { sig: JSON.stringify([meta.version, meta.seq?.proposal ?? null, rid != null ? Number(rid) : null, String(author ?? ''), fcSig, sel, meta.settings ?? null, atts, skill]), sel };
   },
 
   /**
@@ -627,6 +583,12 @@ export const pageEstimateMethods = {
     await new Promise((r) => setImmediate(r));   // 직렬화(대기열 안)와 사본 읽기를 한 덩어리로 잡지 않게
     const doc = new HwpxDoc(containerFromBytesSync(bytes));
     const ctx = sim._ctx(id, doc, meta, author); ctx.preview = true; ctx.estimate = true;
+    // [hwpx-cowork] 2026-12-25(3) 늦은 구역 나눔을 해 보는 흉내(기대 상태가 아직 없는 late 단계): 지금 문서의 문단이 반영마다 옮겨진 자리를 따라 적어, 나눌 문단의 닻(지금 문서에 이미 있는
+    // 가장 가까운 앞 문단)을 정한다(server/service.js _applyCore → engine/page-layout.js anchorLateSplits). lateBase = 해 볼 때의 문서 꼴 — 제안을 만들 때 문서가 그대로인지 견준다(_proposeCore)
+    const lateProbe = (steps || []).some((s) => s.kind === 'structure' && s.late && !s.lateState);
+    const lateTrail = lateProbe ? startTrail(meta, doc.sectionSizes()) : null;
+    const lateBase = lateProbe ? { parts: pageLayoutState(doc, []).parts, sizes: layoutSizesDigest(doc.sections.map((s) => s.bodyParas.length)) } : null;
+    const deferred = [];   // 해 볼 늦은 구역 나눔 제안 — 제 차례의 문서를 떠 두고 건너뛴다(아래 반영 고리)
     const trail = origins ? startTrail(meta, doc.sectionSizes()) : null;   // [hwpx-cowork] 2026-12-22 지금 주소 → 사본 주소(서식 점검의 고침을 지금 문서의 표로 잇는다)
     const late = () => Date.now() > deadline;
     // 서버 스레드를 오래 잡지 않게 30ms 마다 한 번 물러난다 — 사본만 고치므로 그 사이 다른 요청이 문서를 바꿔도 이 흉내와 섞이지 않는다
@@ -652,7 +614,9 @@ export const pageEstimateMethods = {
           const given = cell?.input || x.input;
           for (const input of (given?.fieldFill ? expandFieldFill(doc, given) : [given])) { const { applyNow, ...rest } = input; create(x.index, rest); await tick(); }
         }
-      } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops, ...(step.follow ? { follow: true } : {}) } });
+      // [hwpx-cowork] 2026-12-25 늦은 구역 나눔 묶음(step.late — server/mcp2/ops.js): 기대 상태(step.lateState — server/mcp2/service.js _lateStructure 가 해 보고 적은 것)가 있으면 그대로,
+      // 없으면 해 보기(probe)로 만든다 — 반영 직전에 상태를 적는다(server/service.js _applyCore)
+      } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops, ...(step.follow ? { follow: true } : {}), ...(step.late ? { late: step.lateState ? structuredClone(step.lateState) : { probe: true } } : {}) } });
       else if (step.kind === 'solo_layout') create(step.index, { type: 'page_layout', pageLayout: { ops: step.ops } });   // [hwpx-cowork] 2026-12-04 XML 뼈대(op 하나 = 제안 하나)
       else if (step.kind === 'alternatives') {
         // 비교안(둘 이상)은 [모두 반영]에 들지 않는다 — 만들어 보기만(gid). 하나면 보통 바꿈처럼
@@ -710,6 +674,12 @@ export const pageEstimateMethods = {
     for (const p of todo) {
       await tick();
       if (late()) return ABORT('시간 한도를 넘어 반영 흉내를 멈췄다');
+      // [hwpx-cowork] 2026-12-25(4) 늦은 구역 나눔의 해 보기: 제 차례의 문서를 떠 두고 건너뛴다. 뒤 제안(차례 새로 고침 등)까지 마저 반영한 끝 사본이 모델이 본 모습이고 그 주소로 before_ref 를 냈으므로,
+      // 끝 사본의 주소를 이 시점의 주소로 옮긴 다음에 해 본다(아래 — server/service.js _probeLate). point = 이 시점의 문단이 그 뒤 어디로 옮겨지는지 따라 적는 표
+      if (p.type === 'page_layout' && p.pageLayout?.late && p.pageLayout.late !== true && p.pageLayout.late.probe) {
+        deferred.push({ p, bytes: docBytesSync(doc), origin: lateTrail ? takeOrigins([], new Map(), lateTrail).now : null, point: startTrail(meta, doc.sectionSizes()) });
+        continue;
+      }
       const sig = docSig(doc); const st = p.status;
       try { ordered.apply(p); out.applied++; }
       catch (e) {
@@ -718,6 +688,11 @@ export const pageEstimateMethods = {
         out.applyFailed.push({ ...(made.has(p.pid) ? { op: made.get(p.pid) } : { pid: p.pid }), error: errText(e) });
         if (!isolated(e) || p.status !== st || !sameDoc(doc, sig)) return ABORT(`제안 ${made.has(p.pid) ? `(op ${made.get(p.pid)})` : `#${p.pid}`} 반영이 문서를 반쯤 바꾼 채 실패해 쪽 수를 빼었다(${errText(e).slice(0, 120)})`);
       }
+    }
+    for (const d of deferred) {
+      await tick();
+      try { sim._probeLate(ctx, d.p, new HwpxDoc(containerFromBytesSync(d.bytes)), { back: takeOrigins([], new Map(), d.point).now, origin: d.origin, final: doc, author }); out.applied++; }
+      catch (e) { if (!isolated(e)) throw e; out.applyFailed.push({ ...(made.has(d.p.pid) ? { op: made.get(d.p.pid) } : { pid: d.p.pid }), error: errText(e) }); }
     }
     await tick();
     if (late()) return ABORT('시간 한도를 넘어 반영 흉내를 멈췄다');
@@ -735,6 +710,9 @@ export const pageEstimateMethods = {
       && !sim._writesFirstParagraph(meta, r)) {
       try { doc.formatParagraphs(['s0/p0'], { paragraph: { lineSpacing: { type: 'PERCENT', value: 0 } } }); out.memoLine = true; } catch { /* 옛 머리 등 — 보통 줄 높이로 잰다 */ }
     }
+    // [hwpx-cowork] 2026-12-25 늦은 구역 나눔 묶음이 반영된 결과 — 기대 상태(반영 직전의 구역 구성·문단 수)와 이름표(어느 문단 앞에서 나뉘었는지). 실제 제안은 이 값으로 만든다
+    out.lates = meta.proposals.filter((p) => made.has(p.pid) && p.type === 'page_layout' && p.pageLayout?.late).map((p) => ({ op: made.get(p.pid), applied: p.status === 'applied', state: p.pageLayout.late === true ? p.pageLayout.state : null, labels: p.pageLayout.labels,
+      ...(lateBase ? { ops: p.pageLayout.ops, base: lateBase } : {}) }));   // ops = 닻(via)이 달린 ops — 실제 제안이 그 닻을 싣는다
     if (trail) out.origins = { ...takeOrigins(todo, made, trail), doc };   // doc = 바로 아래 after 바이트를 내는 그 사본(읽기만 — 다시 열지 않게)
     out.after = docBytesSync(doc);
     return out;

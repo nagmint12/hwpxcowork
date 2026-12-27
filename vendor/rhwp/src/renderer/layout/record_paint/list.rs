@@ -4,6 +4,8 @@
 //! 한다. 그런 다음 끼운 글을 '글자 수 0 인 조각'으로 바꿔 **모델 문단·모델 글자 번호**로 그린다. 쪽 나무로 나가는 글자 번호는 늘 모델의 것이라
 //! 캐럿·선택·필드 범위가 그대로 맞는다.
 use super::super::*;
+use super::floats::{occupy_seats, Floats};
+use super::objects::{seats, Seat};
 use super::{note, PieceAt, PieceHost};
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, MarkerHead, NumberingMarker, Paragraph};
@@ -14,7 +16,7 @@ use crate::renderer::composer::{
 };
 use crate::renderer::list_layout::{
     axis_inserts, cell_padding, column_width, list_axis, model_control, to_model, AxisInsert, Hu, LineRec, ListHost,
-    ListKind, ListPiece, ObjectRec, ParaRec, Wrap,
+    ListKind, ListPiece, NestedTable, ObjectRec, ParaRec,
 };
 use crate::renderer::style_resolver::detect_lang_category;
 use std::collections::HashMap;
@@ -33,6 +35,13 @@ pub(crate) struct RecordLines {
     /// 문단의 세로 정렬(0 = 글꼴 기준)과, 이 몫의 줄마다 줄 위끝에서 정렬점까지의 거리(px).
     align: u8,
     points: Vec<f64>,
+    /// [hwpx-cowork] 2026-12-24 글자처럼 개체가 든 줄과 줄 그리기가 띄울 폭. 캡션은 비어 있다 — 캡션의 그림·수식은 줄 그리기가 그린다.
+    seats: Vec<Seat>,
+}
+impl RecordLines {
+    pub(super) fn seats(&self, ctx: Option<&CellContext>) -> &[Seat] {
+        if Some(&self.owner) == ctx { &self.seats } else { &[] }
+    }
 }
 /// 목록 축에 글을 끼운 필드.
 #[derive(Debug)]
@@ -61,7 +70,7 @@ pub(super) struct PaintList<'a> {
     pub content: (f64, f64),
     /// 줄을 채운 단 폭. 줄 안 탭의 기준 폭도 이것이다.
     pub column: Hu,
-    /// 칸의 '한 줄로 입력'.
+    /// 칸의 '한 줄로 입력'(SQUEEZE·KEEP).
     pub squeeze: bool,
     /// 이 목록의 칸 번호(캡션은 `CAPTION_CELL`)와 글자 방향.
     pub cell: usize,
@@ -70,9 +79,19 @@ pub(super) struct PaintList<'a> {
     pub owner: Option<CaptionOwner>,
     /// 문단 테두리·배경이 잘리는 아래끝(쪽 px). 칸은 칸 마디가 스스로 자르므로 없다.
     pub floor: Option<f64>,
+    /// 문단 번호의 계수기에 드는 목록인가(적혀 있지 않은 번호를 그리면서 센다). 캡션과 글상자의 문단은 들지 않는다.
+    pub counts: bool,
 }
 /// 캡션을 칸 경로로 부르는 번호(편집기·질의와 함께 쓰는 약속).
 pub(super) const CAPTION_CELL: usize = crate::document_core::TABLE_CAPTION_CELL_SENTINEL;
+
+/// 개체를 그릴 문단 — 목록 안 차례, 줄에 적는 문단 번호, 칸 경로.
+#[derive(Clone, Copy)]
+pub(super) struct PaintPart<'a> {
+    pub para: u32,
+    pub para_index: usize,
+    pub ctx: &'a CellContext,
+}
 
 /// 그릴 준비가 된 문단 몫.
 pub(super) struct PaintPara {
@@ -81,8 +100,9 @@ pub(super) struct PaintPara {
     pub para: Paragraph,
     /// 그릴 구성 줄.
     pub lines: std::ops::Range<usize>,
-    head: usize,
+    pub head: usize,
     fields: Vec<GuideField>,
+    pub seats: Vec<Seat>,
 }
 
 /// 문단 안 글자 자리마다의 원시 자리. 자리표가 없는 문단은 글자 폭으로 센다.
@@ -158,6 +178,7 @@ pub(super) fn compose_piece(
     let mut own = list_axis(model).unwrap_or_else(|| model.clone());
     let (segs, head) = line_segs(&own, rec, lines);
     let count = segs.len();
+    let seats = seats(&own, rec.para, &segs, objects, &inserts);
     // 줄과 함께 축 보정값·파일 줄 사본도 지운다(남기면 줄 시작이 두 번 올라간다).
     own.replace_line_segs(segs);
     let tables = shell_inline_tables(&mut own, rec.para, objects);
@@ -174,7 +195,7 @@ pub(super) fn compose_piece(
     composed.line_top_extra.resize(composed.lines.len().max(count), 0);
     let lines = head..(head + lines.len()).min(composed.lines.len());
     if inserts.is_empty() {
-        return Some(PaintPara { composed, para: own, lines, head, fields: Vec::new() });
+        return Some(PaintPara { composed, para: own, lines, head, fields: Vec::new(), seats });
     }
     let fields = to_model_axis(&mut composed, &inserts, &own);
     let mut para = model.clone();
@@ -188,7 +209,7 @@ pub(super) fn compose_piece(
         seg.text_start = to_model(&inserts, seg.text_start).0;
     }
     para.replace_line_segs(segs);
-    Some(PaintPara { composed, para, lines, head, fields })
+    Some(PaintPara { composed, para, lines, head, fields, seats })
 }
 
 /// 목록 축으로 짠 구성을 모델 축으로 되돌린다: 끼운 글은 글자 수 0 인 조각(`inserted_control_text`)이 되고, 줄·개체·각주의 글자 번호와 부호 차례는
@@ -283,7 +304,7 @@ fn to_model_axis(composed: &mut ComposedParagraph, inserts: &[AxisInsert], own: 
     });
     fields
 }
-fn to_model_control(inserts: &[AxisInsert], control: usize) -> Option<usize> {
+pub(super) fn to_model_control(inserts: &[AxisInsert], control: usize) -> Option<usize> {
     model_control(inserts, u16::try_from(control).ok()?).map(usize::from)
 }
 
@@ -360,6 +381,11 @@ impl LayoutEngine {
         self.record_cell.borrow().as_ref().is_some_and(|lines| Some(&lines.owner) == ctx)
     }
 
+    /// [hwpx-cowork] 2026-12-26 번호뿐인 줄에 앞 캐럿 자리를 적는가 — 칸 각주를 켠 문서만이다. 번호를 줄마다 가르는 자는 기록이 있든 없든 하나다(`NoteLineSlots`).
+    pub(in crate::renderer::layout) fn record_notes_on(&self, ctx: Option<&CellContext>) -> bool {
+        self.record_lines_on(ctx)
+    }
+
     /// [hwpx-cowork] 2026-12-24 글자 배경·글자 테두리 상자의 위끝(줄 위끝에서의 px). 상자는 글자 크기만 한 네모이고, 글꼴 기준 문단이면 기준선에서 위로
     /// 0.85, 위·가운데·아래 정렬 문단이면 상자의 위·가운데·아래가 정렬점에 온다. 글은 따로 제 글꼴의 위·아래 몫으로 놓여 상자 안에서 조금 내려가거나
     /// 올라간다(한/글 2022 그림: 16pt 와 섞인 7pt·10pt 의 테두리). 기록으로 그리는 중이 아니면 `None`.
@@ -431,11 +457,14 @@ impl LayoutEngine {
             list,
             content,
             column,
-            squeeze: cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
+            // [hwpx-cowork] 2026-12-25 KEEP 도 SQUEEZE 와 똑같이 줄인다(한/글 2022 쪽 그림: 시험지 `u1_squeeze` 의 두 값이 열한 사례 모두 같다). 전에는 SQUEEZE 만 줄여
+            // KEEP 칸의 긴 글이 칸 밖(폭 9,490 자리에 48,728)으로 나가 잘렸다.
+            squeeze: cell.line_wrap != 0,
             cell: cell_index,
             text_direction: cell.text_direction,
             owner: None,
             floor: None,
+            counts: true,
         };
         self.paint_list(tree, node, &list, styles, host);
     }
@@ -452,10 +481,10 @@ impl LayoutEngine {
         let PaintList { paragraphs, list, content, column, .. } = *own;
         let px = |hu: Hu| hwpunit_to_px(hu, self.dpi);
         let area = LayoutRect { x: content.0, y: content.1, width: px(column), height: px(list.used) };
-        if list.objects.iter().any(|object| !object.inline && object.table.is_none()) {
-            note("objects");
-        }
         let background = node.children.len();
+        // [hwpx-cowork] 2026-12-24 앞 조각의 문단이 앵커인 개체(이어진 안쪽 표, 앞 조각에 못 든 그림)는 이 조각에 그 문단의 줄이 없다 — 글보다 먼저 놓였다.
+        let mut floats = Floats::default();
+        self.paint_carried(tree, node, own, styles, host, &mut floats);
         let mut done = 0;
         for rec in &list.paras {
             let Some(model) = paragraphs.get(rec.para as usize) else { continue };
@@ -471,11 +500,16 @@ impl LayoutEngine {
             };
             let Some(mut made) = compose_piece(model, rec, lines, &list.objects, styles, pages) else { continue };
             made.composed.cell_line_wrap_squeeze = own.squeeze;
+            if own.cell == CAPTION_CELL {
+                made.seats.clear();
+            } else {
+                occupy_seats(&mut made, model, rec.para, &list.objects);
+            }
+            made.keep_recorded_rows(lines);
             note_hidden_guides(model, &made.fields);
             let style = styles.para_styles.get(usize::from(model.para_shape_id));
             // 번호 글은 문단의 첫 몫에서 한 번만 정한다 — 적혀 있지 않은 번호는 계수기를 문서 차례로 한 칸 옮긴다.
-            // 캡션 문단은 그 계수기에 들지 않는다(`assign_numbering_markers`) — 여기서 세면 뒤 본문의 번호가 밀린다. 조판도 폭을 안 주었다.
-            let counted = own.cell != CAPTION_CELL || !matches!(model.numbering_marker, NumberingMarker::Unresolved);
+            let counted = own.counts || !matches!(model.numbering_marker, NumberingMarker::Unresolved);
             let bullet = style.is_some_and(|s| s.head_type == HeadType::Bullet);
             if rec.first_seg == 0 && (counted || bullet) {
                 if let Some(numbered) = self.apply_paragraph_numbering(
@@ -501,6 +535,7 @@ impl LayoutEngine {
                 line: made.lines.start,
                 fields: std::mem::take(&mut made.fields),
                 align: style.map_or(0, |style| style.vertical_alignment),
+                seats: made.seats.clone(),
                 points: lines.iter().map(|line| px(line.baseline + line.top_extra)).collect(),
             };
             let from = node.children.len();
@@ -556,11 +591,16 @@ impl LayoutEngine {
                 }
             }
             done = lines.last().map_or(done, |line| line.y + line.box_h + line.spacing);
-            self.add_footnote_superscripts(tree, node, &made.para, styles);
+            // [hwpx-cowork] 2026-12-26 각주·미주 번호는 줄 그리기가 부호가 든 줄에만 그린다. 조각마다 덧붙이던 것은 번호 없는 조각에도 번호를 하나 더 그렸다
+            // (한/글 2022 는 부호가 있는 줄 하나에만 — 시험지 `n01_split` a·b·e).
             if own.cell == CAPTION_CELL {
                 self.paint_inline_shapes(tree, node, model, rec.para as usize, &ctx, styles, host);
+            } else {
+                self.paint_inline_objects(tree, &mut node.children, from, model, rec, &made, own, &ctx, styles, host);
             }
-            self.paint_tables(tree, node, model, rec, own, para_index, &ctx, styles, host);
+            let part = PaintPart { para: rec.para, para_index, ctx: &ctx };
+            self.paint_tables(tree, node, model, own, &part, styles, host, &mut floats);
+            self.paint_floats(tree, node, model, own, &part, styles, host, &mut floats);
         }
         if !self.para_border_ranges.borrow().is_empty() {
             // 이웃 문단과 테두리를 잇는지는 이 조각에 없는 문단의 모양까지 본다. 읽는 것은 문단 모양 번호뿐이다.
@@ -591,6 +631,7 @@ impl LayoutEngine {
             }
             self.para_border_ranges.borrow_mut().clear();
         }
+        floats.settle(node, background);
     }
 
     /// 캡션 안 글자처럼 도형. 줄 그리기는 자리만 적는다. 이 문단 몫에 없는 도형은 자리가 적히지 않아 건너뛴다.
@@ -622,56 +663,76 @@ impl LayoutEngine {
 
     /// 문단 몫에 든 표를 제 기록으로 그린다. 자리도 기록의 값이다 — 글자처럼 표의 가로만 줄 그리기가 껍데기를 놓으며 적은 값을 읽는다(기록에 없다).
     #[allow(clippy::too_many_arguments)]
-    fn paint_tables(
+    pub(super) fn paint_tables(
         &self,
         tree: &mut PageLayoutContext,
         node: &mut RenderNode,
         model: &Paragraph,
-        rec: &ParaRec,
         own: &PaintList<'_>,
-        para_index: usize,
-        ctx: &CellContext,
+        at: &PaintPart<'_>,
         styles: &ResolvedStyleSet,
         host: &PieceHost<'_>,
+        floats: &mut Floats,
     ) {
-        let px = |hu: Hu| hwpunit_to_px(hu, self.dpi);
-        for object in own.list.objects.iter().filter(|object| object.key.para == rec.para) {
+        let (px, PaintPart { para_index, ctx, .. }) = (|hu: Hu| hwpunit_to_px(hu, self.dpi), *at);
+        for object in own.list.objects.iter().filter(|object| object.key.para == at.para) {
             let Some(made) = &object.table else { continue };
             let inserts = axis_inserts(model);
             // 모델이 싣지 않은 개체의 표는 그릴 것이 모델에 없다.
             let Some(control) = to_model_control(&inserts, usize::from(object.key.control)) else { continue };
             let Some(Control::Table(table)) = model.controls.get(control) else { continue };
-            // 기록의 자리와 틀은 차지 상자 기준이고, 줄 그리기가 적은 x 는 바깥 왼 여백 뒤다.
+            // 기록의 자리와 틀은 차지 상자 기준이다. 줄 그리기가 적은 x 는 칸이면 차지 상자의 왼쪽 끝(`occupy_seats`), 캡션이면 바깥 왼 여백 뒤다.
             let left = if object.inline {
                 let Some((x, _)) = tree.get_inline_shape_position(host.section, para_index, control, Some(ctx)) else {
                     note("objects");
                     continue;
                 };
-                x - px(Hu::from(table.outer_margin_left))
+                x - if own.cell == CAPTION_CELL { px(Hu::from(table.outer_margin_left)) } else { 0.0 }
             } else {
                 own.content.0 + px(object.x)
             };
             let origin = (left + px(made.frame.0), own.content.1 + px(object.y + made.frame.1));
-            let mut path = ctx.clone();
-            path.path.push(CellPathEntry { control_index: control, cell_index: 0, cell_para_index: 0, text_direction: 0 });
-            let inner = PieceHost {
-                section: host.section,
-                at: Some((para_index, control)),
-                cell_ctx: Some(path),
-                styles,
-                bins: host.bins,
-                outline_numbering_id: host.outline_numbering_id,
-                body_top: None,
-                decorate: None,
-            };
-            let at = PieceAt { frame: made.frame, caption: made.caption, list: made.caption_list.as_deref() };
             let first = node.children.len();
-            self.paint_piece_with_caption(tree, node, table, &made.record, &at, origin, &inner);
-            if object.wrap == Wrap::Behind && !object.inline {
-                // 글 뒤로 표는 이 목록의 글 아래에 깔린다.
-                node.children.rotate_left(first);
+            self.paint_inner_table(tree, node, table, made, origin, ctx, (para_index, control), styles, host);
+            if !object.inline {
+                floats.take(node, first, &table.common);
             }
         }
+    }
+
+    /// 목록 문단(`ctx` = 그 문단의 칸 경로)에 든 표 하나와 그 캡션. `at` = 표 마디에 적을 문단 번호와 부호, `origin` = 표 틀 왼쪽 위(쪽 px).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_inner_table(
+        &self,
+        tree: &mut PageLayoutContext,
+        node: &mut RenderNode,
+        table: &Table,
+        made: &NestedTable,
+        origin: (f64, f64),
+        ctx: &CellContext,
+        at: (usize, usize),
+        styles: &ResolvedStyleSet,
+        host: &PieceHost<'_>,
+    ) {
+        let mut path = ctx.clone();
+        // [hwpx-cowork] 2026-12-26 글상자에 바로 든 표의 칸은 글상자 문단이 아니다. 그 안쪽부터는 표의 칸을 그리는 것이다.
+        let boxed = host.boxed.map(|boxed| super::text_box::Boxed { direct: ctx.in_textbox, ..boxed });
+        path.in_textbox = false;
+        path.path.push(CellPathEntry { control_index: at.1, cell_index: 0, cell_para_index: 0, text_direction: 0 });
+        let inner = PieceHost {
+            section: host.section,
+            at: Some(at),
+            cell_ctx: Some(path),
+            styles,
+            bins: host.bins,
+            outline_numbering_id: host.outline_numbering_id,
+            body_top: None,
+            decorate: None,
+            boxed,
+            anchor: host.anchor,
+        };
+        let place = PieceAt { frame: made.frame, caption: made.caption, list: made.caption_list.as_deref() };
+        self.paint_piece_with_caption(tree, node, table, &made.record, &place, origin, &inner);
     }
 
     pub(super) fn cell_context(&self, host: &PieceHost<'_>, cell: usize, para: usize, text_direction: u8) -> CellContext {
@@ -688,6 +749,8 @@ impl LayoutEngine {
                 if let Some(last) = ctx.path.last_mut() {
                     *last = entry(last.control_index);
                 }
+                // [hwpx-cowork] 2026-12-26 글상자에 바로 든 표의 캡션 줄은 글상자 안의 글로 적는다(옛 글상자 그리기의 약속).
+                ctx.in_textbox |= cell == CAPTION_CELL && host.boxed.is_some_and(|boxed| boxed.direct);
                 ctx
             }
             None => {
@@ -705,7 +768,13 @@ fn align_runs(drawn: &mut RenderNode, rec: &ParaRec, lines: &[LineRec], align: u
     let RenderNodeType::TextLine(line) = &drawn.node_type else { return };
     let index = line.line_index.and_then(|index| index.checked_sub(rec.first_seg));
     let Some(own) = index.and_then(|index| lines.get(index as usize)) else { return };
-    let (point, now) = (hwpunit_to_px(own.baseline + own.top_extra, dpi), line.baseline);
+    align_runs_to(drawn, hwpunit_to_px(own.baseline + own.top_extra, dpi), align, styles, dpi);
+}
+
+/// `point` = 줄 위끝에서 정렬점까지(px).
+pub(in crate::renderer::layout) fn align_runs_to(drawn: &mut RenderNode, point: f64, align: u8, styles: &ResolvedStyleSet, dpi: f64) {
+    let RenderNodeType::TextLine(line) = &drawn.node_type else { return };
+    let now = line.baseline;
     for child in &mut drawn.children {
         let RenderNodeType::TextRun(run) = &mut child.node_type else { continue };
         let Some(style) = run.char_shape_id.and_then(|id| styles.char_styles.get(id as usize)) else { continue };
@@ -852,5 +921,5 @@ pub(crate) fn mark_guide(line: &mut RenderNode, at: usize, count: usize) -> Opti
 /// 시험·진단: 구성한 줄의 보이는 글.
 #[cfg(test)]
 pub(super) fn shown(composed: &ComposedParagraph, line: usize) -> String {
-    composed.lines[line].runs.iter().map(|run| effective_text_for_metrics(run).to_string()).collect()
+    composed.lines[line].runs.iter().map(|run| crate::renderer::composer::effective_text_for_metrics(run).to_string()).collect()
 }

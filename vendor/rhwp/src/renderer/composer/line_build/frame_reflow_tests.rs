@@ -178,6 +178,7 @@ fn frame_reflow_projects_two_intervals_as_one_physical_row() {
         0..9_000,
         100,
         vec![FrameExclusion {
+            more: false,
             horizontal: 3_000..5_000,
             vertical: 0..10_000,
             policy: FrameExclusionPolicy::BothSides,
@@ -235,6 +236,7 @@ fn frame_reflow_retries_a_taller_row_without_consuming_the_cursor() {
         0..9_000,
         0,
         vec![FrameExclusion {
+            more: false,
             horizontal: 4_000..5_000,
             vertical: 1_000..5_000,
             policy: FrameExclusionPolicy::BothSides,
@@ -662,6 +664,7 @@ fn frame_rejected_rows_reflow_without_propagating_cached_source_flags() {
         0..9_000,
         100,
         vec![FrameExclusion {
+            more: false,
             horizontal: 3_000..5_000,
             vertical: 0..10_000,
             policy: FrameExclusionPolicy::BothSides,

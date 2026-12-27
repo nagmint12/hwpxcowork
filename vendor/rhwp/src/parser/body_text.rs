@@ -748,6 +748,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                         field_id: 0,
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        controls_before: Some(ctrl_idx),
                     });
                 }
             } else if is_extended_only_ctrl_char(ch) {

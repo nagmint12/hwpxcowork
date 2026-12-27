@@ -6,19 +6,6 @@ use crate::model::paragraph::Paragraph;
 /// 그 띠가 차지하는 공간은 셀 높이와 첫 분할 유닛에 포함해야 한다.
 pub(crate) struct CellParagraphBefore {
     pub flow_before: f64,
-    pub stored_lead: f64,
-}
-
-impl CellParagraphBefore {
-    pub fn occupied_before(&self) -> f64 {
-        self.flow_before + self.stored_lead
-    }
-
-    /// A floating paragraph anchor precedes its saved text lead. The same lead
-    /// is reserved by text layout; adding it to the floating frame counts it twice.
-    pub fn stored_anchor_top(&self, first_text_top: f64) -> f64 {
-        first_text_top - self.stored_lead
-    }
 }
 
 pub(crate) fn paragraph_before(
@@ -48,7 +35,6 @@ pub(crate) fn paragraph_before(
     };
     CellParagraphBefore {
         flow_before,
-        stored_lead,
     }
 }
 

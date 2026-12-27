@@ -889,6 +889,10 @@ impl DocumentCore {
         if let Some(measured) = self.measured_sections.get_mut(section_idx) {
             measured.shift_for_insert(insert_para_idx + 1);
         }
+        // [hwpx-cowork] 2026-12-25 쪽 나눔이 밀렸으면 쪽 목록은 앞 번호로 남는다.
+        if self.interactive_layout.pending {
+            self.interactive_layout.displaced.insert(section_idx);
+        }
 
         // [Task #2299] 신규 문단들(표 host·이웃 빈 문단·분할 우측)의 placeholder
         // vpos 를 흐름에 연결한다 — 방치하면 이후 편집의 vpos 재계산이 이를 저장
@@ -1171,7 +1175,7 @@ impl DocumentCore {
 
         if !treat_as_char {
             // [hwpx-cowork] 2026-12-02 글자처럼 취급을 끈 표(표 만들기 대화상자 기본값)도 너비·높이 '임의 값'을 쓴다 — 종전에는
-            // 여기서 일찍 돌아가 버렸다(100mm 요청 → 148mm, 감사 artifacts/menu-parity-20261202/audit/table.md D1).
+            // 여기서 일찍 돌아가 버렸다(100mm 요청 → 148mm).
             let options = super::TableCreationOptions {
                 column_widths: col_widths_hu
                     .filter(|w| w.len() == col_count as usize && w.iter().all(|v| *v > 0))

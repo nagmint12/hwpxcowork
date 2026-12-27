@@ -230,11 +230,6 @@ export class HwpDocument {
      */
     captureSectionRaw(section_idx: number): number;
     /**
-     * [hwpx-cowork] 칸 문단 줄 구성 기억의 상태(시험·진단용): `{"entries":n,"hits":n,"misses":n,"passes":n,"keptPasses":n,"environmentChanges":n}`.
-     * hits = 같은 내용·같은 폭이라 다시 줄 나눔하지 않은 횟수(문서를 연 뒤 누적).
-     */
-    cellComposeMemoStats(): string;
-    /**
      * 개체 순서 — operation: front | back | forward | backward. 칸 안 개체도 된다(본문은 changeShapeZOrder 와 같다).
      */
     changeObjectZOrderH2022(sec: number, ppi: number, cell_path_json: string, ci: number, operation: string): string;
@@ -1907,13 +1902,9 @@ export class HwpDocument {
      */
     getTableProperties(section_idx: number, parent_para_idx: number, control_idx: number): string;
     /**
-     * [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 새 길 표 조각의 기록. 옛 길 표는 내지 않는다.
+     * [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 표 조각의 기록.
      */
     getTableRecords(page: number): string;
-    /**
-     * [hwpx-cowork] 2026-12-23 진단용: 옛 길로 조판한 자리마다 `bits` 의 종류를 켰다면 새 길이 냈을 표 높이·첫 판정(그림자). 문서 상태를 바꾸지 않는다.
-     */
-    getTableShadow(bits: number): string;
     /**
      * 문단에 텍스트박스가 있는 Shape 컨트롤이 있으면 해당 control_index를 반환한다.
      * 없으면 -1을 반환한다.
@@ -2866,8 +2857,8 @@ export class HwpDocument {
      */
     replaceTextInCellDeferredPagination(section_idx: number, parent_para_idx: number, control_idx: number, cell_idx: number, cell_para_idx: number, char_offset: number, delete_count: number, text: string): string;
     /**
-     * [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(자리는 `tableRoutes` 의 앞 세 값)를 새 표·목록 고리로 차례로 짠다.
-     * `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 종류 스위치는 보지 않고 문서 상태를 바꾸지 않는다.
+     * [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(구역, 문단, 조판 부호)를 표·목록 고리로 차례로 짠다.
+     * `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 문서 상태를 바꾸지 않는다.
      */
     replayTable(section: number, para: number, control: number, steps: string): string;
     /**
@@ -3334,10 +3325,6 @@ export class HwpDocument {
      */
     setTableRecordRead(enabled: boolean): void;
     /**
-     * [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류 비트를 바꾸고 다시 조판한다. 제품 화면은 부르지 않는다(기본값은 엔진 상수).
-     */
-    setTableRoute(bits: number): void;
-    /**
      * 개체에 글상자를 붙이거나 뗀다 — 웹한글컨트롤 `Run("ShapeObjAttach/DetachTextBox")`.
      */
     setTextBoxAt(para_in_list: number, control_index: number, attach: boolean): string;
@@ -3487,6 +3474,10 @@ export class HwpDocument {
      */
     tableEditAtCursor(list_id: number, op: string): string;
     /**
+     * [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 수·그린 수와, 0 이어야 하는 셈(`record_missing` 등).
+     */
+    tableLayoutStats(): string;
+    /**
      * 커서가 든 셀에서 `(endRow, endCol)` 까지를 하나로 합친다 — `Run("TableMergeCell")`.
      */
     tableMergeAtCursor(list_id: number, end_row: number, end_col: number): string;
@@ -3502,15 +3493,6 @@ export class HwpDocument {
      * 반환은 같은 이름 평면 API 의 반환(JSON 글)과 같다.
      */
     tableOpByPath(section_idx: number, parent_para_idx: number, cell_path_json: string, op: string, args_json: string): string;
-    /**
-     * [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 길 통계
-     * `{"mask","tables","record","kinds":{종류},"route":{옛 길로 간 까닭},"route_mixed",…}`. 뒤의 이름들은 0 이어야 한다.
-     */
-    tableRouteStats(): string;
-    /**
-     * [hwpx-cowork] 2026-12-23 진단용: 표마다 `[구역, 문단, 조판 부호, 종류 비트, "종류", "까닭"]`. 새 길로 가면 까닭이 빈 글이다.
-     */
-    tableRoutes(): string;
     /**
      * 작업자: 다 짠 구역의 묶음.
      */
@@ -3800,7 +3782,6 @@ export interface InitOutput {
     readonly hwpdocument_capturePageHide: (a: number, b: number, c: number) => [number, number, number];
     readonly hwpdocument_capturePictureTransform: (a: number, b: number, c: number) => [number, number, number];
     readonly hwpdocument_captureSectionRaw: (a: number, b: number) => [number, number, number];
-    readonly hwpdocument_cellComposeMemoStats: (a: number) => [number, number];
     readonly hwpdocument_changeObjectZOrderH2022: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_changeParaNumberLevel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_changePictureH2022: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
@@ -4155,7 +4136,6 @@ export interface InitOutput {
     readonly hwpdocument_getTableOfContentsAt: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_getTableProperties: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_getTableRecords: (a: number, b: number) => [number, number, number, number];
-    readonly hwpdocument_getTableShadow: (a: number, b: number) => [number, number];
     readonly hwpdocument_getTextBoxControlIndex: (a: number, b: number, c: number) => number;
     readonly hwpdocument_getTextFileText: (a: number) => [number, number];
     readonly hwpdocument_getTextFileUnicode: (a: number) => [number, number];
@@ -4358,7 +4338,6 @@ export interface InitOutput {
     readonly hwpdocument_saveTableAttrsUndo: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly hwpdocument_saveTableCellsUndo: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly hwpdocument_saveTableColumnUndo: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
-    readonly hwpdocument_saveTableRowUndo: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly hwpdocument_saveTableWidthUndo: (a: number, b: number, c: number, d: number) => number;
     readonly hwpdocument_searchAllText: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly hwpdocument_searchAllTextEx: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -4444,7 +4423,6 @@ export interface InitOutput {
     readonly hwpdocument_setTableCellFormulaEx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly hwpdocument_setTableProperties: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_setTableRecordRead: (a: number, b: number) => void;
-    readonly hwpdocument_setTableRoute: (a: number, b: number) => void;
     readonly hwpdocument_setTextBoxAt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_setTitleMark: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_setTypesetResumeEnabled: (a: number, b: number) => void;
@@ -4479,10 +4457,9 @@ export interface InitOutput {
     readonly hwpdocument_swapPictureTransform: (a: number, b: number) => [number, number];
     readonly hwpdocument_swapTable: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly hwpdocument_tableEditAtCursor: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly hwpdocument_tableLayoutStats: (a: number) => [number, number];
     readonly hwpdocument_tableMergeAtCursor: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_tableOpByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
-    readonly hwpdocument_tableRouteStats: (a: number) => [number, number];
-    readonly hwpdocument_tableRoutes: (a: number) => [number, number];
     readonly hwpdocument_takeLayoutPackage: (a: number, b: number, c: number) => [number, number];
     readonly hwpdocument_textToLogicalOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly hwpdocument_toggleHideHeaderFooter: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4528,6 +4505,7 @@ export interface InitOutput {
     readonly hwpviewer_setAnnotateMetricFont: (a: number, b: number) => void;
     readonly hwpdocument_supportsCellRangeStyle: (a: number) => number;
     readonly hwpdocument_supportsFormatSteps: (a: number) => number;
+    readonly hwpdocument_saveTableRowUndo: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

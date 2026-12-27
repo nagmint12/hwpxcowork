@@ -1,6 +1,6 @@
 // 2026-12-09 사용자 결정: 모든 AI 길이 웹을 찾아 쓴다 — API 실행기(Claude Messages·OpenAI Responses·Gemini generateContent)는 제공자의
 // 기본 제공 웹 도구를 MCP 도구와 함께 늘 싣는다. 실제 API 는 부르지 않는다(가짜 응답·가짜 SSE).
-//  · 요청 꼴: Claude web_search/web_fetch(4.6 이후 모델 = 동적판 _20260209, 그 밖 = 기본판), OpenAI {type:'web_search'}, Gemini googleSearch·urlContext
+//  · 요청 꼴: Claude web_search/web_fetch(4.6 이후 모델 = 새 동적판 _20260318(거절되면 _20260209), 그 밖 = 기본판), OpenAI {type:'web_search'}, Gemini googleSearch·urlContext
 //    + toolConfig.includeServerSideToolInvocations(AUTO 없음). MCP 도구가 없는 실행에는 싣지 않는다
 //  · Claude: 서버 도구 블록(encrypted_content·인용)을 그대로 되돌림, pause_turn 은 사용자 글 없이 되돌려 잇고 다음 모델 차례와 한 차례로 합침,
 //    SSE 의 server_tool_use 인수 조립, 첫 요청 거절 → 동적판 → 기본판 → 없음
@@ -42,6 +42,8 @@ test('Claude: 웹 도구 판 고르기 — 4.6 이후 모델은 동적판, 그 �
     assert.equal(dynamicWebModel(m), true, m);
   for (const m of ['claude-haiku-4-5', 'claude-haiku-5-5', 'claude-opus-4-5', 'claude-sonnet-4-5', 'claude-opus-4-1', 'fake-claude', '', undefined])
     assert.equal(dynamicWebModel(m), false, String(m));
+  assert.deepEqual(WEB_TOOLS.lean, [{ type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch', response_inclusion: 'excluded' }],
+    '다 쓴 읽기 결과만 응답에서 뺀다 — 검색 결과를 빼면 다음 요청의 web_fetch 가 그 주소를 못 연다');
   assert.deepEqual(WEB_TOOLS.dynamic.map((t) => [t.type, t.name]), [['web_search_20260209', 'web_search'], ['web_fetch_20260209', 'web_fetch']]);
   assert.deepEqual(WEB_TOOLS.basic.map((t) => [t.type, t.name]), [['web_search_20250305', 'web_search'], ['web_fetch_20250910', 'web_fetch']]);
 });
@@ -57,7 +59,8 @@ test('Claude: 웹 도구를 MCP 도구 뒤에 싣고(beta 머리글 없음), 서
   const done = await runMessagesAgent(ai, {}, structuredClone(START), { toolContext });
   assert.equal(done.finished.tool, 'finish'); assert.deepEqual(executed.map((x) => x[0]), ['edit', 'finish']);
   assert.deepEqual(bodies[0].tools.map((t) => t.name), ['edit', 'finish', 'web_search', 'web_fetch'], '웹 도구는 MCP 도구 뒤 — 캐시 앞부분이 차례마다 같다');
-  assert.deepEqual(webTypes(bodies[0]), ['web_search_20260209', 'web_fetch_20260209']);
+  assert.deepEqual(webTypes(bodies[0]), ['web_search_20260318', 'web_fetch_20260318']);
+  assert.deepEqual(bodies[0].tools.slice(2).map((t) => t.response_inclusion), [undefined, 'excluded']);
   assert.ok(bodies[0].tools.slice(2).every((t) => !t.cache_control), '웹 도구 정의에는 캐시 표지를 붙이지 않는다');
   assert.equal(headers[0]['anthropic-beta'], undefined, '웹 도구에는 beta 머리글이 필요 없다');
   // 둘째 요청: 모델 차례가 블록 하나 바뀌지 않고 되돌아온다(암호화된 내용·인용 색인 포함), 그 뒤 우리 도구 결과 + 대화 끝 캐시 표지
@@ -67,7 +70,7 @@ test('Claude: 웹 도구를 MCP 도구 뒤에 싣고(beta 머리글 없음), 서
   assert.deepEqual(results.content.at(-1).cache_control, { type: 'ephemeral' });
   const marks = JSON.stringify(bodies[1]).match(/"cache_control"/g) || [];
   assert.ok(marks.length <= 4, `캐시 표지는 4개까지(${marks.length})`);
-  assert.deepEqual(webTypes(bodies[1]), ['web_search_20260209', 'web_fetch_20260209'], '도구 목록은 실행 내내 같다');
+  assert.deepEqual(webTypes(bodies[1]), ['web_search_20260318', 'web_fetch_20260318'], '도구 목록은 실행 내내 같다');
   // 모르는 모델 → 기본판
   const basic = []; const ai2 = { cfg: { model: 'x' }, key: 'k', _messagesRequest: async (url, body) => { basic.push(webTypes(body)); return msg([{ type: 'tool_use', id: 't', name: 'finish', input: {} }], 'tool_use'); } };
   await runMessagesAgent(ai2, {}, { ...structuredClone(START), model: 'claude-haiku-4-5' }, { toolContext: fakeContext().toolContext });
@@ -152,7 +155,7 @@ function turnRecords(dir) {
   return out.sort().map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
 }
 
-test('Claude: 첫 요청이 거절되면 웹 도구를 동적판 → 기본판 → 없음 차례로 낮추고 그 실행 내내 그 판으로 간다', async () => {
+test('Claude: 첫 요청이 거절되면 웹 도구를 새 동적판 → 동적판 → 기본판 → 없음 차례로 낮추고 그 실행 내내 그 판으로 간다', async () => {
   const sent = [];
   // 동적판·기본판 웹 도구를 모두 거절하는 서버(예: 조직에서 웹 도구를 끈 키)
   const ai = { cfg: { model: 'x' }, key: 'k', _messagesRequest: async (url, body) => {
@@ -163,16 +166,25 @@ test('Claude: 첫 요청이 거절되면 웹 도구를 동적판 → 기본판 �
   const { toolContext, executed } = fakeContext();
   const done = await runMessagesAgent(ai, {}, structuredClone(START), { toolContext });
   assert.equal(done.finished.tool, 'finish'); assert.deepEqual(executed.map((x) => x[0]), ['edit', 'finish']);
-  assert.deepEqual(sent, ['web_search_20260209,web_fetch_20260209', 'web_search_20250305,web_fetch_20250910', '-', '-'], '한 단계씩 낮추고, 받은 뒤로는 바꾸지 않는다');
-  // 동적판만 거절 → 기본판으로 이어 간다
+  assert.deepEqual(sent, ['web_search_20260318,web_fetch_20260318', 'web_search_20260209,web_fetch_20260209', 'web_search_20250305,web_fetch_20250910', '-', '-'], '한 단계씩 낮추고, 받은 뒤로는 바꾸지 않는다');
+  // 새 동적판만 모르는 서버 → 앞 동적판으로 이어 간다(response_inclusion 칸도 싣지 않는다)
+  const sent0 = [];
+  const ai0 = { cfg: { model: 'x' }, key: 'k', _messagesRequest: async (url, body) => {
+    sent0.push([webTypes(body)[1], 'response_inclusion' in body.tools.at(-1)]);
+    if (webTypes(body).includes('web_fetch_20260318')) throw REJECT('Claude');
+    return msg([{ type: 'tool_use', id: 'tf', name: 'finish', input: {} }], 'tool_use');
+  } };
+  await runMessagesAgent(ai0, {}, structuredClone(START), { toolContext: fakeContext().toolContext });
+  assert.deepEqual(sent0, [['web_fetch_20260318', true], ['web_fetch_20260209', false]]);
+  // 동적판을 모두 거절 → 기본판으로 이어 간다
   const sent2 = [];
   const ai2 = { cfg: { model: 'x' }, key: 'k', _messagesRequest: async (url, body) => {
     sent2.push(webTypes(body)[0] || '-');
-    if (webTypes(body).includes('web_search_20260209')) throw REJECT('Claude');
+    if (/_2026/.test(webTypes(body)[0])) throw REJECT('Claude');
     return msg([{ type: 'tool_use', id: 'tf', name: 'finish', input: {} }], 'tool_use');
   } };
   await runMessagesAgent(ai2, {}, structuredClone(START), { toolContext: fakeContext().toolContext });
-  assert.deepEqual(sent2, ['web_search_20260209', 'web_search_20250305']);
+  assert.deepEqual(sent2, ['web_search_20260318', 'web_search_20260209', 'web_search_20250305']);
   // 대화가 쌓인 뒤(둘째 요청부터)의 거절에는 도구 목록을 바꾸지 않는다 — 생각 블록이 무효가 된다
   let n = 0; const seen = [];
   const ai3 = { cfg: { model: 'x' }, key: 'k', _messagesRequest: async (url, body) => {

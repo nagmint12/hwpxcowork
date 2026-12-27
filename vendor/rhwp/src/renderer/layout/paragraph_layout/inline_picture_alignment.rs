@@ -33,9 +33,9 @@ impl LayoutEngine {
             return 0.0;
         };
         let stored = para.is_some_and(|p| {
-            !p.has_no_stored_line_segs()
+            !p.lines_are_built()
                 && p.line_segs.get(line_idx).is_some_and(|seg| {
-                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    !seg.is_built()
                         && seg.line_height == comp_line.line_height
                         && seg.line_spacing == comp_line.line_spacing
                 })
@@ -107,7 +107,28 @@ impl LayoutEngine {
         } else {
             self.inline_picture_box_height(picture)
         };
+        let box_height = self.relative_picture_box(picture, baseline, box_height);
         self.inline_object_top(para, styles, line_offsets, line_y, baseline, box_height)
+    }
+
+    /// [hwpx-cowork] 2026-12-27 높이를 용지·쪽의 비율로 적은 그림의 상자. 본문의 그 줄은 열 때 풀린 높이로 다시 재므로(`raise_relative_picture_line`)
+    /// 그림도 풀린 높이로 앉힌다 — 적힌 크기로 앉히면 그 차이의 85% 만큼 아래에 그려진다(공개 문서 p122.hwp: 2쪽 맨 위 132px 이 2,002px 로).
+    /// 풀린 높이가 이 줄의 기준선 위에 들어가지 않으면 줄을 지은 크기 그대로다.
+    fn relative_picture_box(&self, picture: &Picture, baseline: f64, occupied: f64) -> f64 {
+        use crate::model::shape::SizeCriterion;
+        let frame = match picture.common.height_criterion {
+            _ if picture.common.auto_grow_base_height.is_some() => return occupied,
+            SizeCriterion::Paper => self.current_page_height.get(),
+            SizeCriterion::Page => self.current_body_area.get().3,
+            _ => return occupied,
+        };
+        let extra = hwpunit_to_px(crate::renderer::composer::picture_flow_extra_height_hu(picture), self.dpi);
+        let printed = frame * f64::from(picture.common.height) / 10_000.0 + extra;
+        if printed > occupied && printed * super::TAC_OBJECT_ASCENT_RATIO <= baseline + 0.5 {
+            printed
+        } else {
+            occupied
+        }
     }
 
     pub(super) fn inline_shape_top(

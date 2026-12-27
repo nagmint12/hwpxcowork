@@ -32,7 +32,9 @@ const BASE = {
   // 그 글에 기관 서식 낱말 없음(앞 값 ec11b8a203d64273 = 운영 폴더에서 잰 값, 운영 → 후보 글을 견줘 바뀐 줄이 이 구절들뿐임을 확인 — artifacts/tsv-cell-para-20261220/snapdiff.mjs)
   // 2026-12-21 일반 기능(스위치와 무관 — 사용자 지시: 손 목차를 한 호출로 한/글 차례로): toc 꼴에 replace?·lists?·styles?, format 꼴에 keep_look? 한 칸 —
   // 그 글에 기관 서식 낱말 없음(앞 값 a5aa184d8144e5e7 = 운영 폴더에서 잰 값, 운영 → 후보 글을 견줘 바뀐 줄이 toc·format 줄뿐임을 확인)
-  "opsBrief.v3": "6ca2e94635d3d0c5",
+  // 2026-12-25(9) 일반 기능(스위치와 무관 — 사용자 물음 '스타일 없는 문단을 왜 만들도록 지시했나'): insert 줄의 style 에 뺐을 때의 뜻 한마디 'style?(빼면 앞 문단 꼴)', 길이 한도를 지키려 끝말 '놓인다'와 table 줄의 '(고를 수 있음)'(꼴의 ? 와 같은 말)을 뺌
+  // (자세한 뜻은 guide 'insert') — 그 글에 기관 서식 낱말 없음(앞 값 6ca2e94635d3d0c5 = 운영 폴더에서 잰 값, 운영 → 후보 글의 차이는 insert 줄의 이 구절뿐 — artifacts/mcp-exp-20261224/replay7/offdiff.mjs)
+  "opsBrief.v3": "5b3c1e2210d2d10c",
   // 2026-12-10 쪽 맞추기 2차 사양(사용자 지시 — 스타일 값 −30%p·위험 점수·넓히지 않기·빈 문단 그대로): guide 'ops' 의 tighten 줄 하나 — 그 글에 기관 서식 낱말 없음
   // (앞 값 ece840fedffb37d8 = 운영 폴더에서 잰 값, 운영 → 후보 지문의 차이는 이 칸뿐, 글의 차이는 tighten 줄뿐임을 확인)
   // 2026-12-11 일반 기능(스위치와 무관 — 실험 9 의 tighten 꼴 오류): format·tighten 의 at 설명에 칸·글상자 안 범위 's0/p3/n2..n9' 한 구절 —
@@ -45,7 +47,19 @@ const BASE = {
   // (앞 값 52a48dc656b6960e = 운영 폴더에서 잰 값, 운영 → 후보 글을 견줘 바뀐 줄이 이 줄뿐임을 확인 — artifacts/toc-levels-20261221/tools/offdiff.mjs)
   // 2026-12-21 일반 기능(스위치와 무관 — 사용자 지시: 손 목차를 한 호출로 한/글 차례로): toc 꼴에 replace?·lists?·styles?, format 꼴에 keep_look? 한 칸 —
   // 그 글에 기관 서식 낱말 없음(앞 값 6429d0a75d8cdd8d = 운영 폴더에서 잰 값, 운영 → 후보 글을 견줘 바뀐 줄이 toc·format 줄뿐임을 확인)
-  "opsGuide.ops.v3": "3bd0e3d1be44c3d1",
+  // 2026-12-25 일반 기능(스위치와 무관 — 사용자 지시: runs 만 준 replace 가 거절되던 결함): guide 'ops' 의 replace 줄 꼴 머리 'with' → 'with|runs' 와 한 문장
+  // '새 글의 일부만 굵게 등은 with 대신 runs:[…](이은 글이 새 글 …)' — 그 글에 기관 서식 낱말 없음(앞 값 3bd0e3d1be44c3d1 = 고치기 전 사본에서 잰 값,
+  // 고치기 전 → 후보 지문의 차이는 이 칸뿐 — artifacts/mcp-exp-20261224 의 base·wt 를 tests/helpers/agency-off-snapshot.mjs 로 잼. 늘 실리는 짧은 꼴 opsBrief 는 그대로)
+  // 2026-12-25(2) 일반 기능(스위치와 무관 — 사용자 지시 'AI 가 잘못 쓴 길이 합리적이면 서버에 더하고 설명을 정확히'): guide 'ops' 의 split_section 줄에 before_ref 의 뜻 한 문장
+  // ('문서에 있는 문단, 또는 이 요청이 새로 넣는 문단이면 넣기를 반영한 사본의 주소 …') — 그 글에 기관 서식 낱말 없음(앞 값 a140b5c59d332b82 = 운영 폴더에서 잰 값,
+  // 운영 → 후보 지문의 차이는 이 칸과 opsGuide.page 둘뿐 — tests/helpers/agency-off-snapshot.mjs 로 두 나무를 잼)
+  // 2026-12-25(8) 일반 기능(스위치와 무관 — 사용자 결정: 쪽 끝에 홀로 남은 제목 알림의 고침을 쪽 나눔 대신 '다음 문단과 함께'로): guide 'ops' 의 format 줄 paragraph 꼴에
+  // keepWithNext:true|false 와 한 구절('다음 문단과 함께 — 뒤 글이 다음 쪽으로 넘어갈 때만 이 문단도 함께 넘어간다 …') — 그 글에 기관 서식 낱말 없음(앞 값 58c1bd9af8b4a42d = 운영 폴더에서 잰 값,
+  // 운영 → 후보 지문의 차이는 이 칸뿐·글의 차이는 format 줄의 그 구절뿐 — tests/helpers/agency-off-snapshot.mjs 로 두 나무를 잼. 늘 실리는 짧은 꼴 opsBrief·도구 정의는 그대로)
+  // 2026-12-25(9) 일반 기능(스위치와 무관 — 사용자 물음 '스타일 없는 문단을 왜 만들도록 지시했나'): insert 줄에 style 을 뺐을 때의 뜻('빼면 앞 문단의 꼴을 잇는다(앞 문단에만 준 format 은 빼고, 제목 뒤면 본문 꼴)
+  // … 맞는 스타일이 없으면 바탕글이나 styles.define 으로 만든 이름') — 그 글에 기관 서식 낱말 없음,
+  // 그리고 format 줄에서 12-25(8) 의 keepWithNext 구절을 뺐다(사용자 결정 — '다음 문단과 함께' 기능 삭제)(앞 값 440e8c5d3d31a871 = 운영 폴더에서 잰 값, 차이는 이 두 줄뿐)
+  "opsGuide.ops.v3": "85831cfa7f500042",
   // 2026-12-11 일반 기능(스위치와 무관 — AI 오류 자리 점검): 표 고치기 values 설명의 옛 도구 이름 propose_changes → '같은 호출의 replace' 한 마디(guide 'table_edit' 의 JSON Schema) —
   // 그 글에 기관 서식 낱말 없음(앞 값 4d2669b8f10c5302 = 운영 폴더에서 잰 값, 운영 → 후보 지문의 차이는 이 칸과 opsGuide.page 뿐)
   // 2026-12-11 일반 기능(스위치와 무관 — 30쪽 공고문 실험 r04: insert_rows 의 values 만 준 여러 줄이 1줄로 보여 거절됨): table_edit 안내의 count 설명
@@ -53,7 +67,8 @@ const BASE = {
   "opsGuide.table_edit.v3": "e3219e6503c376eb",
   "opsGuide.chart.v3": "fc4fae0d757e3177",
   // 2026-12-11 같은 점검: 쪽 구성 op 의 style 설명의 옛 도구 이름 get_formatting → read(view='styles')(앞 값 23f51a897bd10d02)
-  "opsGuide.page.v3": "2941b93ded472d52",
+  // 2026-12-25(2) 같은 일: 쪽 구성 op 꼴(JSON Schema)의 split_section.before_ref 에 설명 한 칸(앞 값 2941b93ded472d52 = 운영 폴더에서 잰 값). 서버만 다는 표지 late 는 이 꼴에 싣지 않는다
+  "opsGuide.page.v3": "ab9c54446b163511",
   "opsGuide.styles.v3": "fc5a5eaa8fad6fc2",
   "opsGuide.document.v3": "77be3e8eb62588c9",
   "opGuide.insert_document.v3": "e9f2a3de1d702ab8",
@@ -97,7 +112,8 @@ const BASE = {
   // 다른 번호 종류, 고치는 op)' — 그 글에 기관 서식 낱말 없음(앞 값 62fa9e28fd843054 = 운영 폴더에서 잰 값, 운영 → 후보 차이는 이 둘뿐 — artifacts/toc-levels-20261221/tools/offdiff.mjs)
   // 2026-12-21 일반 기능(스위치와 무관 — 사용자 지시: 손 목차를 한 호출로 한/글 차례로): toc 꼴에 replace?·lists?·styles?, format 꼴에 keep_look? 한 칸 —
   // 그 글에 기관 서식 낱말 없음(앞 값 f7f3d0cd367633bc = 운영 폴더에서 잰 값, 운영 → 후보 글을 견줘 바뀐 줄이 toc·format 줄뿐임을 확인)
-  "tools.v3": "7f9094be46506f98",
+  // 2026-12-25(9) 위 opsBrief 의 insert 줄이 edit 도구 설명에 실린다(앞 값 7f9094be46506f98 = 운영 폴더에서 잰 값)
+  "tools.v3": "6b94f50a6c8b3715",
   // 2026-12-03 MCP v3 하나: 서버 안내는 v3 글만(예전 꼴은 v2·v3 두 글을 함께 잼) — 기능 전·예전 연결을 지우기 전 나무(14:55 운영 사본)에서 잰 값
   // 2026-12-09 일반 기능(스위치와 무관 — 사용자 지시: 모든 경로에서 웹 검색·웹 파일 첨부): 서버 안내의 한 줄 '수치·사실은 사용자 지시·문서·첨부에서 가져온다' →
   // '수치·사실은 지시·문서·첨부·웹 검색에서 가져온다' — 그 글에 기관 서식 낱말 없음(앞 값 018e7ea820fbf763 = 기준 사본에서 다시 잰 값과 같음)

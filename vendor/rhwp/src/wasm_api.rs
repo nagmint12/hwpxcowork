@@ -33,7 +33,7 @@ use crate::renderer::height_measurer::{HeightMeasurer, MeasuredSection, Measured
 use crate::renderer::html::HtmlRenderer;
 use crate::renderer::layout::LayoutEngine;
 use crate::renderer::page_layout::PageLayoutInfo;
-use crate::renderer::pagination::{PaginationResult, Paginator};
+use crate::renderer::pagination::{PaginationResult,};
 use crate::renderer::render_tree::PageRenderTree;
 use crate::renderer::scheduler::{RenderEvent, RenderObserver, RenderScheduler, Viewport};
 use crate::renderer::style_resolver::{
@@ -2183,18 +2183,6 @@ impl HwpDocument {
         self.core.cancel_deferred_pagination()
     }
 
-    /// [hwpx-cowork] 칸 문단 줄 구성 기억의 상태(시험·진단용): `{"entries":n,"hits":n,"misses":n,"passes":n,"keptPasses":n,"environmentChanges":n}`.
-    /// hits = 같은 내용·같은 폭이라 다시 줄 나눔하지 않은 횟수(문서를 연 뒤 누적).
-    #[wasm_bindgen(js_name = cellComposeMemoStats)]
-    pub fn cell_compose_memo_stats(&self) -> String {
-        let (entries, hits, misses) = self.core.cell_compose_memo.stats();
-        let (passes, kept, environment_changes) = self.core.cell_compose_memo.pass_stats();
-        let (verify_checks, verify_mismatches) = self.core.cell_compose_memo.verify_stats();
-        format!(
-            "{{\"entries\":{entries},\"hits\":{hits},\"misses\":{misses},\"passes\":{passes},\"keptPasses\":{kept},\"environmentChanges\":{environment_changes},\"verifyChecks\":{verify_checks},\"verifyMismatches\":{verify_mismatches}}}"
-        )
-    }
-
     /// [hwpx-cowork] 조판 중간 결과 기억의 상태(시험·진단용):
     /// `{"paragraphFormat":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch},"storedRows":{…}}`.
     /// hits = 내용·폭·조판 문맥이 같아 다시 계산하지 않은 횟수(문서를 연 뒤 누적).
@@ -2258,36 +2246,14 @@ impl HwpDocument {
         crate::renderer::page_placement_list::set_record_read(enabled);
     }
 
-    /// [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류 비트를 바꾸고 다시 조판한다. 제품 화면은 부르지 않는다(기본값은 엔진 상수).
-    #[wasm_bindgen(js_name = setTableRoute)]
-    pub fn set_table_route(&mut self, bits: u16) {
-        self.core.set_table_route(bits);
+    /// [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 수·그린 수와, 0 이어야 하는 셈(`record_missing` 등).
+    #[wasm_bindgen(js_name = tableLayoutStats)]
+    pub fn table_layout_stats(&self) -> String {
+        self.core.table_layout_stats()
     }
 
-    /// [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 길 통계
-    /// `{"mask","tables","record","kinds":{종류},"route":{옛 길로 간 까닭},"route_mixed",…}`. 뒤의 이름들은 0 이어야 한다.
-    #[wasm_bindgen(js_name = tableRouteStats)]
-    pub fn table_route_stats(&self) -> String {
-        self.core.table_route_stats()
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용: 표마다 `[구역, 문단, 조판 부호, 종류 비트, "종류", "까닭"]`. 새 길로 가면 까닭이 빈 글이다.
-    #[wasm_bindgen(js_name = tableRoutes)]
-    pub fn table_routes(&self) -> String {
-        use crate::renderer::list_layout::{kind_name, TableRoute};
-        let mut rows = Vec::new();
-        self.core.survey_table_routes(|section, para, control, bits, route| {
-            let reason = match route {
-                TableRoute::Legacy(reason) => reason.name(),
-                TableRoute::Record(_) => "",
-            };
-            rows.push(serde_json::json!([section, para, control, bits, kind_name(bits), reason]));
-        });
-        serde_json::Value::Array(rows).to_string()
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(자리는 `tableRoutes` 의 앞 세 값)를 새 표·목록 고리로 차례로 짠다.
-    /// `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 종류 스위치는 보지 않고 문서 상태를 바꾸지 않는다.
+    /// [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(구역, 문단, 조판 부호)를 표·목록 고리로 차례로 짠다.
+    /// `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 문서 상태를 바꾸지 않는다.
     #[wasm_bindgen(js_name = replayTable)]
     pub fn replay_table(&self, section: u32, para: u32, control: u32, steps: &str) -> Result<String, JsValue> {
         self.core
@@ -2295,16 +2261,10 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 새 길 표 조각의 기록. 옛 길 표는 내지 않는다.
+    /// [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 표 조각의 기록.
     #[wasm_bindgen(js_name = getTableRecords)]
     pub fn get_table_records(&self, page: u32) -> Result<String, JsValue> {
         self.core.table_records_json(page).map_err(|e| e.into())
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용: 옛 길로 조판한 자리마다 `bits` 의 종류를 켰다면 새 길이 냈을 표 높이·첫 판정(그림자). 문서 상태를 바꾸지 않는다.
-    #[wasm_bindgen(js_name = getTableShadow)]
-    pub fn get_table_shadow(&self, bits: u16) -> String {
-        self.core.table_shadow_json(bits)
     }
 
     /// [hwpx-cowork] 조판 기억의 검증 모드(시험·진단용): 켜면 찾은 결과마다 새로 계산해 견주고
@@ -2313,7 +2273,6 @@ impl HwpDocument {
     pub fn set_layout_memo_verify(&mut self, enabled: bool) {
         self.core.paragraph_format_memo.set_verify(enabled);
         self.core.stored_rows_memo.set_verify(enabled);
-        self.core.cell_compose_memo.set_verify(enabled);
         self.core.measure_frame_memo.set_verify(enabled);
         self.core.metric_request_memo.set_verify(enabled);
         self.core.list_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-23
@@ -2328,12 +2287,9 @@ impl HwpDocument {
     pub fn typeset_resume_stats(&self) -> String {
         let control = &self.core.typeset_resume;
         format!(
-            "{{\"rangeFormatVisits\":{},\"rangeFormatPending\":{},\"snapshotLayoutCaptures\":{},\"snapshotLayoutRestores\":{},\"tablePaints\":{},\"columnRunRows\":{},\"columnTransitions\":{},\"columnReusedPages\":{},\"tableWindows\":{},\"lastTableWindowPages\":{},\"lastTableWindowRows\":{},\"flowWindowEdits\":{},\"flowWindowSections\":{},\"enabled\":{},\"resumed\":{},\"full\":{},\"skippedParagraphs\":{},\"verifyChecks\":{},\"verifyMismatches\":{},\"firstMismatch\":{},\"tailDeferral\":{},\"tailParked\":{},\"tailCompleted\":{},\"tailPending\":{}}}",
+            "{{\"rangeFormatVisits\":{},\"rangeFormatPending\":{},\"snapshotLayoutCaptures\":{},\"snapshotLayoutRestores\":{},\"flowWindowEdits\":{},\"flowWindowSections\":{},\"enabled\":{},\"resumed\":{},\"full\":{},\"skippedParagraphs\":{},\"verifyChecks\":{},\"verifyMismatches\":{},\"firstMismatch\":{},\"tailDeferral\":{},\"tailParked\":{},\"tailCompleted\":{},\"tailPending\":{}}}",
             self.core.interactive_layout.range_visits, self.core.body_range_source_pending(),
             control.snapshot_layout_captures.get(), control.snapshot_layout_restores.get(), // [hwpx-cowork]
-            control.table_paints.get(), // [hwpx-cowork] 원본 행을 그대로 투영해 실제로 그린 횟수
-            control.column_run_rows.get(), control.column_transitions.get(), control.column_reused_pages.get(), // [hwpx-cowork] 열을 바꾼 뒤 캐럿 전방의 확정한 쪽
-            control.table_windows.get(), control.window_pages.get(), control.window_rows.get(), // [hwpx-cowork]
             control.flow_window_edits.get(), // [hwpx-cowork]
             self.core.flow_sections.iter().flatten().count(),
             !control.disabled.get(),

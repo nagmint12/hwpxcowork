@@ -42,28 +42,3 @@ pub(in crate::renderer::typeset) fn line_has_strict_tac_control(
             .any(|(pos, _, _)| *pos >= start && *pos < end)
 }
 
-/// 기존 텍스트 분류를 유지한다. 일반 공백도 true이며 줄 점유 높이 판정이 아니다.
-pub(in crate::renderer::typeset) fn line_has_visible_text(
-    comp: &ComposedParagraph,
-    line_idx: usize,
-) -> bool {
-    comp.lines
-        .get(line_idx)
-        .map(|line| {
-            line.runs
-                .iter()
-                .flat_map(|run| run.text.chars())
-                .any(|c| c > '\u{001F}' && c != '\u{FFFC}')
-        })
-        .unwrap_or(false)
-}
-
-/// 줄의 문자 범위가 비어 있지 않은지 확인한다. 글자 가시성과는 구별한다.
-pub(in crate::renderer::typeset) fn line_has_text_span(
-    comp: &ComposedParagraph,
-    line_idx: usize,
-) -> bool {
-    comp.lines
-        .get(line_idx)
-        .is_some_and(|line| composed_line_char_end(comp, line_idx) > line.char_start)
-}

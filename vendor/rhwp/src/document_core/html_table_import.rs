@@ -680,6 +680,7 @@ impl DocumentCore {
             reshaped: false,
         };
         table.rebuild_grid();
+        super::commands::sound_input::settle_table(&mut table);
         // 재조판의 공통 행 측정을 저장 크기로 확정한다. 중첩 표의 직접 paint와
         // 상위 표 측정이 같은 행 상자를 소비하도록 HWP/HWPX 크기도 함께 갱신한다.
         super::html_table_width::reserve_content_heights(

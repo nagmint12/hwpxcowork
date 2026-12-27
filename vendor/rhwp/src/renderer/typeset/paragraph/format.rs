@@ -7,7 +7,6 @@
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::renderer::composer::ComposedParagraph;
-use crate::renderer::float_placement::is_para_topbottom_float;
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
 use crate::renderer::typeset::{
@@ -96,7 +95,7 @@ pub(in crate::renderer::typeset) fn format_paragraph_for_flow_with_storage<
     // 기관 서식 실험 28 결과 문서 문단 14·28(글자처럼 1×1 표 36911×2248, 바깥 여백 141×2, 175%·14pt) 줄 2530/1052, 다음 문단 =
     // 표 줄 + 2530 + 1052(엔진 종전 + 282 — 그 쪽 뒤 문단 모두 아래로). 몫 = clamp(차지 상자 − 그 표의 줄 높이, 0, 여백):
     // 본체만 담은 줄(`tac_table_host_line_metrics`)은 종전처럼 여백 전부, 표의 줄을 못 찾으면 종전대로 여백 전부.
-    let tac_outer_margin_v_px: f64 = if crate::renderer::para_has_no_stored_line_segs(para) {
+    let tac_outer_margin_v_px: f64 = if para.lines_are_built() {
         let mut outside = 0.0f64;
         for (control_index, ctrl) in para.controls.iter().enumerate() {
             let Control::Table(t) = ctrl else { continue };
@@ -134,168 +133,10 @@ pub(in crate::renderer::typeset) fn format_paragraph_for_flow_with_storage<
     // spacing advances a successor; it cannot push this paragraph's last line
     // onto another page by itself.
     let trailing_ls = line_spacings.last().copied().unwrap_or(0.0);
-    let height_for_fit = {
-        let metric = (total_height - trailing_ls - spacing_after).max(0.0);
-        // [#7824] 저장 사다리의 줄 범위는 한/글이 계산한 원본 줄일 때만 상한이 된다.
-        // 합성 사다리는 문단 위 간격을 포함하지 않으므로 적합성 상한으로 쓰지 않는다.
-        // 문단 아래 간격은 위 metric에서 이미 한 번 제외했다.
-        let authored_line_segs = para.line_segs.iter().all(|seg| {
-            seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        });
-        let vpos_metric = if recomposed.is_none()
-            && para.controls.is_empty()
-            && authored_line_segs
-            && !crate::renderer::para_has_no_stored_line_segs(para)
-        {
-            para.line_segs
-                .first()
-                .zip(para.line_segs.last())
-                .and_then(|(first, last)| {
-                    // 끝점만 비교하면 **문단 중간에서 리셋되는 사다리**를 놓친다.
-                    // 쪽을 넘나드는 문단은 vpos 가 0 으로 돌아갔다가 다시 오르므로
-                    // 첫↔끝은 증가로 보이지만 span 은 무의미하다 (#3751 · 1170000 입법역량
-                    // pi=1265: 48000 →[line7 리셋]→ 62400, span 208px 인데 실제
-                    // 34줄 1088px — fit 이 208 로 판정해 쪽을 863.9px 넘겼다).
-                    // 사다리 전체가 단조 증가일 때만 span 을 쓴다.
-                    let monotonic = para
-                        .line_segs
-                        .windows(2)
-                        .all(|w| w[1].vertical_pos >= w[0].vertical_pos);
-                    let has_progressing_vpos = para.line_segs.len() <= 1
-                        || (monotonic && last.vertical_pos > first.vertical_pos);
-                    if !has_progressing_vpos {
-                        return None;
-                    }
-                    let span = last
-                        .vertical_pos
-                        .saturating_add(last.line_height)
-                        .saturating_sub(first.vertical_pos);
-                    (span > 0).then_some(hwpunit_to_px(span, ctx.dpi()))
-                })
-        } else {
-            None
-        };
-        // 원본 스냅샷이 있다는 사실과 사다리가 실제로 재구성됐다는 사실은
-        // 다르다. 저장 축이 그대로면 span 밖의 앞 간격을 fit에도 예약한다.
-        // 실제로 정규화한 소비 축만 수용한 흐름 원점에서 시작한다.
-        let ladder_rebuilt = para
-            .source_line_seg_vertical_pos
-            .as_ref()
-            .is_some_and(|source| {
-                source.len() != para.line_segs.len()
-                    || source
-                        .iter()
-                        .zip(&para.line_segs)
-                        .any(|(vpos, line)| *vpos != line.vertical_pos)
-            });
-        vpos_metric
-            .map(|v| {
-                let outside_before = if ladder_rebuilt { 0.0 } else { spacing_before };
-                metric.min(outside_before + v)
-            })
-            .unwrap_or(metric)
-    };
+    let height_for_fit = (total_height - trailing_ls - spacing_after).max(0.0);
 
-    // 표 없는 일반 본문에는 배치용 줄 사본을 만들지 않는다.
-    let computed_host_lines = recomposed
-        .as_ref()
-        .or_else(|| {
-            (para.stored_text_partition_is_dirty()
-                || crate::renderer::para_has_no_stored_line_segs(para))
-            .then_some(composed)
-            .flatten()
-        })
-        .filter(|comp| {
-            para.controls.iter().enumerate().any(|(index, control)| {
-                matches!(control, Control::Table(table)
-                    if is_para_topbottom_float(&table.common)
-                        || comp.frame_owns_inline_table(index))
-            })
-        })
-        .map(|comp| -> Result<Vec<_>, S::Error> {
-            // 높이 보정이 줄 수를 바꾼 다른 owner의 결과를 문자 경계에 억지로 zip하지 않는다.
-            if comp.lines.len() != line_heights.len() || comp.lines.len() != line_spacings.len() {
-                return Ok(Vec::new());
-            }
-            let mut top = 0.0;
-            storage.collect(comp.lines.iter().enumerate().map(|(i, line)| {
-                let resolved = crate::renderer::float_placement::ParagraphHostLine {
-                    char_start: line.char_start,
-                    top,
-                    height: line_heights[i],
-                };
-                top += line_heights[i] + line_spacings[i];
-                resolved
-            }))
-        })
-        .transpose()?;
-    let host_composition = composed
-        .filter(|comp| {
-            computed_host_lines.is_some()
-                && !comp.lines.is_empty()
-                && comp.lines.len() == line_heights.len()
-                && comp.lines.len() == line_spacings.len()
-                && comp.lines.iter().enumerate().all(|(index, line)| {
-                    line_heights[index] == hwpunit_to_px(line.line_height, ctx.dpi())
-                        && line_spacings[index] == hwpunit_to_px(line.line_spacing, ctx.dpi())
-                })
-        })
-        .map(|comp| {
-            storage.bytes(
-                std::mem::size_of::<ComposedParagraph>() + 2 * std::mem::size_of::<usize>(),
-            )?;
-            Ok::<_, S::Error>(std::sync::Arc::new(crate::storage::try_clone(
-                comp, storage,
-            )?))
-        })
-        .transpose()?;
-    let tail_line_remaining_width = (|| -> Result<Option<f64>, S::Error> {
-        if !para.controls.iter().any(|control| {
-            matches!(control, Control::Table(table) if is_para_topbottom_float(&table.common))
-        }) {
-            return Ok(None);
-        }
-        let Some(comp) = composed else {
-            return Ok(None);
-        };
-        let Some(line) = comp.lines.last() else {
-            return Ok(None);
-        };
-        // Tabs need their resolved tab-stop positions, not font advances.
-        // Do not manufacture a line miss from an unsupported measurement.
-        if line.has_line_break || line.runs.iter().any(|run| run.text.contains('\t')) {
-            return Ok(None);
-        }
-        let Some(cw) = column_width_px else {
-            return Ok(None);
-        };
-        let Some(style) = para_style else {
-            return Ok(None);
-        };
-        let available =
-            cw - crate::renderer::equation_tac_flow::paragraph_effective_margin_left(
-                style.margin_left,
-                style.indent,
-                comp.lines.len() - 1,
-            ) - style.margin_right;
-        let text_width = crate::renderer::composer::estimate_composed_line_width_with_storage(
-            line, styles, storage,
-        )?;
-        let inline_width: f64 = comp
-            .tac_controls
-            .iter()
-            .filter(|(position, _, _)| *position >= line.char_start)
-            .map(|(_, width, _)| hwpunit_to_px(*width, ctx.dpi()))
-            .sum();
-        let remaining = available - text_width - inline_width;
-        Ok(
-            (available.is_finite() && available > 0.0 && remaining.is_finite())
-                .then_some(remaining),
-        )
-    })()?;
     let exact_reflow_text_box = flow_spacing.is_some()
         && !known_square_band
-        && !ctx.uniform_filler_ladder()
         && composed.is_some_and(|comp| {
             comp.lines.len() == line_heights.len()
                 && comp.lines.len() == line_spacings.len()
@@ -311,7 +152,7 @@ pub(in crate::renderer::typeset) fn format_paragraph_for_flow_with_storage<
     let computed_paragraph = recomposed
         .as_ref()
         .filter(|comp| {
-            crate::renderer::para_has_no_stored_line_segs(para)
+            para.lines_are_built()
                 && para.controls.is_empty()
                 && !para.stored_text_partition_is_dirty()
                 && !para.cell_format_vpos_dirty
@@ -332,13 +173,8 @@ pub(in crate::renderer::typeset) fn format_paragraph_for_flow_with_storage<
         .map(|value| crate::storage::try_clone(value, storage))
         .transpose()?;
     Ok(FormattedParagraph {
-        stored_ladder_is_filler: ctx.uniform_filler_ladder(),
         exact_reflow_text_box,
         computed_paragraph,
-        tail_line_remaining_width,
-        computed_host_lines,
-        host_composition,
-        square_host_plan: None,
         total_height,
         line_heights,
         line_spacings,
@@ -404,7 +240,7 @@ fn recompose_for_flow_with_storage<S: crate::storage::Storage>(
                     &ctx.float_carve_evidence(),
                     known_square_band,
                     ctx.profile().hwpx_stored_layout(),
-                    ctx.uniform_filler_ladder(),
+                    false,
                     &inline_table_heights,
                     storage,
                 )
@@ -426,6 +262,10 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
     column_width_px: Option<f64>,
     storage: &S,
 ) -> Result<(Vec<f64>, Vec<f64>), S::Error> {
+    // [hwpx-cowork] 2026-12-27 파일 줄은 파일의 높이와 간격 그대로다. 아래의 어림은 줄을 우리가 지었거나 낡은 저장 줄을 고쳐 읽을 때의 것이다.
+    if para.keeps_file_lines() && composed.is_none_or(|comp| comp.lines.len() == para.line_segs.len()) {
+        return storage.unzip((0..para.line_segs.len()).filter_map(|line| crate::renderer::file_line_flow(para, line, ctx.dpi())));
+    }
     let ls_val = para_style.map(|s| s.line_spacing).unwrap_or(160.0);
     let ls_type = para_style
         .map(|s| s.line_spacing_type)
@@ -580,8 +420,7 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                     .zip(para.line_segs.get(line_idx - 1))
                     .is_some_and(|(cur, prev)| {
                         let real = |seg: &crate::model::paragraph::LineSeg| {
-                            seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-                                == 0
+                            !seg.is_built()
                         };
                         real(cur)
                             && real(prev)
@@ -600,7 +439,7 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                         if table.common.treat_as_char && table.seat_height() > 0
                             && crate::renderer::layout::control_line_seg_index(para, ci) == Some(line_idx)
                             && para.line_segs.get(line_idx).is_some_and(|seg|
-                                seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                                !seg.is_built()
                                     && i64::from(seg.line_height) >= i64::from(table.seat_height())))
                 });
             // Square wrap host 의 빈 wrap guide 줄은 높이를 제외하되, 같은 줄에
@@ -614,23 +453,9 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                 && !para.stored_text_partition_is_dirty()
                 && !para.cell_format_vpos_dirty
                 && comp.lines.len() == para.line_segs.len()
+                // [hwpx-cowork] 2026-12-27 한/글은 폭 있는 줄을 늘 흐름에 싣는다. 뒤 줄의 저장 자리와 견주지 않는다.
                 && para.line_segs.get(line_idx).is_some_and(|seg| {
-                    let next = para
-                        .line_segs
-                        .get(line_idx + 1)
-                        .map(|next| next.vertical_pos)
-                        // 문단 서식 기억의 열쇠는 한 줄 문단에서만 뒤 문단 좌표를 담는다.
-                        .or_else(|| ctx.next_stored_vpos().filter(|_| para.line_segs.len() == 1));
-                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                        && seg.segment_width > 0
-                        && seg.line_height > 0
-                        && seg.line_spacing >= 0
-                        && next.is_some_and(|next| {
-                            i64::from(next)
-                                >= i64::from(seg.vertical_pos)
-                                    + i64::from(seg.line_height)
-                                    + i64::from(seg.line_spacing)
-                        })
+                    seg.is_file_line() && seg.segment_width > 0 && seg.line_height > 0 && seg.line_spacing >= 0
                 });
             if has_picture_shape_square_wrap
                 && !stored_ladder_owns_line
@@ -694,7 +519,7 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
             }) && crate::renderer::composer::font_metric_mode(para, styles).is_none();
             let recompute_lh = text_before_picture_line
                 || (max_fs > 0.0
-                    && (raw_lh < max_fs || ctx.uniform_filler_ladder() || computed_empty_host));
+                    && (raw_lh < max_fs || computed_empty_host));
             let (lh, line_spacing_px) = if recompute_lh {
                 // [Task #1042 Stage 6c] HWP3/HWP5 line_segs 의 (line_height=base,
                 // line_spacing=extra) 의미와 정합되게 분해 — 종전 처럼 ls_val/100 전체를
@@ -754,31 +579,12 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
             let flow_lh = para
                 .line_segs
                 .get(line_idx)
-                .filter(|_| comp.lines.len() == para.line_segs.len() && !ctx.endnote_flow())
+                .filter(|_| comp.lines.len() == para.line_segs.len())
                 .and_then(|seg| {
                     crate::renderer::stored_text_advance_height(seg, lh, max_fs, ctx.dpi())
                 })
                 .unwrap_or(lh)
                 + extra_rows as f64 * (lh + line_spacing_px);
-            // 글자가 없는 개체 줄은 저장 사다리에서 다음 줄과 겹칠 수 있다(통계 보고서
-            // 첫 문단: 조판부호 줄과 글상자 줄이 모두 lh=3403 인데 vpos 500→600). 한글은
-            // 저장 vpos 차이만큼만 전진하므로 줄 상자를 통째로 쌓으면 뒤 내용이 그만큼
-            // (+44px) 밀린다.
-            let stored_overlap_advance =
-                crate::renderer::stored_line_ladder::stored_overlap_advance_hu(
-                    para,
-                    line_idx,
-                    comp.lines.len(),
-                    runs_all_whitespace,
-                )
-                .and_then(|advance| i32::try_from(advance).ok())
-                .map(|advance| hwpunit_to_px(advance, ctx.dpi()))
-                .filter(|advance| *advance < flow_lh + line_spacing_px);
-            if let Some(advance) = stored_overlap_advance {
-                storage.push(&mut pairs, (advance, 0.0))?;
-                prev_line_reserved_tac_picture_height = None;
-                continue;
-            }
             storage.push(&mut pairs, (flow_lh, line_spacing_px))?;
             prev_line_reserved_tac_picture_height = tac_picture_height;
         }
@@ -871,19 +677,7 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
         && !ctx.profile().session_edited()
         && !para.stored_text_partition_is_dirty()
         && !para.cell_format_vpos_dirty
-        && matches!(para.line_segs.as_slice(), [line]
-        if line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            && line.line_height > 0
-            && line.line_spacing >= 0
-            // [hwpx-cowork] 2026-12-22 ups093: 문단 간격(뒤 간격 + 다음 문단 앞 간격)이 더 끼거나 다음 줄이 개체 띠 아래로 밀려도
-            // 이 줄은 흐름에 실린 것이다 — 줄 전진 이상이면 증거로 받는다. 한/글 2022 줄 기록 issue8759 문단 814(쪽 기준 어울림
-            // 그림 host): 줄 34204 + 1200 + 840 + 300 + 300 = 다음 줄 36844(종전 줄 2040 이 흐름에서 빠짐).
-            && ctx.next_stored_vpos().is_some_and(|next| {
-                i64::from(next)
-                    >= i64::from(line.vertical_pos)
-                        + i64::from(line.line_height)
-                        + i64::from(line.line_spacing)
-            }));
+        && matches!(para.line_segs.as_slice(), [line] if line.is_file_line() && line.line_height > 0 && line.line_spacing >= 0);
     if stored_ladder_advances_anchor_line
         && crate::renderer::layout::para_is_floating_overlay_anchor(para)
     {

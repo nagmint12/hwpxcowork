@@ -241,6 +241,8 @@ impl serde::Serialize for NestedTable {
 pub(crate) struct WholeTable {
     pub table: NestedTable,
     pub size: (Hu, Hu),
+    /// [hwpx-cowork] 2026-12-24 쪽 나눔이 같은 표를 한도를 넣어 이어 짤 때의 문맥.
+    pub setup: super::ListSetup,
     /// 짤 때의 표 모양. 읽는 자리는 모두 [`WholeTable::fits`] 로 지금 표와 견준다.
     pub shape: TableShape,
 }
@@ -330,15 +332,17 @@ impl ListHost {
         self.limit
             .is_none_or(|l| if self.closed { bottom <= l } else { bottom < l })
     }
+    /// [hwpx-cowork] 2026-12-26 개체에 주는 한도. 글상자에는 없다 — 연결된 글상자의 줄은 상자 높이에서 끊겨 다음 상자로 가지만, 떠 있는 표는 나눔이 '나눔'이어도 나뉘지 않고
+    /// 다음 상자로 넘어가지도 않은 채 제 앵커 자리에서 잘린다(한/글 2022 실측 `k3_chain` 의 tbl_split·tbl_whole·sq).
+    pub(crate) fn object_limit(&self) -> Option<Hu> {
+        self.limit.filter(|_| self.kind != ListKind::TextBox)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ListKind {
-    Body,
     TableCell,
     TextBox,
     Caption,
-    HeaderFooter,
-    Note,
 }
 
 /// 줄 놓기에 필요한 문단 성질. 앞·뒤 간격은 격자로 **올린 뒤**의 값이다(구역 호환 비트 0 이면 올리지 않은 값).
@@ -376,6 +380,8 @@ pub(crate) struct ObjFacts {
     pub can_split: bool,
     /// 세로 오프셋(음수 처리까지 끝난 값)과 가로 자리 식의 입력.
     pub v_off: Hu,
+    /// [hwpx-cowork] 2026-12-27 캡션 안의 쪽·종이 기준 개체는 앵커 줄이 아니라 캡션 위끝(높이 0 인 틀)에서 정렬한다.
+    pub v_frame: Option<HAlign>,
     pub h_from: Hu,
     pub h_to: Hu,
     pub h_off: Hu,

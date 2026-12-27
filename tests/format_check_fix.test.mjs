@@ -226,8 +226,8 @@ test('작업자 checkFix: 배경 그림 칸은 줄 간격부터 조금씩 — �
 test('addSparse: 고칠 수 없던 칸의 사실(한 줄에 드는 글자 수 · 줄일 줄 수)만 글에 더한다', () => {
   const base = { items: [], counts: {}, total: 0, blocking: 0 };
   const cell = { page: 0, ref: 's0/p3#t0', row: 1, col: 0, text: '권리관계', n: 4, lines: 2, most: 3, least: 1, widthMm: 9.8, sizePt: 10, kind: 'split', fresh: true };
-  const plain = addSparse(base, [], [], [cell]).items[0].text; const more = addSparse(base, [], [], [{ ...cell, fits: 3, fits90: 4 }]).items[0].text;
+  const plain = addSparse(base, [], [cell]).items[0].text; const more = addSparse(base, [], [{ ...cell, fits: 3, fits90: 4 }]).items[0].text;
   assert.doesNotMatch(plain, /까지 든다/); assert.match(more, /한 줄에 3자까지 든다\(장평·자간 90%면 4자\)/);
   const img = { page: 1, ref: 's0/p30#t0', row: 2, col: 1, key: 'k', slack: 390, example: 2430, lines: 15, fresh: true };
-  assert.match(addSparse(base, [], [], [], [{ ...img, cut: 1, cutChars: 28 }]).items[0].fix, /^약 1줄\(28자쯤\)을 줄이면/);
+  assert.match(addSparse(base, [], [], [{ ...img, cut: 1, cutChars: 28 }]).items[0].fix, /^약 1줄\(28자쯤\)을 줄이면/);
 });

@@ -1,5 +1,5 @@
 // [hwpx-cowork] 2026-12-21 S-notes — 배경 그림 칸의 세로 여유(server/layout-worker.js imgSlacksOf → server/page-estimate.js imgBoxesOf → 서식 점검 넘침 갈래 img_box, 막지 않는다) ·
-// 지정 서식 예시를 재는 표지 headsOnly 를 작업자에 넘김(server/layout-check.js — 빠져 있어 예시의 같은 꼴 빼기가 늘 빈 셈이었다).
+// 지정 서식 예시를 재는 표지 looksOnly 를 작업자에 넘김(server/layout-check.js — 빠져 있어 예시의 같은 꼴 빼기가 늘 빈 셈이었다).
 // 근거: 재시험 18 적용범위 상자(칸 묶음 배경 그림 꼬리표·둥근 틀) — 예시 10줄(여유 2430 HU)이 11줄(390 HU)이 되어 글이 그림 틀에 붙음(엔진 = 한/글 줄 자리).
 // 글·그림은 모두 지어낸 것이다(실제 문서를 싣지 않는다)
 import test from 'node:test';
@@ -41,14 +41,14 @@ function boxDoc(lines, { picture = true } = {}) {
   return { bytes: new Uint8Array(docBytesSync(fin(doc))), key };
 }
 
-test('작업자: 예시(headsOnly)·결과 모두 배경 그림 칸의 여유를 잰다 · 줄이 많아 여유가 1/4 아래면 imgBoxesOf 가 고른다 · 같은 줄 수·그림 없는 칸은 아님', { timeout: 240000 }, async () => {
+test('작업자: 예시(looksOnly)·결과 모두 배경 그림 칸의 여유를 잰다 · 줄이 많아 여유가 1/4 아래면 imgBoxesOf 가 고른다 · 같은 줄 수·그림 없는 칸은 아님', { timeout: 240000 }, async () => {
   const ex = boxDoc(2); const many = boxDoc(8); const same = boxDoc(2); const plain = boxDoc(8, { picture: false });
   const lc = new LayoutChecker();
   try {
-    const a = await lc.estimate([{ bytes: ex.bytes, headsOnly: true }], { waitMs: 120000 });
+    const a = await lc.estimate([{ bytes: ex.bytes, looksOnly: true }], { waitMs: 120000 });
     assert.equal(a.ok, true, JSON.stringify(a));
     const exs = a.results[0].imgSlacks;
-    assert.ok(Array.isArray(exs) && exs.length === 1, `예시(headsOnly)도 잰다 — layout-check 가 표지를 넘김: ${JSON.stringify(a.results[0])}`);
+    assert.ok(Array.isArray(exs) && exs.length === 1, `예시(looksOnly)도 잰다 — layout-check 가 표지를 넘김: ${JSON.stringify(a.results[0])}`);
     assert.ok(exs[0].slack >= 4000, JSON.stringify(exs));
     assert.equal(exs[0].ref, ex.key); assert.equal(exs[0].row, 0); assert.equal(exs[0].col, 0); assert.equal(exs[0].lines, 2);
     const b = await lc.estimate([{ bytes: many.bytes }, { bytes: same.bytes }, { bytes: plain.bytes }], { sparseBelow: 0.15, waitMs: 120000 });
@@ -88,13 +88,13 @@ test('imgBoxesOf: 예시 여유가 작으면(400 HU 이하) 세지 않는다', (
 test('addSparse: img_box 는 넘침 갈래 항목(막지 않는다) · 칸 넷까지 · 고치는 길 한 줄', () => {
   const base = { items: [{ group: 'format', kind: 'no_role', text: '역할 없음', fix: '' }], counts: { format: 1 }, total: 1, blocking: 0 };
   const imgs = [{ page: 1, ref: 's0/p30#t0', row: 2, col: 1, key: 'k', slack: 390, example: 2430, lines: 15, fresh: true }];
-  const out = addSparse(base, [], [], [], imgs);
+  const out = addSparse(base, [], [], imgs);
   const it = out.items.find((x) => x.kind === 'img_box');
   assert.ok(it); assert.equal(it.group, 'overflow'); assert.equal(it.page, 2); assert.equal(it.ref, 's0/p30#t0'); assert.equal(it.fresh, true);
   assert.equal(out.items[0].kind, 'img_box', '넘침 갈래는 서식 일치 앞');
   assert.match(it.text, /390 HU/); assert.match(it.text, /2430 HU/); assert.match(it.fix, /replace \{at:\{table:'s0\/p30#t0', row:2, col:1\}\}/);
   assert.equal(BLOCKING.has('img_box'), false); assert.equal(out.blocking, 0);
   assert.match(checkLine(out), /^넘침 1\(배경 그림 칸 s0\/p30#t0/);
-  assert.equal(addSparse(base, [], [], [], []), base, '없으면 그대로');
-  assert.equal(addSparse(base, [], [], [], Array.from({ length: 6 }, (_, i) => ({ ...imgs[0], row: i }))).items.filter((x) => x.kind === 'img_box').length, 4);
+  assert.equal(addSparse(base, [], [], []), base, '없으면 그대로');
+  assert.equal(addSparse(base, [], [], Array.from({ length: 6 }, (_, i) => ({ ...imgs[0], row: i }))).items.filter((x) => x.kind === 'img_box').length, 4);
 });

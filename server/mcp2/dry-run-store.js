@@ -76,6 +76,16 @@ export function rememberDryRun(service, docId, { rid = null, by = null, ops, bun
   return id;
 }
 
+/** [hwpx-cowork] 2026-12-24 이 문서·요청·사람의 아직 저장하지 않은 가장 새 초안(읽기만) — 없으면 null */
+export function latestDraftOf(service, docId, { rid = null, by = null } = {}) {
+  const now = Date.now(); let last = null;
+  for (const e of storeOf(service).map.values()) {
+    if (e.docId !== String(docId) || e.rid !== (rid != null ? Number(rid) : null) || e.by !== (by ?? null) || e.committedAt != null || now - e.at >= DRY_RUN_LIMITS.ttlMs) continue;
+    last = e;   // Map 은 넣은 차례 — 마지막이 가장 새것
+  }
+  return last;
+}
+
 /**
  * dry_run 실행 중 이미 계산한 사본 HWPX 바이트·서식 점검 결과를 항목에 붙인다.
  * read(view='preview'|'check', dry_run_id)가 다시 시뮬레이션하지 않고 바로 쓸 수 있다.
@@ -237,7 +247,15 @@ function setPath(base, key, v) {
   for (const k of path.slice(0, -1)) { if (!fits(at, k) || !Object.hasOwn(at, k) || at[k] == null || typeof at[k] !== 'object') return null; at[k] = copy(at[k]); at = at[k]; }
   const last = path.at(-1); if (!fits(at, last)) return null;
   if (v === null && !Array.isArray(at)) delete at[last]; else at[last] = structuredClone(v);
+  if (v !== null) dropStaleReplaceTwin(at, last);   // 'fill.3.with' 처럼 안쪽 replace 항목의 한쪽만 바꾼 때
   return root;
+}
+// [hwpx-cowork] 2026-12-25 replace 의 with·runs 는 같은 글의 두 꼴이다(runs 만 주면 서버가 이어 with 로 쓴다 — server/mcp2/ops.js parseOps).
+// 한쪽만 바꾸면 옛 다른 쪽이 남아 저장 단계가 'runs 의 글 ≠ 제안한 글'로 거절한다 — 문단의 text·runs(아래 paragraphMode)와 같이 바꾸지 않은 쪽을 걷는다
+function dropStaleReplaceTwin(obj, changed, delta = null) {
+  if (!isObj(obj) || obj.op !== 'replace') return;
+  const twin = changed === 'with' ? 'runs' : changed === 'runs' ? 'with' : null;
+  if (twin && !(delta && Object.hasOwn(delta, twin))) delete obj[twin];
 }
 function mergeObject(base, delta, { paragraphMode = false } = {}) {
   let out = { ...base };
@@ -250,9 +268,23 @@ function mergeObject(base, delta, { paragraphMode = false } = {}) {
   if (paragraphMode) {
     if (Object.hasOwn(delta, 'text') && delta.text !== null && !Object.hasOwn(delta, 'runs')) delete out.runs;
     if (Object.hasOwn(delta, 'runs') && delta.runs !== null && !Object.hasOwn(delta, 'text')) delete out.text;
+  } else {
+    for (const k of ['with', 'runs']) if (Object.hasOwn(delta, k) && delta[k] !== null) dropStaleReplaceTwin(out, k, delta);
+    // [hwpx-cowork] 2026-12-25(5) figure 의 그림 원본(preview·svg·attachment_id)은 하나만 받는다 — patch 가 그 가운데 하나를 주면 저장해 둔 다른 것은 걷는다(새 그림이 옛 그림을 대신한다).
+    // 저장해 둔 dry_run 의 figure op 는 미리보기 id 를 svg 로 푼 꼴이라(server/mcp2/service.js resolveFigurePreviews), 다시 미리 본 id 로 바꾸는 {merge:{preview}} 가 옛 svg 와 겹쳐
+    // 'preview·svg·attachment_id 가운데 하나만'으로 거절됐다(운영 5차 E2 서버 AI). caption 같은 다른 칸은 그대로 둔다(바꾸려면 함께 준다)
+    // [hwpx-cowork] 2026-12-25(6 — 사용자 지시 '그림 크기를 강제하지 않는다') 폭: AI 가 적지 않아 옛 미리보기에서 가져온 폭(width_from_preview)은 옛 그림의 것이라 원본을 바꾸면 걷는다 —
+    // 새 그림은 제 폭(새 미리보기의 폭 · svg 의 폭)으로 들어간다. AI 가 직접 적은 폭은 그대로 남고(merge 의 뜻 그대로), patch 가 width_mm 을 주면 그 값이다
+    if (isObj(out) && out.op === 'figure') {
+      const given = FIGURE_SOURCES.filter((k) => Object.hasOwn(delta, k) && delta[k] !== null);
+      if (given.length === 1) for (const k of FIGURE_SOURCES) if (k !== given[0]) delete out[k];
+      if (Object.hasOwn(delta, 'width_mm')) delete out.width_from_preview;
+      else if (given.length === 1 && out.width_from_preview) { delete out.width_mm; delete out.width_from_preview; }
+    }
   }
   return out;
 }
+const FIGURE_SOURCES = ['preview', 'svg', 'attachment_id'];
 
 const ALLOWED_PATCH_KEYS = new Set([
   'op', 'after_op', 'set', 'merge', 'remove', 'add',

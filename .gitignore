@@ -9,6 +9,7 @@ node_modules/
 /.hwpx-tools/
 /logs/
 /tests/out/
+/test-lab/
 *.log
 
 # 개인 환경

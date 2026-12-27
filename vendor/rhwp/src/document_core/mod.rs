@@ -33,6 +33,7 @@ mod progressive_open;
 pub(crate) use progressive_open::{open_mark, open_profile_json}; // [hwpx-cowork] 2026-11-29 열기 단계 진단
 pub(crate) mod master_edit; // [hwpx-cowork] 실제 바탕쪽·표 셀·글상자 원본 주소
 pub(crate) mod layout_coordinator; // [hwpx-cowork] 편집이 알린 바뀐 자리로 조판을 정한다.
+mod piece_fit; // [hwpx-cowork] 2026-12-24 쪽 나눔이 밀린 동안의 표 조각을 지금 표에 맞춘다.
 mod visible_pages; // [hwpx-cowork] 구역 전체가 바뀌면 화면이 요청한 쪽부터 짠다.
 mod interactive_layout; // [hwpx-cowork] 편집 원본과 마지막 발행된 쪽의 수명을 구분한다.
 pub(crate) mod range_format;
@@ -40,13 +41,14 @@ pub(crate) mod range_format;
 mod typeset_tail;
 mod layout_package; // [hwpx-cowork] 별도 작업자의 사본 엔진이 끝까지 짠 조판을 주고받는다.
 pub use layout_package::PrepareState;
-mod table_window; // [hwpx-cowork] 표 중간 칸의 쪽 우선 조판
+mod table_undo; // [hwpx-cowork] 표 하나의 칸 밖 속성·몇 칸의 되돌리기
 mod flow_window; // [hwpx-cowork] 독립된 본문 흐름 구간의 구조 편집
 pub use typeset_tail::TypesetTailState;
 mod note_pages; // [hwpx-cowork] 쪽마다 새로 각주 번호
 mod host_font_environment;
 mod loaded_frame_restore;
 mod table_reflow_owners;
+mod placed_lines;
 mod tac_host_rows;
 pub(crate) mod record_tables; // [hwpx-cowork] 2026-12-23 새 구조로 짜는 본문 표의 측정
 pub use canvas_metric_requests::{CanvasMetricBatch, CanvasMetricReply, CanvasMetricRequest};
@@ -92,7 +94,6 @@ use crate::renderer::pagination::PaginationResult;
 use crate::renderer::render_normalization::{RenderNormalizationOverlay, RenderPath};
 use crate::renderer::render_tree::PageRenderTree;
 use crate::renderer::style_resolver::ResolvedStyleSet;
-use crate::renderer::typeset::ResumableTablePaginationJob;
 use crate::renderer::DEFAULT_DPI;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -167,15 +168,6 @@ pub(crate) struct DeferredPaginationDescriptor {
     pub(crate) table_structure_fingerprint: u64,
 }
 
-/// [#2424] pending pagination job이 descriptor 좌표를 다시 조회한 결과.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeferredPaginationTargetStatus {
-    Current,
-    Superseded,
-    TargetMissing,
-    StructureChanged,
-}
-
 /// [hwpx-cowork] 2026-11-20 구역 조판 체크포인트와 그것을 만든 입력의 표지. 표지가 지금과 다르면 쓰지 않는다.
 pub(crate) struct TypesetCheckpointStore {
     pub(crate) checkpoints: crate::renderer::typeset::SectionCheckpoints,
@@ -209,28 +201,13 @@ pub(crate) struct TypesetResumeControl {
     /// [hwpx-cowork] 2026-11-20 뒤쪽을 미룬 조판 수와 쉬는 동안 마무리한 수(`typeset_tail`).
     pub(crate) tail_parked: std::cell::Cell<u64>,
     pub(crate) flow_window_edits: std::cell::Cell<u64>, // [hwpx-cowork]
-    pub(crate) table_windows: std::cell::Cell<u64>, // [hwpx-cowork] 실제 표 조각 발행 수·최근 작업량
     pub(crate) snapshot_layout_captures: std::cell::Cell<u64>, // [hwpx-cowork] 되돌리기의 확정 조판 횟수 대조
     pub(crate) snapshot_layout_restores: std::cell::Cell<u64>,
-    pub(crate) column_run_rows: std::cell::Cell<usize>, // [hwpx-cowork] 현재 열 구조로 동일한 조판 입력이 확인된 행
-    pub(crate) column_transitions: std::cell::Cell<u64>, // [hwpx-cowork] 같은 논리 컷으로 돌아온 실제 창
-    pub(crate) column_reused_pages: std::cell::Cell<u64>, // [hwpx-cowork] 같은 행 전이로 발행한 열 편집 쪽
-    pub(crate) window_pages: std::cell::Cell<usize>,
-    pub(crate) table_paints: std::cell::Cell<u64>, // [hwpx-cowork] 측정한 행 조각으로 실제 그린 쪽
-    pub(crate) window_rows: std::cell::Cell<usize>,
     pub(crate) tail_completed: std::cell::Cell<u64>,
     /// 문단 내용으로 찾는 조판 기억을 버린 횟수(스타일·글꼴 측정 환경 변경). 체크포인트는 같은 세대에서만 쓴다.
     pub(crate) layout_generation: std::cell::Cell<u64>,
-    /// [hwpx-cowork] 2026-12-23 진단이 바꾼 표 길(`setTableRoute`). 없으면 제품 기본값 `list_layout::DEFAULT_ROUTE`.
-    pub(crate) table_route: std::cell::Cell<Option<crate::renderer::list_layout::RouteMask>>,
     /// [hwpx-cowork] 2026-12-23 지금 도는 쪽 나눔이 만든 새 길 표의 측정(`record_tables`).
     pub(crate) record_pass: record_tables::RecordPass,
-}
-
-pub(crate) struct PendingPaginationJob {
-    pub(crate) descriptor: DeferredPaginationDescriptor,
-    pub(crate) renderer_job: ResumableTablePaginationJob,
-    pub(crate) measured: MeasuredSection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,14 +272,10 @@ pub(crate) struct RenderNormalizationState {
 pub(crate) enum UndoSnapshot {
     Full(Box<Document>, std::collections::HashSet<RenderPath>),
     PageBreak(Box<commands::PageBreakUndo>),
-    InsertRow(Box<table_window::InsertRowUndo>), // [hwpx-cowork]
-    RedoRow(Box<table_window::InsertRowRedo>),   // [hwpx-cowork] Undo 직전의 행 상태
     // [hwpx-cowork] 2026-11-29 표 가로 자리만 바꾸는 표 속성의 되돌리기·다시 하기 — 표 한 개의 칸 밖 속성만 보존한다.
-    TableAttrs(Box<table_window::TableAttrsUndo>),
+    TableAttrs(Box<table_undo::TableAttrsUndo>),
     // [hwpx-cowork] 2026-11-29 표 한 개의 몇 칸(칸 통째)의 되돌리기·다시 하기 — 격자가 그대로일 때만.
-    TableCells(Box<table_window::TableCellsUndo>),
-    Width(table_window::WidthUndo), // [hwpx-cowork] 표 너비와 줄 기록
-    Column(table_window::ColumnUndo), // [hwpx-cowork] 직사각 표의 열 구조 이력
+    TableCells(Box<table_undo::TableCellsUndo>),
 }
 
 /// HWP 문서 핵심 도메인 모델
@@ -380,14 +353,9 @@ pub struct DocumentCore {
     pub(crate) deferred_pagination_revision: u64,
     /// [#2424] 아직 full pagination에 반영되지 않은 target descriptor.
     pub(crate) deferred_pagination_descriptor: Option<DeferredPaginationDescriptor>,
-    /// [#2424] 공개 pagination과 분리된 shadow continuation job.
-    pub(crate) pending_pagination_job: Option<PendingPaginationJob>,
     // [hwpx-cowork] 2026-11-20 구역 조판 체크포인트(앞쪽 재사용 — `renderer::typeset::section::checkpoints`).
     pub(crate) typeset_checkpoints: Vec<Option<TypesetCheckpointStore>>,
     pub(crate) flow_sections: Vec<Option<flow_window::FlowSection>>,
-    pub(crate) row_tail: Option<table_window::RowTail>, // [hwpx-cowork]
-    row_paint: Option<table_window::RowPaint>, // [hwpx-cowork] 지금 편집한 두 쪽의 측정 원본
-    row_text: Option<(u64, table_window::RowTail)>,     // [hwpx-cowork] 지연 입력의 원본 쪽 진입 컷
     /// [hwpx-cowork] 2026-11-28 표 칸 범위 서식이 칸을 이어 고치는 동안 칸 리플로우가 쓸 해소(`range_format::cells`).
     pub(crate) cell_reflow_styles: Option<([usize; 4], std::sync::Arc<ResolvedStyleSet>)>,
     /// 구역마다 '이 번호 앞의 문단은 지난 구역 조판 뒤로 바뀌지 않았다'. `None` = 모름(처음부터 조판),
@@ -408,10 +376,6 @@ pub struct DocumentCore {
     pub(crate) typeset_tail_job: Option<typeset_tail::TypesetTailJob>,
     /// 끝낸 멈춘 작업의 결과 — 다음 쪽 나눔이 조판 대신 받아 후처리한다.
     pub(crate) typeset_tail_completed: Option<(usize, PaginationResult)>,
-    // [hwpx-cowork] 칸 문단 줄 구성 기억(`renderer::composer::cell_compose_memo`) — 측정·조판·쪽 나무가 함께 쓴다.
-    // 스타일 값·글꼴 측정 환경이 바뀔 때만 비운다(2026-11-19 — 그 전에는 글 편집을 마무리하는 쪽 나눔만 남겼다).
-    pub(crate) cell_compose_memo:
-        std::sync::Arc<crate::renderer::composer::cell_compose_memo::CellComposeMemo>,
     // [hwpx-cowork] 조판 중간 결과 기억(`renderer::layout_memo`) — 문단 내용 지문이 열쇠다.
     // 문단 구성(`typeset::paragraph::format_memo`)과 저장 줄 투영(`render_normalization::stored_word_tail`).
     // 구조 편집 뒤에도 남기고, 스타일 값·글꼴 측정 환경이 바뀔 때만 비운다
@@ -433,10 +397,6 @@ pub struct DocumentCore {
     pub(crate) only_text_edits_pending: std::cell::Cell<bool>,
     pub(crate) progressive_open_page_budget: Option<usize>,
     pub(crate) progressive_open_job: Option<progressive_open::ProgressiveOpenJob>,
-    /// [hwpx-cowork] 2026-11-29 큰 표 하나뿐인 구역의 행 단위 점진 열기(`progressive_open::TableOpen`).
-    pub(crate) progressive_table_open: Option<progressive_open::TableOpen>,
-    /// [hwpx-cowork] 2026-11-29 행 단위 점진 열기가 알린 마지막 진행 단위 수(끝난 뒤의 상태도 같은 단위로 알린다 — 편집기는 진행이 줄면 멈춘다).
-    pub(crate) progressive_table_open_units: usize,
     pub(crate) interactive_layout: interactive_layout::InteractiveLayout,
     /// [hwpx-cowork] 2026-11-10: (구역 번호, 완주한 조판, 측정) — 여러 구역 문서의 점진 열기.
     pub(crate) progressive_open_completed: Option<(usize, PaginationResult, MeasuredSection)>,
@@ -470,8 +430,6 @@ pub struct DocumentCore {
     pub(crate) loaded_unreferenced_bin_data: std::collections::BTreeSet<u16>,
     /// Batch 모드 플래그 — true이면 paginate() 스킵
     pub(crate) batch_mode: bool,
-    // [hwpx-cowork] 실제 beginBatch에서만 바뀐 칸과 원래 쪽 컷을 보존한다. 다른 편집이 섞이면 폐기한다.
-    batch_row_edits: Option<table_window::BatchRowEdits>,
     /// 셀 문단 서식으로 무효화된 vpos. RowBreak 조각별 첫 변경부터 한 번만 갱신한다.
     pub(crate) pending_cell_format_vpos: bool,
     /// 이벤트 로그 (Command 실행 시 누적)
@@ -722,42 +680,6 @@ impl DocumentCore {
         self.document
             .layout_profile()
             .with_hangul2024_layout(self.hangul2024_compat)
-            .with_table_route(self.table_route().0)
-    }
-
-    /// [hwpx-cowork] 2026-12-23 새 구조로 짜는 표의 종류.
-    pub(crate) fn table_route(&self) -> crate::renderer::list_layout::RouteMask {
-        let chosen = self.typeset_resume.table_route.get();
-        chosen.unwrap_or(crate::renderer::list_layout::DEFAULT_ROUTE)
-    }
-
-    /// [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류를 바꾸고 처음부터 다시 조판한다. 제품 화면은 부르지 않는다 —
-    /// 편집기·서버·설치 앱의 값이 어긋나면 같은 문서의 쪽이 갈린다.
-    pub fn set_table_route(&mut self, bits: u16) {
-        use crate::renderer::list_layout::{reset_tallies, RouteMask};
-        reset_tallies();
-        crate::renderer::layout::record_paint::reset_painted(self.split_cell_doc_id);
-        let route = RouteMask(bits & 0x7fff); // 표지가 싣는 15비트
-        if self.table_route() == route {
-            return;
-        }
-        self.typeset_resume.table_route.set(Some(route));
-        // 조판 기억·체크포인트는 표지(`effective_layout_profile`)로 갈리지만, 이미 잰 표와 그린 쪽은 표지를 보지 않는다.
-        self.mark_all_sections_dirty();
-        self.measured_tables.clear();
-        self.measured_sections.clear();
-        self.dirty_paragraphs.clear();
-        // 표가 든 문단의 구성에는 앞 길의 표 높이가 들어 있다.
-        for (section, composed) in self.document.sections.iter().zip(&mut self.composed) {
-            let _tabs = self.styles.section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
-            for (para, slot) in section.paragraphs.iter().zip(composed) {
-                if para.controls.iter().any(|c| matches!(c, crate::model::control::Control::Table(t) if t.common.treat_as_char)) {
-                    *slot = crate::renderer::composer::compose_paragraph_with_horizontal_shaping(para, &self.styles);
-                }
-            }
-        }
-        self.invalidate_page_tree_cache();
-        self.paginate();
     }
 
     /// [hwpx-cowork] 스타일·글꼴 측정 환경이 바뀜 — 문단 내용으로 찾는 조판 기억을 모두 버린다
@@ -774,7 +696,6 @@ impl DocumentCore {
         self.typeset_resume
             .layout_generation
             .set(self.typeset_resume.layout_generation.get().wrapping_add(1));
-        self.cell_compose_memo.invalidate();
         self.paragraph_format_memo.invalidate();
         self.stored_rows_memo.invalidate();
         self.measure_frame_memo.invalidate();
@@ -950,12 +871,8 @@ impl DocumentCore {
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,
             deferred_pagination_descriptor: None,
-            pending_pagination_job: None,
             typeset_checkpoints: Vec::new(),
             flow_sections: Vec::new(),
-            row_tail: None,
-            row_paint: None,
-            row_text: None,
             cell_reflow_styles: None,
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
@@ -966,7 +883,6 @@ impl DocumentCore {
             recent_pages: Vec::new(),
             typeset_tail_job: None,
             typeset_tail_completed: None,
-            cell_compose_memo: Default::default(),
             paragraph_format_memo: Default::default(),
             stored_rows_memo: std::sync::Arc::new(
                 crate::renderer::render_normalization::stored_word_tail::new_stored_rows_memo(),
@@ -977,8 +893,6 @@ impl DocumentCore {
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,
-            progressive_table_open: None,
-            progressive_table_open_units: 0,
             interactive_layout: Default::default(), // [hwpx-cowork]
             progressive_open_completed: None,
             page_tree_cache: RefCell::new(Vec::new()),
@@ -988,7 +902,6 @@ impl DocumentCore {
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
             batch_mode: false,
-            batch_row_edits: None,
             pending_cell_format_vpos: false,
             event_log: Vec::new(),
             range_event_log: Vec::new(),
@@ -1041,6 +954,20 @@ impl DocumentCore {
 // [hwpx-cowork] 나뉜 칸 미룬 개체 띠 표의 문서별 분리.
 #[cfg(test)]
 mod split_cell_doc_scope_tests;
+#[cfg(test)]
+mod carried_float_tests; // [hwpx-cowork] 2026-12-25 밀린 표·그림 아래로 이어지는 글의 자리(한/글 2022 시험지 x10·x14·y1)
+#[cfg(test)]
+mod lost_text_tests; // [hwpx-cowork] 2026-12-26 열기만 해도 글이나 표가 안 보이던 꼴(한/글 2022 가 저장한 시험지)
+#[cfg(test)]
+mod table_shape_tests; // [hwpx-cowork] 2026-12-26 표의 모양을 바꾼 뒤의 화면과 저장(한/글 2022 기록)
+#[cfg(test)]
+mod table_move_tests; // [hwpx-cowork] 2026-12-26 떠 있는 표를 다른 문단으로 끌기·되돌리기 뒤의 저장
+#[cfg(test)]
+mod edited_seats_tests; // [hwpx-cowork] 2026-12-25 고친 자리 뒤의 자리(한/글 2022 가 새로 지은 시험지)
+#[cfg(test)]
+mod edited_bands_tests; // [hwpx-cowork] 2026-12-26 고친 자리 뒤의 단 띠와 문단 보호(한/글 2022 기록)
+#[cfg(test)]
+mod mixed_host_tests; // [hwpx-cowork] 2026-12-26 글·글자처럼 표·떠 있는 표가 한 문단에 든 꼴(한/글 2022 시험지 p1_plan)
 #[cfg(test)]
 mod menu_insert_tests; // [hwpx-cowork] 2026-12-03 입력 메뉴 대조 — 칸 자리 책갈피·수식, 개체 든 문단 링크
 #[cfg(test)]

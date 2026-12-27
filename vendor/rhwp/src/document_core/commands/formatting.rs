@@ -1481,27 +1481,7 @@ impl DocumentCore {
     }
 
     /// 글자 서식 적용 (네이티브) — 셀 내 문단
-    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`)으로 — 높이가 바뀔 수 있어 중립이 아니다.
     pub fn apply_char_format_in_cell_native(
-        &mut self,
-        sec_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-        cell_para_idx: usize,
-        start_offset: usize,
-        end_offset: usize,
-        props_json: &str,
-    ) -> Result<String, HwpError> {
-        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), false, |doc| {
-            doc.apply_char_format_in_cell_apply(
-                sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, start_offset, end_offset, props_json,
-            )
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn apply_char_format_in_cell_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,
@@ -2102,26 +2082,7 @@ impl DocumentCore {
     }
 
     /// 문단 서식 적용 (네이티브) — 셀 내 문단
-    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`)으로 — 정렬만이면 중립(표 칸 범위 서식과 같은 판정).
     pub fn apply_para_format_in_cell_native(
-        &mut self,
-        sec_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-        cell_para_idx: usize,
-        props_json: &str,
-    ) -> Result<String, HwpError> {
-        let neutral = serde_json::from_str::<serde_json::Value>(props_json)
-            .ok()
-            .and_then(|v| v.as_object().map(|m| !m.is_empty() && m.keys().all(|k| k == "alignment")))
-            .unwrap_or(false);
-        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), neutral, |doc| {
-            doc.apply_para_format_in_cell_apply(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, props_json)
-        })
-    }
-
-    fn apply_para_format_in_cell_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,
@@ -2224,24 +2185,7 @@ impl DocumentCore {
     }
 
     /// 문단 서식 ID 직접 복원 (네이티브) — 셀 내 문단.
-    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`, 묶음 안이면 장부)으로 — 칸 문단 서식
-    /// (경로형 `apply_para_format_in_cell_by_path` 포함)과 그 되돌리기·다시 하기가 이 길이다. 모양 ID 만으로는 줄·높이가
-    /// 그대로인지 모르므로 중립이 아니다.
     pub fn set_cell_para_shape_id_native(
-        &mut self,
-        sec_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        cell_idx: usize,
-        cell_para_idx: usize,
-        para_shape_id: u16,
-    ) -> Result<String, HwpError> {
-        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), false, |doc| {
-            doc.set_cell_para_shape_id_apply(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, para_shape_id)
-        })
-    }
-
-    fn set_cell_para_shape_id_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,

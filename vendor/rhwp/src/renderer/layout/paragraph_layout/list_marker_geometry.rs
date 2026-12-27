@@ -47,6 +47,13 @@ impl ListMarkerGeometry {
         (start - self.line_px(line_idx)).min(own)
     }
 
+    /// [hwpx-cowork] 2026-12-27 새로 지은 줄에 다는 들여쓰기 표지(첫 줄, 이어지는 줄): 머리표 폭을 빼고도 들여 쓴 폭이 남는가(칸 목록의 `Room` 과 같은 셈).
+    /// 자동 내어쓰기 번호 문단은 들여쓰기가 0 이어도 이어지는 줄에 표지가 있다. 없으면 그리는 쪽이 그 줄을 여백에서 시작시킨다(시험지 `probe_objects_n6s2` 문단 44: 20.1px 왼쪽).
+    pub(crate) fn indentation_marks(&self, indent_px: f64, dpi: f64) -> (bool, bool) {
+        let some = |px: f64| crate::renderer::px_to_hwpunit(px, dpi) > 0;
+        (some(indent_px.max(0.0) + self.first_line_px - self.area_px), some((-indent_px).max(0.0) + self.rest_line_px))
+    }
+
     /// 줄 나눔용 상자: `(가용폭에서 뺄 양, 합성 들여쓰기)`.
     ///
     /// 줄 채움은 첫 줄에서 `max(들여쓰기,0)`, 이어지는 줄에서 `max(−들여쓰기,0)` 을 뺀다.

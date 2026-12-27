@@ -159,7 +159,8 @@ impl LayoutEngine {
                         || t.protected_plain_grid_rows().is_some())
                     && t.cells.iter().all(|cell| cell.text_direction == 0 && cell.row_span == 1)
                 {
-                    rows + px(t.outer_cell_spacing_hu())
+                    // 행 위끝 기록의 끝은 표 상자의 아래끝이라 칸 간격이 이미 들어 있다(변수 표 문서 `tables5`·`tables8` 의 각주).
+                    rows
                 } else {
                     h.max(rows)
                 };
@@ -232,23 +233,12 @@ impl LayoutEngine {
         t: &crate::model::table::Table,
         styles: &ResolvedStyleSet,
     ) -> Vec<f64> {
-        // [hwpx-cowork] 2026-11-04 `layout_table` 이 측정기 행 높이로 그리므로 같은 측정을 넘긴다(각주 안 표 뒤
-        // 글이 대체 셈 높이(안 여백 축소)로 놓여 표와 겹쳤다).
-        let mt = self.measure_table_for_layout(t, styles, 0);
-        let rows = self.resolve_row_heights(
-            t,
-            t.col_count as usize,
-            t.row_count as usize,
-            Some(&mt),
-            styles,
-            false,
-        );
-        let cs = hwpunit_to_px(t.cell_spacing as i32, self.dpi);
+        // [hwpx-cowork] 2026-12-27 그리는 기록의 행 위끝 그대로다.
+        let made = self.own_table(t, styles);
+        let piece = &made.whole.table.record.piece;
         let mut bounds = vec![0.0];
-        for (i, h) in rows.iter().enumerate() {
-            let prev = *bounds.last().unwrap();
-            bounds.push(prev + h + if i > 0 { cs } else { 0.0 });
-        }
+        bounds.extend(piece.rows.iter().skip(1).map(|row| hwpunit_to_px(row.y, self.dpi)));
+        bounds.push(hwpunit_to_px(piece.h, self.dpi));
         bounds
     }
 
@@ -300,56 +290,30 @@ impl LayoutEngine {
             return at_row_top;
         }
         let within = avail - row_top;
-        let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
-            .measure_table(t, 0, 0, styles);
+        let made = self.own_table(t, styles);
+        let record = &made.whole.table.record;
+        let px = |hu: i32| hwpunit_to_px(hu, self.dpi);
         // 이 행에서 시작하는 칸 중 글(안 여백 포함)이 가장 긴 칸이 자르는 자리를 정한다.
-        let reference = measured
-            .cells
-            .iter()
-            .filter(|c| c.row == r && c.row_span == 1)
-            .max_by(|a, b| {
-                let need = |c: &crate::renderer::height_measurer::MeasuredCell| {
-                    c.padding_top + c.total_content_height + c.padding_bottom
-                };
-                need(a).total_cmp(&need(b))
-            });
-        let Some(cell) = reference else {
+        let starting = record.contents.iter().filter_map(|content| {
+            let slot = record.piece.slots.get(content.slot as usize)?;
+            let cell = t.cells.get(slot.cell as usize).filter(|cell| usize::from(cell.row) == r && cell.row_span == 1)?;
+            let pad = crate::renderer::list_layout::cell_padding(cell, t);
+            Some((px(i32::from(pad.top)), px(i32::from(pad.bottom)), &content.list))
+        });
+        let Some((top, bottom, list)) = starting.max_by_key(|(top, bottom, list)| crate::renderer::px_to_hwpunit(top + bottom, self.dpi) + list.used) else {
             return at_row_top;
         };
-        if cell.padding_top + cell.total_content_height + cell.padding_bottom <= within {
+        if top + px(list.used) + bottom <= within {
             return Some((avail, avail));
         }
-        // 줄 경계: line_heights 는 마지막 줄 말고는 줄 간격을 포함한다. 앞 조각 끝 줄의 줄 간격은 저장 줄에서 뺀다.
-        let model_cell = t
-            .cells
-            .iter()
-            .find(|c| c.row as usize == cell.row && c.col as usize == cell.col);
-        let spacings: Vec<f64> = model_cell
-            .map(|c| {
-                c.paragraphs
-                    .iter()
-                    .flat_map(|p| p.line_segs.iter())
-                    .map(|l| hwpunit_to_px(l.line_spacing, self.dpi))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut used = 0.0;
+        // 줄 경계: 앞 조각은 들어간 끝 줄의 아래까지, 뒤 조각은 다음 줄의 위끝부터.
         let mut best: Option<(f64, f64)> = None;
-        for (n, lh) in cell.line_heights.iter().enumerate() {
-            let last = n + 1 == cell.line_heights.len();
-            let trail = if last {
-                0.0
-            } else if spacings.len() == cell.line_heights.len() {
-                spacings[n]
-            } else {
-                0.0
-            };
-            let head = cell.padding_top + used + lh - trail + cell.padding_bottom;
+        for (n, line) in list.lines.iter().enumerate() {
+            let head = top + px(line.y + line.box_h) + bottom;
             if head > within + 0.01 {
                 break;
             }
-            used += lh;
-            best = Some((row_top + head, row_top + used));
+            best = Some((row_top + head, row_top + px(list.lines.get(n + 1).map_or(list.used, |next| next.y))));
         }
         best.or(at_row_top)
     }
@@ -669,7 +633,6 @@ impl LayoutEngine {
                     &own_area,
                     y,
                     bin_data_content,
-                    None,
                     0,
                     Some((marker_para, ci)),
                     Alignment::Left,
@@ -679,8 +642,6 @@ impl LayoutEngine {
                     None,
                     None,
                     None,
-                    None,
-                    false,
                     false,
                     0.0,
                     Some((Some(x), y)),

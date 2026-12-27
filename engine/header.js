@@ -132,6 +132,22 @@ export class Header {
     return id;
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-27 변경 항목 여럿을 한 번에 뒤에 붙인다 — addChange 를 차례로 부른 것과 같은 글(engine/text-batch.js). 하나씩 붙이면 항목마다
+   * 목록 글 전체를 다시 만든다. list: [{ type, authorID, date(ISO 글) }] → 첫 새 번호
+   */
+  addChanges(list) {
+    if (!list.length) return null;
+    const first = this.addChange(list[0].type, list[0].authorID, new Date(list[0].date));   // 묶음 블록이 없거나 비었을 때의 규칙은 여기 하나
+    if (list.length === 1) return first;
+    const els = list.slice(1).map((c, i) => `<hh:trackChange type="${c.type}" date="${c.date}" authorID="${c.authorID}" hide="0" id="${first + 1 + i}"/>`).join('');
+    const put = (x) => x.replace(/<hh:trackChanges\b([^>]*?)>/, (all, a) => `<hh:trackChanges${a.replace(/itemCnt="\d+"/, `itemCnt="${first + list.length - 1}"`)}>`)
+      .replace('</hh:trackChanges>', () => `${els}</hh:trackChanges>`);
+    const t = this._trackPart();
+    if (t.at >= 0) this._setTail(put(t.tail)); else this.xml = put(this.xml);
+    return first;
+  }
+
   removeChange(id) {
     const t = this._trackPart();
     const re = new RegExp(`<hh:trackChange\\b[^>]*\\bid="${id}"[^>]*/>`);

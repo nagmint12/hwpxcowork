@@ -1,104 +1,11 @@
 //! 계산 빈 호스트의 표와 다음 글줄이 실제 점유하는 상자로 흐름을 결정한다.
 
 use super::TypesetState;
-use crate::model::{control::Control, paragraph::Paragraph};
-use crate::renderer::float_placement::{
-    clear_topbottom_bands, computed_empty_float_line_owns_spacing, FloatLaneSet,
-    FloatPushedFirstLine, ParagraphFloatFlow,
-};
+use crate::model::paragraph::Paragraph;
+use crate::renderer::float_placement::FloatPushedFirstLine;
 use crate::renderer::typeset::paragraph::metrics::FormattedParagraph;
-use crate::renderer::typeset::VisibleFloatExclusion;
 
 impl TypesetState {
-    // [hwpx-cowork] 한/글 2022에서 표 기록 폭과 칸 폭이 다를 수 있다. 앞선 표 전용
-    // 배치가 남긴 띠를 공동 앵커가 확정한 외곽으로 교체해야 다음 글줄도 같은 폭을 쓴다.
-    pub(in crate::renderer::typeset) fn replace_sibling_flow_bands<S: crate::storage::Storage>(
-        &mut self,
-        para_index: usize,
-        prior_ladder_floor: f64,
-        next_flow_y: f64,
-        remaining: impl Iterator<Item = (f64, f64)>,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        self.data.visible_float_exclusions.retain(|zone| zone.para_index != para_index);
-        for (top, bottom) in remaining {
-            storage.push(
-                &mut self.data.visible_float_exclusions,
-                VisibleFloatExclusion { para_index, computed_first_line: true, picture_before_after_clear: None, top, bottom },
-            )?;
-        }
-        // 한/글 2022, table-one-allows: 앞 문단들이 확보한 경계는 보존하고
-        // 이 문단의 임시 세로 적층이 올린 보호 경계만 실제 뒤 글줄로 교체한다.
-        if self.data.ladder_band_floor > prior_ladder_floor {
-            self.data.ladder_band_floor = prior_ladder_floor.max(next_flow_y);
-        }
-        Ok(())
-    }
-
-    // [hwpx-cowork] 한/글 2022: 같은 빈 문단의 표는 가로로 겹칠 때만 쌓인다.
-    // 확정된 바깥 상자 사이에 들어가는 호스트 줄 하나와 뒤 본문은 각각 자기 높이로 배치한다.
-    pub(in crate::renderer::typeset) fn finish_empty_float_lines(
-        &mut self,
-        para_index: usize,
-        para: &Paragraph,
-        fmt: &FormattedParagraph,
-        lanes: &FloatLaneSet,
-        origin: f64,
-        dpi: f64,
-    ) {
-        if lanes.lanes().len() < 2
-            || lanes.lanes().len() != para.controls.len()
-            || !self.data.profile.hwpx_container()
-            || !computed_empty_float_line_owns_spacing(para)
-            || fmt.line_count() != 1
-        {
-            return;
-        }
-        let mut bands = Vec::with_capacity(para.controls.len());
-        for (ci, control) in para.controls.iter().enumerate() {
-            let Control::Table(table) = control else {
-                return;
-            };
-            let Some(placement) = self.data.paragraph_float_placements.get(&(para_index, ci))
-            else {
-                return;
-            };
-            if placement.flow != ParagraphFloatFlow::NextLine {
-                return;
-            }
-            bands.push(placement.exclusion_top(table, dpi)..placement.occupied_bottom);
-        }
-        let line_top = clear_topbottom_bands(
-            &bands,
-            origin + fmt.spacing_before,
-            0.0,
-            fmt.line_heights[0],
-        );
-        let end = line_top + fmt.line_advance(0) + fmt.spacing_after;
-        for (ci, band) in bands.into_iter().enumerate() {
-            let placement = self
-                .data
-                .paragraph_float_placements
-                .get_mut(&(para_index, ci))
-                .unwrap();
-            placement.anchor_y = origin;
-            placement.flow = ParagraphFloatFlow::ComputedEmptyHost {
-                line_advance: end - origin,
-                outer_box_top: band.start,
-                band_bottom: band.end,
-                host_line_drop: 0.0,
-            };
-            self.add_visible_float_exclusion(VisibleFloatExclusion {
-                para_index,
-                picture_before_after_clear: None,
-                computed_first_line: true,
-                top: band.start,
-                bottom: band.end,
-            });
-        }
-        self.align_flow_to(end);
-    }
-
     pub(in crate::renderer::typeset) fn resolve_computed_float_first_line(
         &mut self,
         para_index: usize,
@@ -113,8 +20,10 @@ impl TypesetState {
         if !height.is_finite() || height <= 0.0 {
             return;
         }
-        let mut line_top = self.data.current_height + fmt.spacing_before;
+        let start = self.data.current_height + fmt.spacing_before;
+        let mut line_top = start;
         let mut handled = false;
+        let listed = self.listed_bands(para_index, dpi);
         // 앞 간격은 글줄의 잉크 상자가 아니다. 자연 줄 원점을 먼저 정하고,
         // 그 상자만 표와 겹칠 때 옮긴다. 표 위에 들어가는 줄은 그대로 둔다.
         // 여러 밴드가 순서 없이 등록돼도 앞 밴드로 이동한 결과를 다시 확인한다.
@@ -137,11 +46,16 @@ impl TypesetState {
                     line_top = zone.bottom;
                 }
             }
+            for &(top, bottom) in &listed {
+                if line_top < bottom && line_top + height > top {
+                    line_top = bottom;
+                }
+            }
             if line_top == previous {
                 break;
             }
         }
-        if handled {
+        if handled || line_top > start + 0.5 {
             let origin = line_top - fmt.spacing_before;
             self.data.current_height = origin;
             self.data.float_pushed_line_spacings.insert(
@@ -152,6 +66,25 @@ impl TypesetState {
                 },
             );
         }
+    }
+
+    /// [hwpx-cowork] 2026-12-27 앞 문단의 자리차지 개체가 이 단에서 줄을 막는 띠(단 위끝에서 px). 줄은 쪽 배치 목록 전체를 피한다. 줄 계획이 놓은 그림의 띠는
+    /// 목록에만 있어, 계획을 못 짓는 문단(수식이 든 글 따위)이 그 그림 위에 겹쳤다(공개 문서 실전 통합 2024 미주 12: 빈 앵커 + 그림 11,694 뒤의 수식 문단 — 한/글은 그림 아래끝).
+    fn listed_bands(&self, para_index: usize, dpi: f64) -> Vec<(f64, f64)> {
+        let column = self.inline_flow_column();
+        let hu = |px: f64| crate::renderer::px_to_hwpunit(px, dpi);
+        // 띠는 이 단과 가로로 겹칠 때만(다단의 다른 단 개체 띠는 이 줄을 막지 않는다).
+        let across = hu(column.x)..hu(column.x + column.width);
+        let to_column = |y: i32| crate::renderer::hwpunit_to_px(y, dpi) - column.y;
+        let entries = self.data.placement_list.entries().iter();
+        entries
+            .filter(|entry| entry.para_index < para_index && entry.wrap == crate::renderer::page_placement_list::PlacedWrap::TopAndBottom)
+            .filter_map(|entry| {
+                let line = entry.line.as_ref().filter(|line| line.horizontal.start < across.end && across.start < line.horizontal.end)?;
+                let end = entry.object_box.map_or(line.vertical.end, |own| line.vertical.start.saturating_add(own.height));
+                Some((to_column(line.vertical.start), to_column(end)))
+            })
+            .collect()
     }
 
     /// [hwpx-cowork] 2026-11-26 R8fix-2: 계획 밖 표 문단(저장 줄 없는 빈 앵커 + 표)의 앵커 줄도 앞 계산 빈 호스트가 남긴 띠
@@ -181,35 +114,8 @@ impl TypesetState {
         // 앵커 개체 등, `object_records` 의 `set_line`)도 이 빈 앵커 줄이 피한다 — 줄 자리·가로 조각 깎기는 목록 전체로 앵커 줄을 짓고 그 줄에
         // 개체를 놓는다(단 하나 채우기 → 차수별 개체 놓기). 한/글 2022 실측(objprops num-textbox-shape-eq: 빈 앵커 자리차지 글상자 216.4..336.5px 다음
         // 표 문단 — 표 336px 에서 시작, 종전 엔진은 띠를 안 보고 242.6px 에 겹쳐 놓음 −93.5px). 글 문단은 계획이 같은 띠를 이미 읽는다.
-        let column = self.inline_flow_column();
-        let column_y = column.y;
         let dpi = self.data.layout.dpi;
-        // 띠는 이 단과 가로로 겹칠 때만(다단의 다른 단 개체 띠는 이 줄을 막지 않는다).
-        let column_hu = crate::renderer::px_to_hwpunit(column.x, dpi)
-            ..crate::renderer::px_to_hwpunit(column.x + column.width, dpi);
-        let listed: Vec<(f64, f64)> = self
-            .data
-            .placement_list
-            .entries()
-            .iter()
-            .filter(|entry| {
-                entry.para_index < para_index
-                    && entry.wrap == crate::renderer::page_placement_list::PlacedWrap::TopAndBottom
-            })
-            .filter_map(|entry| {
-                let line = entry.line.as_ref()?;
-                if line.horizontal.start >= column_hu.end || line.horizontal.end <= column_hu.start {
-                    return None;
-                }
-                let end = entry
-                    .object_box
-                    .map_or(line.vertical.end, |object_box| line.vertical.start.saturating_add(object_box.height));
-                Some((
-                    crate::renderer::hwpunit_to_px(line.vertical.start, dpi) - column_y,
-                    crate::renderer::hwpunit_to_px(end, dpi) - column_y,
-                ))
-            })
-            .collect();
+        let listed = self.listed_bands(para_index, dpi);
         loop {
             let previous = line_top;
             for zone in &self.data.visible_float_exclusions {
@@ -235,7 +141,9 @@ impl TypesetState {
         // 이 문단 표의 세로 기준은 '줄 위끝 − 앞 간격'이므로 표 위끝 = 띠 끝 + max(세로 오프셋 − 앞 간격, 0) + 바깥 위 여백이다.
         // 한/글 2022 줄 기록 19건(앞 표 통째 17·나뉜 표 2) 모두 이 값이다(issue8732 문단 826: 띠 끝 17616 − 1000 + 1089 + 283 = 17988).
         // 오프셋이 앞 간격보다 작으면 표가 앞 띠 위로 올라가지 않게 묻히는 몫을 오프셋까지로 둔다.
+        // 새 길로 놓은 표의 흐름 끝에는 그 몫이 이미 빠져 있다(`place_record_paragraph`).
         let follows_split_table = !para.controls.is_empty()
+            && self.follows_record_table().is_none()
             && matches!(
                 self.data.current_items.last(),
                 Some(crate::renderer::pagination::PageItem::PartialTable { para_index: owner, is_continuation: true, .. })

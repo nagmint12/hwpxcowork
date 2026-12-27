@@ -1,7 +1,7 @@
 // [hwpx-cowork] 2026-12-21 기관 서식·MCP v3 검토(artifacts/agency-mcp-review-20261221-123308/REVIEW.md) 뒤 고침 — 사용자 지시 '그 방향으로 전부 고치고 한번에 시험하고 반영':
 //   ① 차례 학습이 표 칸 안 손 차례·장 제목도 본다(engine/agency/toc-learn.js streamOf — '제목 | 쪽' 표 포함), 표 안 일반 목록은 차례로 읽지 않고, 못 맞추면 영수증 알림
 //   ② 판 올림 = 서버가 정한 판 올림 보기를 그대로 고른 답만(server/agency-skill.js skillUpgradeChoices — '따로 만듦'·직접 입력은 아니다)
-//   ③ 같은 호출 skill_assign + attachment_id 를 생략한 뼈대: dry_run 은 미리 해 보지 않고 알리고, 지정 해제면 지정을 바꾸기 전에 막는다(server/mcp2/service.js readsAssignedSkill)
+//   ③ 같은 호출 skill_assign + attachment_id 를 생략한 뼈대: dry_run 은 그 지정이 적용된 것으로 보고 미리 보고(2026-12-25(9) — 그 전에는 미리 해 보지 않고 거절), 지정 해제면 지정을 바꾸기 전에 막는다(server/mcp2/service.js)
 //   ④ 요청에 고른 skill 은 id 로 안내·지정(같은 문서에서 같은 이름으로 다시 배운 「이름 (2)」 가 지정되던 것)
 //   ⑤ page_break_before 세 값(true = 새 쪽 · false = 첫 문단 쪽 나눔 끔 · 안 줌 = 원본/서버 판정)이 skeleton·insert_document 에 같다
 // 가상 자료만 · 빈 포트 임시 서버 · 모의 AI
@@ -82,6 +82,7 @@ test('②~⑤ MCP — 판 올림 보기·지정과 미리보기·고른 skill id
   const selected = async (id) => (await api(P(id) + '/agency-skill')).skill?.name ?? null;
   const skeleton = { op: 'skeleton', after: 's0/p0', name: '제목 상자' };
   await t.test('③ 같은 호출 지정 바꾸기 + 첨부를 생략한 뼈대', async () => {
+    let switched = null; const seen = async (id, r) => { const x = await m.read(id, { view: 'text', dry_run_id: r.dry_run_id }); return String(x?.text ?? x).split('\n').filter((l) => /^\[s\d/.test(l) || /▦|▣/.test(l)).join('\n'); };
     for (const scenario of ['keep', 'switch', 'remove', 'remove-save']) {
       const id = await upload(fs.readFileSync('server/templates/blank.hwpx'), '서식_' + scenario);
       const init = await m.edit(id, [{ op: 'skill_assign', skill: a.id }]);
@@ -89,7 +90,7 @@ test('②~⑤ MCP — 판 올림 보기·지정과 미리보기·고른 skill id
       const ops = scenario === 'keep' ? [skeleton] : [{ op: 'skill_assign', skill: scenario === 'switch' ? b.id : null }, skeleton];
       const r = await m.edit(id, ops, { dryRun: scenario !== 'remove-save' });
       if (scenario === 'keep') assert.equal(errs(r), '[]');
-      if (scenario === 'switch') assert.match(errs(r), /dry_run 은 같은 호출의 skill_assign.*「가상기관 베타」.*「가상기관 알파」 의 묶음을 읽는다/);
+      if (scenario === 'switch') { assert.equal(errs(r), '[]'); assert.match(JSON.stringify(r.notes || []), /skill_assign 의 「가상기관 베타」 을 지정한 것으로 보고 미리 봤다/); switched = await seen(id, r); }
       if (scenario.startsWith('remove')) assert.match(errs(r), /지정을 풀어 attachment_id 를 생략한 이 op 의 출처가 없어진다/);
       assert.equal(await selected(id), '가상기관 알파', scenario + ': 지정 그대로');
     }
@@ -99,6 +100,7 @@ test('②~⑤ MCP — 판 올림 보기·지정과 미리보기·고른 skill id
     await m.edit(id, [{ op: 'skill_assign', skill: b.id }]);
     const dry = await m.edit(id, [skeleton], { dryRun: true });
     assert.equal(errs(dry), '[]'); assert.ok(dry.dry_run_id);
+    assert.ok(switched && switched === await seen(id, dry), '한 호출로 미리 본 글 = 지정을 먼저 바꾼 뒤 미리 본 글(새 서식의 뼈대)');
   });
 
   await t.test('④ 요청에 고른 skill 은 id 로', async () => {

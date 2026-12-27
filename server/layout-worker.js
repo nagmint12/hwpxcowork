@@ -12,7 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { diffArrays } from 'diff';
 import { topLevel, bodyControls } from '../engine/page-controls.js';   // 2026-12-14 칸 안 표를 본문 문단으로 세지 않게(server/mcp2/page-facts.js 와 한 곳)
-// [hwpx-cowork] 2026-12-19 쪽 사실표와 같은 판정(홀로 남은 제목·머리말 안 개체) — 정적 import: page-facts 는 engine/ 만 부르고 이 작업자로 되돌아오는 고리가 없다
+// [hwpx-cowork] 2026-12-19 쪽 사실표와 같은 판정(머리말 안 개체) — 정적 import: page-facts 는 engine/ 만 부르고 이 작업자로 되돌아오는 고리가 없다
 // (앱 묶기 규칙 '순환 고리 안의 모듈을 동적 import 하지 않는다'에 걸리지 않지만 정적으로 둔다. 엔진 모듈은 첫 쪽 수 어림에서 어차피 읽는다 — 작업자 시작 약 0.2초 더)
 import * as pf from './mcp2/page-facts.js';
 // [hwpx-cowork] 2026-12-22 서식 점검의 고침을 조판으로 고르고 확인하는 일(kind 'checkFix' — server/check-fix.js 가 맡긴다)
@@ -269,11 +269,9 @@ function withChars(e, doc, picks) {
     } catch { return x; }
   });
 }
-// [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목 → stats.heads = [{ page(0부터), ref(본문 주소), next(다음 쪽 첫 문단 주소), text, style }] (10개까지) ·
-// 있으면 stats.texts(본문 글 — 주소를 이번 호출의 op 로 잇는 데 쓴다, server/tighten-fix.js mapAfterRefs — 영수증에는 싣지 않는다).
-// 판정은 쪽 사실표와 한 곳(server/mcp2/page-facts.js). 쪽이 HEADS_MAX_PAGES 를 넘으면 재지 않는다(쪽마다 배치를 읽는다)
-const HEADS_MAX_PAGES = 400;
-/** 엔진 문단 번호 → 본문 주소(처음 쓸 때 문서를 한 번 읽는다 — orphanHeadsOf·lastAloneOf 가 함께) → async () => { ref(sec, para), doc } */
+// 좁은 칸 줄 바뀜·배경 그림 칸을 재는 쪽 수의 끝 — 이보다 긴 문서는 재지 않는다(쪽마다 배치를 읽는다)
+const LOOKS_MAX_PAGES = 400;
+/** 엔진 문단 번호 → 본문 주소(처음 쓸 때 문서를 한 번 읽는다 — lastAloneOf·cellWrapsOf·imgSlacksOf 가 함께) → async () => { ref(sec, para), doc } */
 function lazyRefs(bytesOf) {
   let got = null;
   return () => (got ??= (async () => {
@@ -282,41 +280,6 @@ function lazyRefs(bytesOf) {
     const R = pf.physRefs(doc);
     return { doc, R, ref: (sec, para) => R.ref(sec, para) || `s${sec}/p${para}` };
   })());
-}
-async function orphanHeadsOf(d, stats, bytesOf, refs = lazyRefs(bytesOf)) {
-  if (stats.pages < 2 || stats.pages > HEADS_MAX_PAGES) return;
-  // 쪽 배치(getPageTextLayout)는 쪽마다 10ms 남짓이라 모든 쪽을 읽지 않는다(39쪽 실측 350ms): 문단의 첫 쪽(getPageOfPosition — 거의 0)으로
-  // '그 쪽에서 시작하고 다음 문단이 다음 쪽에서 시작하는 짧은 글 문단'만 후보로 고르고, 그 쪽과 다음 쪽만 읽는다. 판정은 쪽 사실표와 같은 orphanHeads
-  const { doc, R, ref: refOf } = await refs();
-  const firsts = pf.paraFirsts(d); const foreign = pf.foreignControl(firsts);   // 머리말·꼬리말 안 그림은 본문 문단으로 세지 않는다(쪽 사실표와 같게)
-  const short = (sec, para) => { const e = R.entry(sec, para); if (e?.body == null) return false; let t = ''; try { t = doc.text(`s${sec}/p${e.body}`, 'final'); } catch { return false; } const n = [...t.replace(/\s+/g, '')].length; return n >= 1 && n <= 40; };
-  const cands = new Set(); const need = new Set();
-  firsts.forEach((f, s) => f.forEach((p, i) => {
-    const nextP = i + 1 < f.length ? f[i + 1] : firsts[s + 1]?.[0];
-    if (nextP !== p + 1 || p + 1 >= stats.pages || !short(s, i)) return;
-    cands.add(`${s}/${i}`); need.add(p); need.add(p + 1);
-  }));
-  if (!cands.size) return;
-  const stub = { paras: [], content: new Set(), body: [] };
-  const perPage = Array.from({ length: stats.pages }, (_, p) => (need.has(p) ? pf.pageSlice(d, p, foreign) : stub));
-  const props = new Map(); const propsOf = (sec, para) => { const k = `${sec}/${para}`; if (!props.has(k)) { try { props.set(k, JSON.parse(d.getParaPropertiesAt(sec, para))); } catch { props.set(k, null); } } return props.get(k); };
-  const styleOf = (sec, para) => { try { return JSON.parse(d.getStyleAt(sec, para))?.name || ''; } catch { return ''; } };
-  // 후보만(빈 쪽 자리는 앞 쪽 검사가 비어 지나가므로 '그 쪽에서 시작한' 후보 문단으로 거른다)
-  const hits = pf.orphanHeads(perPage, propsOf).filter((h) => cands.has(`${h.sec}/${h.para}`)).map((h) => ({ ...h, style: styleOf(h.sec, h.para) })).filter((h) => pf.headLooks(h, h.style)).slice(0, 10);
-  if (!hits.length) return;
-  const xmlBreak = (ref) => { const m = /^s(\d+)\/p(\d+)$/.exec(ref); const S = m && doc.sections[Number(m[1])]; const rec = S?.bodyParas[Number(m[2])]; return !!rec && /\spageBreak="1"/.test(S.xml.slice(rec.start, S.xml.indexOf('>', rec.start))); };
-  // [hwpx-cowork] 2026-12-20 다음 쪽 첫 문단이 '앞에서 쪽 나눔'(서식이 정한 새 쪽)이면 홀로 남은 제목이 아니다 — 엔진 속성은 orphanHeads 가 이미 보고, 여기서는 XML 의
-  //  pageBreak="1" 로 한 번 더(속성을 못 읽은 문단 — dropIntendedSparse 의 breaksBefore 와 같은 셈). 예전 nextBreak(쪽 나눔을 제목 앞으로 옮기는 fix)는 이제 나오지 않는다
-  const heads = hits.map((h) => {
-    const nx = perPage[h.page + 1]; const n = nx.paras.find((x) => nx.content.has(`${x[0]}/${x[1]}`));
-    // [hwpx-cowork] 2026-12-20 다음 쪽 앞머리의 빈 문단이 쪽 나눔이어도 서식이 정한 새 쪽(h.lead — 다음 쪽에서 다음 글까지의 문단, page-facts orphanHeads)
-    const physBreak = (q) => { const x = R.entry(h.sec, q); const S = doc.sections[h.sec]; return !!x?.rec && !(x.k > 0) && !!S && /\spageBreak="1"/.test(S.xml.slice(x.rec.start, S.xml.indexOf('>', x.rec.start))); };
-    const byFormat = (n && xmlBreak(refOf(n[0], n[1]))) || (h.lead || []).some(physBreak);
-    return { page: h.page, ref: refOf(h.sec, h.para), ...(n ? { next: refOf(n[0], n[1]) } : {}), ...(byFormat ? { byFormat: true } : {}), text: h.text, ...(h.style ? { style: h.style } : {}) };
-  }).filter((h) => !h.byFormat);
-  if (!heads.length) return;
-  stats.heads = heads;
-  stats.texts = bodyTexts(doc);
 }
 /**
  * [hwpx-cowork] 2026-12-19 마지막 쪽이 앞 쪽에서 통째로 밀린 표·개체 하나만 담았는가 → stats.lastAlone = { page(0부터), ref, kind('table'|'image'|…), fill }.
@@ -349,7 +312,7 @@ async function lastAloneOf(d, stats, bytesOf, refs) {
  */
 const IMG_MAX = 200; const IMG_PAGES = 40; const PX_HU = 75;
 async function imgSlacksOf(d, stats, refs) {
-  if (stats.pages > HEADS_MAX_PAGES || process.env.HWPX_COWORK_IMG_BOX === '0') return;   // 끄기: 환경 HWPX_COWORK_IMG_BOX=0
+  if (stats.pages > LOOKS_MAX_PAGES || process.env.HWPX_COWORK_IMG_BOX === '0') return;   // 끄기: 환경 HWPX_COWORK_IMG_BOX=0
   const { doc, R } = await refs();
   const hx = doc.header?.xml || '';
   if (!/<hc:imgBrush\b/.test(hx)) return;   // 배경 그림이 없는 문서(대부분)는 여기서 끝
@@ -444,7 +407,7 @@ function wrapKind(seg) {
   return kind ? { kind, n, lines: L, most, least, shown: live.join('').trim() } : null;
 }
 async function cellWrapsOf(d, stats, refs) {
-  if (stats.pages > HEADS_MAX_PAGES || process.env.HWPX_COWORK_CELL_WRAP === '0') return;   // 끄기: 환경 HWPX_COWORK_CELL_WRAP=0
+  if (stats.pages > LOOKS_MAX_PAGES || process.env.HWPX_COWORK_CELL_WRAP === '0') return;   // 끄기: 환경 HWPX_COWORK_CELL_WRAP=0
   const { doc, R } = await refs();
   const e = await structureEngine();
   // 글자 크기·장평만 머리 글의 그 모양에서 읽는다(formattingCatalogReadOnly 는 큰 문서에서 200ms 남짓 — 쓰는 모양만)
@@ -697,17 +660,15 @@ async function estimatePages(m, t0) {
         }
       }
       if (x.covered) stats.covered = coveredPages(d, stats.pages);
-      // [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목(쪽 사실표 read(view='pages') 와 같은 판정 — server/mcp2/page-facts.js orphanHeads·headLooks):
-      // 저장 영수증·서식 점검에 '쪽 채움' 갈래로(막지 않는다). 거의 빈 쪽을 잴 때(sparseBelow)만, x.headsOnly = 이것만(지정 서식 예시의 같은 꼴 — server/page-estimate.js)
-      if (Number.isFinite(m.sparseBelow) || x.headsOnly) {
+      // 거의 빈 쪽을 잴 때(sparseBelow) 함께 잰다. x.looksOnly = 이 둘만(지정 서식 예시의 같은 꼴 — server/page-estimate.js exampleLooks)
+      if (Number.isFinite(m.sparseBelow) || x.looksOnly) {
         const bytesOf = () => bytes ?? fs.readFileSync(x.file); const refs = lazyRefs(bytesOf);
-        try { await orphanHeadsOf(d, stats, bytesOf, refs); } catch (err) { stats.headsError = String(err?.message || err).slice(0, 120); }
-        // [hwpx-cowork] 2026-12-20 좁은 칸에서 줄이 바뀐 글(서식 점검 '넘침' 갈래의 cell_wrap — 막지 않는다). 지정 서식 예시(headsOnly)도 같은 셈으로 재어 예시에도 있는 꼴은 뺀다
+        // [hwpx-cowork] 2026-12-20 좁은 칸에서 줄이 바뀐 글(서식 점검 '넘침' 갈래의 cell_wrap — 막지 않는다). 지정 서식 예시(looksOnly)도 같은 셈으로 재어 예시에도 있는 꼴은 뺀다
         try { await cellWrapsOf(d, stats, refs); } catch (err) { stats.cellWrapsError = String(err?.message || err).slice(0, 120); }
-        // [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(서식 점검 '넘침' 갈래의 img_box — 막지 않는다). 예시(headsOnly)도 같은 셈으로 재어 예시 여유와 견준다
+        // [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(서식 점검 '넘침' 갈래의 img_box — 막지 않는다). 예시(looksOnly)도 같은 셈으로 재어 예시 여유와 견준다
         try { await imgSlacksOf(d, stats, refs); } catch (err) { stats.imgSlacksError = String(err?.message || err).slice(0, 120); }
         // [hwpx-cowork] 2026-12-19 마지막 쪽에 통째로 밀린 표·개체 하나만(08번 재확인 — 마지막 연락처 표만 2쪽에 홀로): 사실 한 줄(pages.tail 과 같은 성격 — 막지 않는다)
-        if (!x.headsOnly) { try { await lastAloneOf(d, stats, bytesOf, refs); } catch (err) { stats.lastAloneError = String(err?.message || err).slice(0, 120); } }
+        if (!x.looksOnly) { try { await lastAloneOf(d, stats, bytesOf, refs); } catch (err) { stats.lastAloneError = String(err?.message || err).slice(0, 120); } }
       }
       results.push(stats);
     } finally { d.free?.(); }

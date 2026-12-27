@@ -6,7 +6,7 @@
 //! 구성 결과는 문단 내용·구성(`ComposedParagraph`)·단 폭·조판 문맥의 함수이므로 그 입력을 열쇠로 기억한다
 //! (`renderer::layout_memo`). 열쇠를 만들 수 없는 문단(개체·누름틀 등)과 보관 꼴에 담지 못하는 결과는 늘 새로 계산한다.
 
-use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::paragraph::Paragraph;
 use crate::renderer::composer::cell_compose_memo::{
     composed_digest, composed_payload_bytes, paragraph_fingerprint, FingerprintScope,
 };
@@ -26,7 +26,6 @@ const KIND_PARAGRAPH_FORMAT: u8 = 1;
 /// (`tail_line_remaining_width`·`computed_host_lines`·`host_composition`·`square_host_plan`)가 있으면 넣지 않는다.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredFormat {
-    stored_ladder_is_filler: bool,
     exact_reflow_text_box: bool,
     computed_paragraph: Option<ComposedParagraph>,
     total_height: f64,
@@ -45,13 +44,8 @@ impl StoredFormat {
     ) -> Option<(Self, usize)> {
         // 필드를 `..` 없이 풀어 쓴다 — 결과에 필드가 늘면 여기서 컴파일이 멈춘다.
         let FormattedParagraph {
-            stored_ladder_is_filler,
             exact_reflow_text_box,
             computed_paragraph,
-            tail_line_remaining_width,
-            computed_host_lines,
-            host_composition,
-            square_host_plan,
             total_height,
             line_heights,
             line_spacings,
@@ -60,13 +54,6 @@ impl StoredFormat {
             height_for_fit,
             tac_outer_margin_v_px,
         } = formatted;
-        if tail_line_remaining_width.is_some()
-            || computed_host_lines.is_some()
-            || host_composition.is_some()
-            || square_host_plan.is_some()
-        {
-            return None;
-        }
         let mut bytes = std::mem::size_of::<(MemoKey, Self)>()
             + std::mem::size_of_val(line_heights.as_slice())
             + std::mem::size_of_val(line_spacings.as_slice());
@@ -75,7 +62,6 @@ impl StoredFormat {
         }
         Some((
             Self {
-                stored_ladder_is_filler: *stored_ladder_is_filler,
                 exact_reflow_text_box: *exact_reflow_text_box,
                 computed_paragraph: computed_paragraph.clone(),
                 total_height: *total_height,
@@ -92,13 +78,8 @@ impl StoredFormat {
 
     pub(in crate::renderer::typeset) fn into_formatted(self) -> FormattedParagraph {
         FormattedParagraph {
-            stored_ladder_is_filler: self.stored_ladder_is_filler,
             exact_reflow_text_box: self.exact_reflow_text_box,
             computed_paragraph: self.computed_paragraph,
-            tail_line_remaining_width: None,
-            computed_host_lines: None,
-            host_composition: None,
-            square_host_plan: None,
             total_height: self.total_height,
             line_heights: self.line_heights,
             line_spacings: self.line_spacings,
@@ -127,13 +108,6 @@ pub(in crate::renderer::typeset) fn key(
         return None;
     }
     let content = paragraph_fingerprint(para, FingerprintScope::FlowFormat)?;
-    // 뒤 문단의 첫 저장 줄 좌표는 원본 한 줄(합성 표시 없음)짜리 문단의 구성만 읽는다(`format` 의
-    // `stored_ladder_advances_anchor_line`). 그 밖의 문단에서는 열쇠에 넣지 않아, 앞 편집으로 뒤 문단의
-    // 좌표만 밀린 경우에도 같은 결과를 찾는다.
-    let next_stored_vpos = match para.line_segs.as_slice() {
-        [line] if line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0 => ctx.next_stored_vpos(),
-        _ => None,
-    };
     let evidence = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -148,10 +122,8 @@ pub(in crate::renderer::typeset) fn key(
     let context = stamp(&(
         ctx.dpi().to_bits(),
         ctx.profile().memo_stamp(),
-        ctx.uniform_filler_ladder(),
         evidence,
         styles.section_tab_key(),
-        next_stored_vpos,
     ));
     Some(MemoKey {
         kind: KIND_PARAGRAPH_FORMAT,
@@ -162,8 +134,7 @@ pub(in crate::renderer::typeset) fn key(
         flags: u32::from(hwp3_body_reflow)
             | u32::from(known_square_band) << 1
             | u32::from(column_width_px.is_some()) << 2
-            | u32::from(composed.is_some()) << 3
-            | u32::from(ctx.endnote_flow()) << 4,
+            | u32::from(composed.is_some()) << 3,
     })
 }
 
@@ -171,6 +142,7 @@ pub(in crate::renderer::typeset) fn key(
 mod tests {
     //! 계약 시험(합성 입력): 열쇠가 문단 구성의 입력을 가르는지, 합성 줄의 세로 좌표만 밀린 문단은 같은 열쇠인지,
     //! 기억을 쓴 쪽 나눔이 기억 없이 한 쪽 나눔과 같은 쪽 나무를 내는지 본다. 한/글 조판 좌표는 다루지 않는다.
+    use crate::renderer::LineSeg;
     use super::*;
     use crate::model::paragraph::NumberingMarker;
     use crate::model::provenance::LayoutCompatibilityProfile;
@@ -199,7 +171,6 @@ mod tests {
 
     struct Env {
         profile: Cell<LayoutCompatibilityProfile>,
-        ladder: Cell<bool>,
         evidence: RefCell<Vec<FloatCarveEvidence>>,
         styles: ResolvedStyleSet,
     }
@@ -208,20 +179,13 @@ mod tests {
         fn new() -> Self {
             Self {
                 profile: Cell::new(Default::default()),
-                ladder: Cell::new(false),
                 evidence: RefCell::new(Vec::new()),
                 styles: ResolvedStyleSet::default(),
             }
         }
 
         fn key(&self, p: &Paragraph, width: f64, next: Option<i32>, band: bool) -> Option<MemoKey> {
-            let ctx = ParagraphFormatContext::new(
-                96.0,
-                &self.profile,
-                &self.ladder,
-                &self.evidence,
-                next,
-            );
+            let ctx = ParagraphFormatContext::new(96.0, &self.profile, &self.evidence);
             key(&ctx, p, None, &self.styles, Some(width), false, band)
         }
     }
@@ -263,13 +227,6 @@ mod tests {
         styled.para_shape_id = 3;
         assert_ne!(env.key(&styled, 600.0, None, false), Some(k), "문단 모양");
         // 조판 문맥
-        env.ladder.set(true);
-        assert_ne!(
-            env.key(&base, 600.0, None, false),
-            Some(k),
-            "구역의 합성 사다리 여부"
-        );
-        env.ladder.set(false);
         env.evidence.borrow_mut().push(FloatCarveEvidence {
             width: 100,
             vertical: 0..10,
@@ -290,7 +247,7 @@ mod tests {
         }
         assert_eq!(env.key(&base, 600.0, None, false), Some(k));
         // 구성(ComposedParagraph)이 다르면 다른 열쇠
-        let ctx = ParagraphFormatContext::new(96.0, &env.profile, &env.ladder, &env.evidence, None);
+        let ctx = ParagraphFormatContext::new(96.0, &env.profile, &env.evidence);
         let composed = crate::renderer::composer::compose_paragraph_in_context(&base, &env.styles);
         let with_composed = key(
             &ctx,
@@ -352,12 +309,6 @@ mod tests {
             env.key(&restored, 600.0, None, false),
             env.key(&restored_shifted, 600.0, None, false)
         );
-        // 원본 한 줄짜리 문단만 뒤 문단의 첫 저장 줄 좌표를 읽는다
-        let single = para("가", &[(0, 0)]);
-        assert_ne!(
-            env.key(&single, 600.0, Some(1600), false),
-            env.key(&single, 600.0, Some(1700), false)
-        );
     }
 
     #[test]
@@ -379,7 +330,7 @@ mod tests {
             env.key(&unresolved, 600.0, None, false).is_none(),
             "번호를 아직 정하지 않은 문단"
         );
-        // 탭·번호 머리는 값으로 넣는다(칸 문단 줄 구성 지문은 거절한다)
+        // 탭·번호 머리는 값으로 넣는다
         let with_tab = para("가\t나", &[]);
         let mut numbered = para("가나다", &[]);
         numbered.numbering_marker = NumberingMarker::Text("1.".to_string(), Default::default());
@@ -397,7 +348,6 @@ mod tests {
             env.key(&para("가나다", &[]), 600.0, None, false)
         );
         for p in [&with_tab, &numbered] {
-            assert!(paragraph_fingerprint(p, FingerprintScope::Cell).is_none());
             assert!(paragraph_fingerprint(p, FingerprintScope::FlowExact).is_some());
         }
         assert!(env
@@ -408,13 +358,8 @@ mod tests {
     #[test]
     fn stored_form_round_trips_and_rejects_host_results() {
         let formatted = FormattedParagraph {
-            stored_ladder_is_filler: true,
             exact_reflow_text_box: true,
             computed_paragraph: None,
-            tail_line_remaining_width: None,
-            computed_host_lines: None,
-            host_composition: None,
-            square_host_plan: None,
             total_height: 40.0,
             line_heights: vec![13.0, 13.0],
             line_spacings: vec![8.0, 6.0],
@@ -429,12 +374,6 @@ mod tests {
             format!("{:?}", stored.into_formatted()),
             format!("{formatted:?}")
         );
-        let mut host = formatted.clone();
-        host.tail_line_remaining_width = Some(3.0);
-        assert!(StoredFormat::from_formatted(&host).is_none());
-        let mut lines = formatted.clone();
-        lines.computed_host_lines = Some(Vec::new());
-        assert!(StoredFormat::from_formatted(&lines).is_none());
     }
 
     /// 저장 줄 없이 열린 문서처럼 만든다 — 줄 정보에 합성 표시를 붙인다(로더가 저장 줄 없는 문서에 하는 일).
@@ -508,69 +447,4 @@ mod tests {
         assert_eq!(verified.stored_rows_memo.stats().verify_mismatches, 0);
     }
 
-    /// 진하게·줄 간격을 새로 적용하면 모양 표 끝에 새 번호가 붙을 뿐이다 — 기억은 남고(바뀐 문단만 새로 계산),
-    /// 결과는 기억 없이 한 쪽 나눔과 같다. 검증 모드로 찾은 결과마다 견줘도 다른 것이 없다.
-    #[test]
-    fn applying_a_new_shape_keeps_the_memo_and_matches_pagination_without_it() {
-        let build = |memo: bool, verify: bool| {
-            let mut core = crate::document_core::DocumentCore::new_empty();
-            core.create_blank_document_native().unwrap();
-            core.paragraph_format_memo.set_enabled(memo);
-            core.stored_rows_memo.set_enabled(memo);
-            core.measure_frame_memo.set_enabled(memo);
-            for index in 0..40 {
-                let text = format!("문단 {index} 가나다라마바사아자차카타파하 abcdefg 0123456789 ")
-                    .repeat(1 + index % 3);
-                core.insert_text_native(0, index, 0, &text).unwrap();
-                core.split_paragraph_native(0, index, text.chars().count(), None)
-                    .unwrap();
-            }
-            mark_lines_as_layout_only(&mut core);
-            core.paragraph_format_memo.set_verify(verify);
-            core.stored_rows_memo.set_verify(verify);
-            core.measure_frame_memo.set_verify(verify);
-            let before = core.paragraph_format_memo.stats();
-            core.apply_char_format_native(0, 3, 0, 4, r#"{"bold":true}"#)
-                .unwrap();
-            core.apply_para_format_native(0, 7, r#"{"lineSpacing":200}"#)
-                .unwrap();
-            // [hwpx-cowork] 2026-12-22 서식 적용은 바뀐 문단만 다시 잰다(`layout_coordinator`) — 구역 전체를 다시 재는
-            // 경우(용지·단)의 기억은 여기서 부른다. 종전처럼 편집 둘의 몫으로 두 번.
-            for _ in 0..2 {
-                core.recompose_section(0);
-                core.paginate();
-            }
-            let after = core.paragraph_format_memo.stats();
-            (core, before, after)
-        };
-        let (with, before, after) = build(true, false);
-        let (without, _, _) = build(false, false);
-        assert_eq!(with.page_count(), without.page_count());
-        for page in 0..with.page_count() {
-            assert_eq!(
-                format!("{:?}", with.build_page_tree(page).unwrap().root),
-                format!("{:?}", without.build_page_tree(page).unwrap().root),
-                "page {page}"
-            );
-        }
-        assert!(
-            after.entries >= before.entries && after.entries > 20,
-            "서식 적용이 기억을 비우지 않는다: {before:?} → {after:?}"
-        );
-        assert!(
-            after.hits - before.hits > 60,
-            "바뀌지 않은 문단은 기억을 쓴다: {before:?} → {after:?}"
-        );
-        // 구역을 통째로 다시 잴 때 바뀌지 않은 문단의 프레임 재구성은 측정 기억에서 찾는다.
-        let frame = with.measure_frame_memo.stats();
-        assert!(frame.hits > 40, "측정의 프레임 재구성 기억: {frame:?}");
-        assert_eq!(without.measure_frame_memo.stats().hits, 0);
-        let (verified, _, checked) = build(true, true);
-        assert!(checked.verify_checks > 60, "{checked:?}");
-        assert_eq!(checked.verify_mismatches, 0, "{:?}", checked.first_mismatch);
-        assert_eq!(verified.stored_rows_memo.stats().verify_mismatches, 0);
-        let frame = verified.measure_frame_memo.stats();
-        assert!(frame.verify_checks > 40, "{frame:?}");
-        assert_eq!(frame.verify_mismatches, 0, "{:?}", frame.first_mismatch);
-    }
 }

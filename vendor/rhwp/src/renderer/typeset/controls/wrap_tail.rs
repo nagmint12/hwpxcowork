@@ -4,7 +4,6 @@
 use super::wrap_match::WrapBand;
 use crate::model::paragraph::Paragraph;
 use crate::renderer::page_layout::PageLayoutInfo;
-use crate::renderer::typeset::para_is_page_bottom_fixed_table_anchor;
 use crate::renderer::typeset::paragraph::metrics::FormattedParagraph;
 
 pub(in crate::renderer::typeset) struct WrapPrefix {
@@ -75,29 +74,3 @@ impl WrapPrefix {
     }
 }
 
-/// 밴드 종료 후에만 호출한다. 가용 높이는 조회하지 않는다.
-pub(in crate::renderer::typeset) fn mismatch_starts_new_page(
-    para: &Paragraph,
-    paragraphs: &[Paragraph],
-    para_idx: usize,
-    has_items: bool,
-    col_count: u16,
-) -> bool {
-    if para_idx > 0 && has_items {
-        let prev_para = &paragraphs[para_idx - 1];
-        let curr_first_vpos = para.line_segs.first().map(|s| s.vertical_pos);
-        let prev_last_vpos = prev_para.line_segs.last().map(|s| s.vertical_pos);
-        if let (Some(cv), Some(pv)) = (curr_first_vpos, prev_last_vpos) {
-            let trigger = if col_count > 1 {
-                cv < pv && pv > 5000
-            } else {
-                // [#2098] 쪽-하단 고정 틀 앵커(vpos=0 절대배치)는 흐름 리셋 신호가 아니다.
-                cv == 0 && pv > 5000 && !para_is_page_bottom_fixed_table_anchor(para)
-            };
-            if trigger {
-                return true;
-            }
-        }
-    }
-    false
-}

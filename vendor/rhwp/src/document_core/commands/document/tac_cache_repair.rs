@@ -24,7 +24,7 @@ pub(super) fn physically_stale(para: &Paragraph) -> bool {
         let Some(seg) = para.line_segs.get(row) else {
             continue;
         };
-        if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+        if seg.is_built()
             || seg.line_height <= 0
             || seg.segment_width <= 0
         {
@@ -71,7 +71,7 @@ pub(super) fn physically_stale(para: &Paragraph) -> bool {
                         return None;
                     }
                     for (i, line) in paragraph.line_segs.iter().enumerate() {
-                        if line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                        if line.is_built()
                             || line.line_height <= 0
                             || line.baseline_distance < 0
                             || line.baseline_distance > line.line_height

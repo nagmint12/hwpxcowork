@@ -1393,6 +1393,39 @@ impl Table {
         (0..h).collect()
     }
 
+    /// [hwpx-cowork] 2026-12-26 셀 영역마다 덮는 격자 `[위, 아래, 왼, 오른]`(아래·오른은 다음 자리). 끝 주소는 격자 자리가 아니라 칸 주소다(#6619).
+    fn zone_extents(&self) -> Vec<[u16; 4]> {
+        let extent = |z: &TableZone| {
+            let last = self.cells.iter().find(|c| (c.row, c.col) == (z.end_row, z.end_col));
+            let (rows, cols) = last.map_or((1, 1), |c| (c.row_span.max(1), c.col_span.max(1)));
+            [z.start_row, z.end_row.saturating_add(rows), z.start_col, z.end_col.saturating_add(cols)]
+        };
+        self.zones.iter().map(extent).collect()
+    }
+
+    /// [hwpx-cowork] 2026-12-26 표의 구조를 바꾼 뒤 셀 영역을 다시 적는다. `old` = 바꾸기 전의 [`Self::zone_extents`], `moved` = 새 자리(지우면 `None`).
+    /// 한/글 2022 처럼 끝은 오른쪽 아래 자리를 덮는 칸의 주소다(시험지 `z01_zone`: 영역과 같은 자리를 합치면 [2,1,3,2] → [2,1,2,1]). 종전에는 행·열을
+    /// 넣거나 지우고 칸을 합치거나 나눠도 영역이 제자리에 남아, 색이 다른 칸에 칠해진 채 저장됐다.
+    fn place_zones(&mut self, old: Vec<[u16; 4]>, moved: impl Fn([u16; 4]) -> Option<[u16; 4]>) {
+        for (mut zone, extent) in std::mem::take(&mut self.zones).into_iter().zip(old) {
+            let Some([top, bottom, left, right]) = moved(extent) else {
+                continue;
+            };
+            let (bottom, right) = (bottom.min(self.row_count), right.min(self.col_count));
+            if top >= bottom || left >= right {
+                continue;
+            }
+            let holds = |start: u16, span: u16, at: u16| start <= at && at - start < span;
+            let last = self.cells.iter().find(|c| {
+                holds(c.row, c.row_span, bottom - 1) && holds(c.col, c.col_span, right - 1)
+            });
+            (zone.start_row, zone.start_col) = (top, left);
+            (zone.end_row, zone.end_col) =
+                last.map_or((bottom - 1, right - 1), |c| (c.row, c.col));
+            self.zones.push(zone);
+        }
+    }
+
     /// 2D 그리드 인덱스를 재구축한다.
     /// 구조 변경(파싱, 행/열 추가/삭제, 병합/분할) 후 호출해야 한다.
     ///
@@ -2225,6 +2258,7 @@ impl Table {
             }
         }
 
+        let zones = self.zone_extents();
         let stretched_new_row_height = self
             .stretched_row_heights()
             .and_then(|heights| heights.get(row_idx as usize).copied());
@@ -2309,6 +2343,10 @@ impl Table {
         // [#4264] row_count도 파일에서 그대로 온 u16이라 이미 65535인 손상된
         // 문서에서 삽입을 시도하면 오버플로 패닉했다.
         self.row_count = new_row_count;
+        self.place_zones(zones, |[t, b, l, r]| {
+            let at = |v: u16, edge: bool| v.saturating_add(u16::from(edge));
+            Some([at(t, t >= target_row), at(b, b > target_row), l, r])
+        });
         self.rebuild_row_sizes();
 
         // 행 우선 순서 정렬
@@ -2364,6 +2402,7 @@ impl Table {
             }
         }
 
+        let zones = self.zone_extents();
         let original_height = self.common.height;
         let col_widths = self.get_column_widths();
         let row_heights = self.get_row_heights();
@@ -2427,6 +2466,10 @@ impl Table {
         // [#4264] col_count도 파일에서 그대로 온 u16이라 이미 65535인 손상된
         // 문서에서 삽입을 시도하면 오버플로 패닉했다.
         self.col_count = new_col_count;
+        self.place_zones(zones, |[t, b, l, r]| {
+            let at = |v: u16, edge: bool| v.saturating_add(u16::from(edge));
+            Some([t, b, at(l, l >= target_col), at(r, r > target_col)])
+        });
         self.rebuild_row_sizes();
 
         // 행 우선 순서 정렬
@@ -2463,6 +2506,7 @@ impl Table {
             return Err("최소 1행은 유지해야 합니다".to_string());
         }
 
+        let zones = self.zone_extents();
         let stretched_deleted_row_height = self
             .stretched_row_heights()
             .and_then(|heights| heights.get(row_idx as usize).copied());
@@ -2497,6 +2541,9 @@ impl Table {
 
         // row_count 갱신 및 row_sizes 재계산
         self.row_count -= 1;
+        self.place_zones(zones, |[t, b, l, r]| {
+            Some([t - u16::from(t > row_idx), b - u16::from(b > row_idx), l, r])
+        });
         self.rebuild_row_sizes();
 
         // 행 우선 순서 정렬
@@ -2535,6 +2582,7 @@ impl Table {
             return Err("최소 1열은 유지해야 합니다".to_string());
         }
 
+        let zones = self.zone_extents();
         let original_height = self.common.height;
 
         // 삭제 열의 폭 (셀 width 축소용)
@@ -2576,6 +2624,9 @@ impl Table {
 
         // col_count 갱신 및 row_sizes 재계산
         self.col_count -= 1;
+        self.place_zones(zones, |[t, b, l, r]| {
+            Some([t, b, l - u16::from(l > col_idx), r - u16::from(r > col_idx)])
+        });
         self.rebuild_row_sizes();
 
         // 행 우선 순서 정렬
@@ -2664,6 +2715,7 @@ impl Table {
             ));
         }
 
+        let zones = self.zone_extents();
         // 열폭/행높이 합산 (원본 값 보존: 0은 fallback 없이 그대로 유지)
         let col_widths = self.get_column_widths();
         let raw_row_heights = self.get_raw_row_heights();
@@ -2723,6 +2775,12 @@ impl Table {
         for para in extra_paragraphs {
             primary.paragraphs.push(para);
         }
+        // 합친 자리가 영역 안에 다 들면 두고, 걸치거나 감싸면 지운다(한/글 2022, 시험지 `z01_zone` 합치기 13사례).
+        self.place_zones(zones, |[t, b, l, r]| {
+            let inside = t <= start_row && end_row < b && l <= start_col && end_col < r;
+            let apart = end_row < t || b <= start_row || end_col < l || r <= start_col;
+            (inside || apart).then_some([t, b, l, r])
+        });
 
         // 행 우선 순서 정렬
         self.cells.sort_by_key(|c| (c.row, c.col));
@@ -2812,6 +2870,7 @@ impl Table {
             }
         };
 
+        let zones = self.zone_extents();
         // 주 셀 축소
         let new_width = split_col_widths[0];
         let primary = &mut self.cells[cell_idx];
@@ -2840,6 +2899,7 @@ impl Table {
                 self.cells.push(new_cell);
             }
         }
+        self.place_zones(zones, Some);
 
         // 행 우선 순서 정렬
         self.cells.sort_by_key(|c| (c.row, c.col));
@@ -2989,6 +3049,7 @@ impl Table {
                 checked_table_u16_add(sub_row_offsets[i - 1], sub_rspans[i - 1], "분할 행 오프셋")?;
         }
 
+        let zones = self.zone_extents();
         // 기존 셀 조정 (대상 셀 제외)
         for i in 0..self.cells.len() {
             if i == cell_idx {
@@ -3068,6 +3129,14 @@ impl Table {
         // [#4264] col_count/row_count 도 파일에서 그대로 온 u16 이다.
         self.col_count = new_col_count;
         self.row_count = new_row_count;
+        // 영역은 나눈 칸의 행(열)이 자란 것으로 본다 — 끝 행의 칸을 나누면 영역도 자란다(한/글 2022: [2,1,3,2] → [2,1,4,2]).
+        let grown = |at: u16, target: u16, extra: u16| {
+            at.saturating_add(if at > target { extra } else { 0 })
+        };
+        self.place_zones(zones, |[t, b, l, r]| {
+            let (t, b) = (grown(t, target_row, extra_rows), grown(b, target_row, extra_rows));
+            Some([t, b, grown(l, target_col, extra_cols), grown(r, target_col, extra_cols)])
+        });
 
         self.cells.sort_by_key(|c| (c.row, c.col));
         self.rebuild_row_sizes();

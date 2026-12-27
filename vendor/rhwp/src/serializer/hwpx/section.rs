@@ -1219,7 +1219,7 @@ where
             .saturating_add(injected_prefix_units)
             .saturating_sub(hwp5_only_units);
         let axis_line_segs =
-            if !crate::serializer::line_cache::can_serialize_hwpx_line_partition(para) {
+            if !crate::serializer::line_cache::can_serialize_line_partition(para) {
                 // The retained rows are an edit-reflow template, not a partition of
                 // the current text. Omit the cache and let the consumer recompute it.
                 &source_line_segs[..0]
@@ -1278,7 +1278,9 @@ pub(crate) fn line_segs_are_all_synthetic(line_segs: &[LineSeg]) -> bool {
     !line_segs.is_empty()
         && line_segs
             .iter()
-            .all(|s| s.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+            .all(LineSeg::is_built)
+    // [hwpx-cowork] 2026-12-27 고쳐서 새로 지은 줄도 적지 않는다 — 한/글은 줄 기록이 없는 문단을 스스로 짓고, 우리도 다시 열 때 화면과 같은 길로 짓는다. 적으면 지은 폭이 화면과 달라
+    // (빈 앵커 줄의 폭 0 ↔ 단 폭) 다시 연 문서에서 줄이 표 아래로 내려갔다(시험지 `n4_cols` 2단_글자표_FTx_이어 꼴: 263 → 278px).
 }
 
 /// [#6869] HWPX 저장이 접는(내지 않는) 쪽 번호 위치 컨트롤의 인덱스 — 한 문단에서 첫 번째를
@@ -5497,7 +5499,7 @@ where
             seg.line_spacing,
             seg.column_start,
             seg.segment_width,
-            seg.tag,
+            seg.tag_to_write(),
         ),
     )
 }
@@ -7501,7 +7503,7 @@ mod tests {
                 char_shape_id: 30,
             },
         ];
-        para.orphan_field_ends = vec![OrphanFieldEnd {
+        para.orphan_field_ends = vec![OrphanFieldEnd { controls_before: None,
             char_idx: 2,
             begin_id_ref: 1_878_228_493,
             field_id: 627_272_811,
@@ -7587,7 +7589,7 @@ mod tests {
         para.text = "a".to_string();
         para.char_offsets = vec![0];
         para.char_count = 10; // 1 + 8 + 1
-        para.orphan_field_ends = vec![OrphanFieldEnd {
+        para.orphan_field_ends = vec![OrphanFieldEnd { controls_before: None,
             char_idx: 1,
             begin_id_ref: 42,
             field_id: 0,
@@ -8105,7 +8107,7 @@ mod tests {
             inner_slot_count: 0,
         }];
         // ① 여는 짝이 **있는** 고아 — 종전 계약대로 방출하되 begin 이 먼저다.
-        para.orphan_field_ends = vec![OrphanFieldEnd {
+        para.orphan_field_ends = vec![OrphanFieldEnd { controls_before: None,
             char_idx: 0,
             begin_id_ref: 1_867_945_539,
             field_id: 0,
@@ -8126,7 +8128,7 @@ mod tests {
         // ② [#5252] 여는 짝을 **못 찾은** 고아는 방출하지 않는다. 한글은 열려 있지 않은
         //    필드를 닫는 fieldEnd 를 버리고, 그러면 문단 축만 8유닛 짧아져 원본
         //    linesegarray 가 축을 넘겨 그 문단부터 본문이 통째로 폐기된다.
-        para.orphan_field_ends = vec![OrphanFieldEnd {
+        para.orphan_field_ends = vec![OrphanFieldEnd { controls_before: None,
             char_idx: 0,
             begin_id_ref: 0,
             field_id: 0,
@@ -8206,7 +8208,7 @@ mod tests {
         para.char_offsets = vec![16];
         para.char_count = 16 + 1 + 1;
         para.controls = vec![Control::Table(Box::default())];
-        para.orphan_field_ends = vec![OrphanFieldEnd {
+        para.orphan_field_ends = vec![OrphanFieldEnd { controls_before: None,
             char_idx: 0,
             begin_id_ref: 2_031_845_287,
             field_id: 0,

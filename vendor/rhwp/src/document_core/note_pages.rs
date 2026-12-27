@@ -24,8 +24,8 @@ fn source_key(source: &FootnoteSource) -> NoteKey {
             (1, *para_index, *table_control_index, vec![(*cell_index, *cell_para_index, *cell_control_index)]),
         FootnoteSource::NestedTableCell { para_index, table_control_index, cell_path } =>
             (1, *para_index, *table_control_index, cell_path.iter().map(|step| (step.cell_index, step.cell_para_index, step.control_index)).collect()),
-        FootnoteSource::ShapeTextBox { para_index, shape_control_index, tb_para_index, tb_control_index } =>
-            (2, *para_index, *shape_control_index, vec![(0, *tb_para_index, *tb_control_index)]),
+        FootnoteSource::ShapeTextBox { para_index, shape_control_index, tb_index, tb_para_index, tb_control_index } =>
+            (2, *para_index, *shape_control_index, vec![(*tb_index, *tb_para_index, *tb_control_index)]),
     }
 }
 

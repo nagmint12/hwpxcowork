@@ -66,7 +66,7 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
     if cell_line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE
         && composed.lines.len() == 1
         && !source.stored_text_partition_is_dirty()
-        && !crate::renderer::para_has_no_stored_line_segs(source)
+        && !source.lines_are_built()
     {
         super::apply_cell_line_wrap_squeeze(composed, source, width, cell_line_wrap, styles, dpi);
         if composed.cell_line_wrap_squeeze {
@@ -88,7 +88,7 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
     .transpose()?;
     let source = width_projection.as_ref().unwrap_or(source);
     let stored_projection = if !stored_geometry_policy.preserve_hwp3_origins
-        && !crate::renderer::para_has_no_stored_line_segs(source)
+        && !source.lines_are_built()
         && source.controls.iter().any(|control| {
             matches!(control, Control::Table(table) if table.common.treat_as_char)
                 || matches!(control, Control::Form(form) if form.common.treat_as_char)
@@ -117,7 +117,7 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
     let mut heights = Vec::new();
     let reflowed_table_host = (!native_hwp5 || width_projection.is_some())
         && !stored_geometry_policy.preserve_hwp3_origins
-        && crate::renderer::para_has_no_stored_line_segs(source)
+        && source.lines_are_built()
         && source.controls.iter().any(|control| {
             matches!(control, Control::Table(table)
                 if super::inline_table_needs_reflow_measurement(table))

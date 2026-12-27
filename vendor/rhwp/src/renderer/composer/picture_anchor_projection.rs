@@ -11,6 +11,8 @@ pub(super) enum FramePurpose {
     /// [hwpx-cowork] 2026-11-26 R4P2: 자기 떠 있는 개체가 있는 글 문단(`inline_flow::supports_float_host`) — 본문과 같은
     /// 채움이고 받는 문단만 다르다(떠 있는 개체는 글자 토큰이 없고 줄 조각 배제로만 줄을 막는다).
     FloatHost,
+    /// [hwpx-cowork] 2026-12-25 새 길로 놓은 표가 있는 단의 글줄(`build_line::fill_record_rows`) — 받는 문단을 부르는 쪽이 이미 가렸다.
+    RecordRows,
 }
 
 /// 선두 Endnote의 표시 prefix만 별도 점유로 전달한다.

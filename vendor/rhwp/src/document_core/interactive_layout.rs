@@ -3,15 +3,7 @@
 use super::progressive_open::ProgressiveOpenJob;
 use super::typeset_tail::TypesetTailState;
 use super::DocumentCore;
-use crate::renderer::height_measurer::{HeightMeasurer, MeasuredSection};
-
-// [hwpx-cowork] 한 구역의 문단과 표 측정도 입력 사이에 멈춘다. 원본은 소유하지 않는다.
-pub(super) struct InteractiveMeasurement {
-    pub(super) section: usize,
-    pub(super) width: f64,
-    pub(super) measurer: HeightMeasurer,
-    pub(super) result: MeasuredSection,
-}
+use crate::renderer::height_measurer::MeasuredSection;
 
 #[derive(Default)]
 pub(crate) struct InteractiveLayout {
@@ -29,11 +21,17 @@ pub(crate) struct InteractiveLayout {
     // [hwpx-cowork] 원문 주소가 바뀌면 앞 세대의 쪽이 잘못된 문단을 가리킬 수 있다.
     pub(super) unpublished_structure: bool,
     /// [hwpx-cowork] 2026-12-24 마지막 쪽 나눔 뒤에 고친 본문 문단(구역, 문단). 쪽 나눔을 미룬 채 돌아갈 때 거기 든 새 길 표의 기록을 지금 표로 다시
-    /// 짠다(`DocumentCore::mend_shown_records`).
+    /// 짜고 옛 길 표의 쪽 조각을 지금 표에 맞춘다(`DocumentCore::mend_shown_records`).
     pub(crate) touched: std::collections::BTreeSet<(usize, usize)>,
     /// [hwpx-cowork] 2026-12-24 `touched` 가운데 기록은 이미 지금 표로 다시 짰으나, 표가 앉은 본문 줄과 뒤 문단은 아직 새 높이로 맞추지 않은 문단.
     /// 구역 전체를 다시 재는 동안(`dirty_paragraphs` 가 `None`)에는 어느 표가 자랐는지가 여기에만 남는다. 쪽 나눔이 끝나면 비운다.
     pub(crate) unseated: std::collections::BTreeSet<(usize, usize)>,
+    /// [hwpx-cowork] 2026-12-25 표 조각을 지금 표에 맞추기 **전의** 쪽 목록(구역마다 처음 것). 맞추면 지운 표와 행의 조각이 목록에서 빠지는데, 바로 되돌리면
+    /// 표만 돌아오고 조각은 없어 쉬는 조판이 끝날 때까지 표가 안 보였다. 되돌리기가 도로 놓는다(`DocumentCore::restore_laid_pages`). 쪽 나눔이 끝나면 비운다.
+    pub(crate) laid: std::collections::BTreeMap<usize, crate::renderer::pagination::PaginationResult>,
+    /// [hwpx-cowork] 2026-12-25 쪽 나눔이 밀린 동안 본문에 문단이 늘었는데 쪽 목록은 앞 번호를 그대로 든 구역(본문에 표 만들기). 측정의 문단 수는 그때 함께
+    /// 늘려 놓아 수로는 알 수 없다. 이런 목록에서는 '표가 아닌 것을 가리킨다'가 표를 지웠다는 뜻이 아니다(`refit_shown_pieces`). 쪽 나눔이 끝나면 비운다.
+    pub(crate) displaced: std::collections::BTreeSet<usize>,
     pub(super) range_numbering_dirty: bool, // [hwpx-cowork] 문단 머리 번호는 전역 원문 반영 후 확정
     pub(super) formatted_rows: std::collections::HashSet<(usize, usize)>,
     pub(super) projected_pages: std::collections::HashSet<u32>,
@@ -41,8 +39,6 @@ pub(crate) struct InteractiveLayout {
     pub(crate) reshaped: std::collections::HashSet<usize>,
     /// 그 가운데 화면이 요청해 임시로 짠 쪽.
     pub(super) reshaped_pages: std::collections::HashSet<u32>,
-    pub(super) measuring: Option<InteractiveMeasurement>,
-    pub(super) measured: Option<(usize, MeasuredSection)>,
     pub(super) stored_rows:
         Option<crate::renderer::render_normalization::stored_word_tail::StoredBodyRowsJob>,
     pub(super) ready_rows: Option<(usize, Option<Vec<crate::model::paragraph::Paragraph>>)>,
@@ -121,8 +117,6 @@ impl DocumentCore {
             self.typeset_tail_job
                 .take()
                 .map(|job| job.config.section_index),
-            self.row_text.take().map(|(_, row)| row.section),
-            self.row_tail.take().map(|row| row.section),
         ];
         for section in old_sections.into_iter().flatten() {
             self.mark_section_pagination_dirty(section);
@@ -132,7 +126,11 @@ impl DocumentCore {
             self.interactive_layout.pending = true;
         }
         self.invalidate_page_tree_cache();
-        self.mend_shown_records(); // [hwpx-cowork] 2026-12-24 이 편집이 고친 새 길 표는 미루지 않는다
+        // [hwpx-cowork] 2026-12-24 이 편집이 고친 새 길 표는 미루지 않는다. 쪽에 놓인 조각을 지금 표로 바꾸지 못했으면 바로 나눈다.
+        if self.mend_shown_records() {
+            self.interactive_layout.unpublished_structure = true;
+            self.paginate();
+        }
     }
 
     pub(super) fn invalidate_interactive_layout(&mut self, section: usize) {
@@ -159,22 +157,6 @@ impl DocumentCore {
             }
             if self
                 .interactive_layout
-                .measuring
-                .as_ref()
-                .is_some_and(|job| section <= job.section)
-            {
-                self.interactive_layout.measuring = None;
-            }
-            if self
-                .interactive_layout
-                .measured
-                .as_ref()
-                .is_some_and(|(idx, _)| section <= *idx)
-            {
-                self.interactive_layout.measured = None;
-            }
-            if self
-                .interactive_layout
                 .section
                 .as_ref()
                 .is_some_and(|(work, _)| section <= work.section_index)
@@ -190,48 +172,6 @@ impl DocumentCore {
         if self.interactive_layout.format_cursor.is_some()
             && !self.step_format_rows(started, budget_ms)
         {
-            self.interactive_layout.advancing = false;
-            return TypesetTailState::Pending;
-        }
-        if let Some(mut work) = self.interactive_layout.measuring.take() {
-            let idx = work.section;
-            let source = &self.document.sections[idx];
-            let normalized = self
-                .render_normalization
-                .sections
-                .get(idx)
-                .and_then(Option::as_ref)
-                .filter(|s| s.source_revision == self.render_normalization.section_revisions[idx]);
-            let paragraphs = normalized.map_or(&source.paragraphs, |s| &s.paragraphs);
-            let composed = normalized.map_or(&self.composed[idx], |s| &s.composed);
-            let _tabs = self
-                .styles
-                .section_tab_scope(source.section_def.default_tab_spacing, self.dpi);
-            let _split = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
-            while work.result.fallback_paragraphs.len() < paragraphs.len() {
-                let start = work.result.fallback_paragraphs.len();
-                let end = (start + 4).min(paragraphs.len());
-                let result = work.measurer.measure_section_range(
-                    paragraphs,
-                    composed,
-                    &self.styles,
-                    &self.measured_sections[idx],
-                    self.dirty_paragraphs[idx].as_deref(),
-                    Some(work.width),
-                    start..end,
-                    &mut work.result,
-                    &crate::storage::Unbounded,
-                );
-                result.unwrap_or_else(|never| match never {});
-                if super::typeset_tail::now_ms() - started >= budget_ms {
-                    break;
-                }
-            }
-            if work.result.fallback_paragraphs.len() == paragraphs.len() {
-                self.interactive_layout.measured = Some((idx, work.result));
-            } else {
-                self.interactive_layout.measuring = Some(work);
-            }
             self.interactive_layout.advancing = false;
             return TypesetTailState::Pending;
         }
@@ -307,7 +247,6 @@ impl DocumentCore {
         self.paginate();
         self.interactive_layout.advancing = false;
         if self.interactive_layout.section.is_some()
-            || self.interactive_layout.measuring.is_some()
             || self.interactive_layout.stored_rows.is_some()
         {
             TypesetTailState::Pending
@@ -316,6 +255,8 @@ impl DocumentCore {
             self.interactive_layout.published = self.interactive_layout.revision;
             self.interactive_layout.touched.clear();
             self.interactive_layout.unseated.clear();
+            self.interactive_layout.laid.clear();
+            self.interactive_layout.displaced.clear();
             self.interactive_layout.formatted_rows.clear();
             self.interactive_layout.projected_pages.clear();
             self.interactive_layout.reshaped.clear();

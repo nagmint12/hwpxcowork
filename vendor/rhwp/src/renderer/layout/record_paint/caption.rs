@@ -158,6 +158,8 @@ impl LayoutEngine {
             text_direction: 0,
             owner: caption_owner(host),
             floor: Some(floor),
+            // 캡션 문단은 번호 계수기에 들지 않는다(`assign_numbering_markers`) — 여기서 세면 뒤 본문의 번호가 밀린다. 조판도 폭을 안 주었다.
+            counts: false,
         };
         self.paint_list(tree, node, &own, styles, host);
     }
@@ -165,5 +167,9 @@ impl LayoutEngine {
 
 /// 캡션 줄에 적는 주인 표. 문단 차례는 줄마다 채운다.
 fn caption_owner(host: &PieceHost<'_>) -> Option<CaptionOwner> {
+    // [hwpx-cowork] 2026-12-26 글상자 안 표의 캡션은 그 글상자를 주인으로 적는다(옛 글상자 그리기의 약속).
+    if let Some(boxed) = host.boxed {
+        return CaptionOwner::new(Some(host.section), Some(boxed.owner.0), Some(boxed.owner.1), CaptionControlKind::Table);
+    }
     CaptionOwner::new(Some(host.section), host.at.map(|at| at.0), host.at.map(|at| at.1), CaptionControlKind::Table)
 }

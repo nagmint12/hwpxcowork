@@ -3,8 +3,8 @@ use super::data::StateView;
 use super::data::{PageBandJudgement, PageBandRecord, PageBandVerdict, ReflowSnapshotPages};
 use super::Revised;
 use crate::renderer::typeset::{
-    hwpunit_to_px, ColumnContent, ColumnType, Control, PageContent, PageItem, PageLayoutInfo,
-    Paragraph, ResolvedStyleSet, TypesetState,
+    ColumnContent, ColumnType, PageContent, PageItem, PageLayoutInfo,
+    Paragraph, TypesetState,
 };
 impl TypesetState {
     pub(in crate::renderer::typeset) fn new(
@@ -16,26 +16,14 @@ impl TypesetState {
         column_type: ColumnType,
     ) -> Self {
         Self {
-            table_start: super::TableStart::None, // [hwpx-cowork] 독립적인 새 단 상태.
             data: Revised::new(StateView {
                 pages: Vec::new(),
                 current_items: Vec::new(),
-                saved_empty_run: None,
                 paragraph_fragment_content_bottoms: Default::default(),
                 footnote_host_content_bottom: None,
                 current_height: 0.0,
                 current_start_height: 0.0,
-                stored_initial_column_band: 0.0,
                 current_endnote_flow: false,
-                column_had_compact_endnote_rewind: false,
-                prev_body_bottom_vpos: None,
-                flow_underrun: 0.0,
-                hangul2024_reclaimed: 0.0,
-                hangul2024_spill_para: None,
-                stored_ladder_spacing_omitted: false,
-                omit_fresh_recalc_doc: false,
-                ladder_band_floor: 0.0,
-                block_table_growth_page: None,
                 current_ladder_band_tables: Vec::new(),
                 current_column: 0,
                 col_count,
@@ -47,22 +35,17 @@ impl TypesetState {
                 current_footnote_height: 0.0,
                 footnote_placement: Default::default(),
                 footnote_frames: Vec::new(),
+                notes_wait_below_frame: false,
                 deferred_body_footnotes: Default::default(),
                 column_body_notes: Default::default(),
                 own_line_notes: Vec::new(),
                 line_registered_notes: std::collections::HashSet::new(),
-                current_footnote_body_bottom_reserved: false,
-                deferred_hwpx_note_body: false,
                 frame_host_line_para: None,
                 frame_host_line_tail: None,
-                queue_host_tail: None,
-                frame_host_table_band_top: None,
                 frame_host_line_flush_para: None,
                 current_bottom_fixed_exclusion: 0.0,
-                bottom_fixed_consumed_flow: 0.0,
                 current_bottom_fixed_band_bottom: 0.0,
                 released_bottom_fixed_exclusion: 0.0,
-                page_has_page_abs_top_table: false,
                 defer_host_line_item_para: None,
                 is_first_footnote_on_page: true,
                 current_page_has_footnote_separator: false,
@@ -70,8 +53,6 @@ impl TypesetState {
                 footnote_between_notes_margin,
                 current_zone_y_offset: 0.0,
                 current_zone_layout: None,
-                on_first_multicolumn_page: false,
-                pending_body_wide_top_reserve: 0.0,
                 visible_float_exclusions: Vec::new(),
                 page_anchored_bands: Vec::new(),
                 page_band_flow_starts: std::collections::HashMap::new(),
@@ -80,28 +61,21 @@ impl TypesetState {
                 page_records: Vec::new(),
                 page_band_preplaced: Vec::new(),
                 page_band_queue: Vec::new(),
-                band_table_place_pages: Vec::new(),
                 reflow_request: None,
                 reflow_snapshot_pages: None,
                 placement_list: Default::default(),
                 table_fragments: Default::default(),
                 table_pieces: Default::default(),
-                table_fragment_counts: Default::default(),
                 unwitnessed_side_wraps: std::collections::BTreeSet::new(),
                 inline_placements: std::collections::HashMap::new(),
                 inline_flow_plans: std::collections::HashMap::new(),
-                paragraph_origins: Default::default(),
+                flow_tops: Default::default(),
                 computed_paragraphs: Default::default(),
-                pending_paragraph_origins: Vec::new(),
                 stored_paragraph_flow_ends: std::collections::HashMap::new(),
-                host_compositions: std::collections::HashMap::new(),
+                float_pushed_line_spacings: std::collections::HashMap::new(),
                 stored_column_top_spacings: std::collections::HashMap::new(),
                 paragraph_float_placements: std::collections::HashMap::new(),
-                float_pushed_line_spacings: std::collections::HashMap::new(),
                 inline_box_flow_bottom: 0.0,
-                deferred_table_controls: Vec::new(),
-                deferred_column_shapes: Vec::new(),
-                deferred_table_successor_start: None,
                 pending_table_terminal_gap: None,
                 deferred_next_page_square_pictures: Vec::new(),
                 deferred_next_page_footnotes: Vec::new(),
@@ -110,34 +84,38 @@ impl TypesetState {
                 picture_pile_next: 0,
                 page_start_pile_picture: None,
                 deferred_next_page_stored_frames: Vec::new(),
-                stored_reset_note_fragments: Vec::new(),
                 deferred_next_column_stored_frames: Vec::new(),
-                queued_table_continuations: Vec::new(),
-                deferred_source_frame_body_pages: std::collections::HashMap::new(),
+                queued_record_tables: Vec::new(),
+                frames_behind: Vec::new(),
+                waiting_pieces: Vec::new(),
+                free_records: Vec::new(),
+                saved_sides: Vec::new(),
+                paragraph_top: None,
+                band_fill: None,
+                next_band_fill: None,
+                keep_break: None,
+                band_refill: None,
+                owing_lines: None,
+                record_notes: Vec::new(),
+                record_piece_first: false,
+                body_notes_below_tables: None,
                 page_start_stored_frames: Vec::new(),
                 fragment_queued_table_footnotes: std::collections::HashSet::new(),
-                reset_vpos_after_queued_table_footnote_page: false,
-                prefilled_paras: std::collections::HashSet::new(),
-                prefilled_line_prefixes: std::collections::HashMap::new(),
                 pre_emitted_host_paras: std::collections::HashSet::new(),
                 pre_emitted_host_heights: std::collections::HashMap::new(),
                 pre_emitted_host_content_heights: std::collections::HashMap::new(),
-                skip_safety_margin_once: false,
-                tail_saved_bounds_once: None,
-                strict_plain_text_fit_after_empty_host_float_once: false,
                 profile: Default::default(),
                 has_stored_line_segs: false,
                 hide_empty_line: false,
                 hidden_empty_lines: 0,
                 hidden_line_reflow_active: false,
-                hidden_empty_page_idx: usize::MAX,
+                hidden_empty_page_idx: (usize::MAX, 0),
                 hidden_empty_paras: std::collections::HashSet::new(),
-                page_tail_spilled_floats: std::collections::HashSet::new(),
                 endnotes: Vec::new(),
                 endnote_paragraphs: Vec::new(),
-                reissued_endnote_rows: std::collections::HashMap::new(),
                 endnote_para_sources: Vec::new(),
                 endnote_para_base: None,
+                endnote_top: None,
                 endnote_measured_tables: Vec::new(),
                 endnote_between_notes_hu: 0,
                 endnote_separator_above_hu: 0,
@@ -147,93 +125,15 @@ impl TypesetState {
                 wrap_around_table_para: 0,
                 wrap_around_any_seg: false,
                 wrap_around_derived_band: false,
-                wrap_around_stored_flow: false,
-                stored_flow_wrap_host: None,
                 behind_float_table_para: None,
-                next_para_first_stored_vpos: None,
-                next_para_lane_probe: None,
-                next_para_is_empty_float_table_anchor: false,
-                next_para_is_plain_text: false,
                 behind_pending_absorbs: Vec::new(),
-                overlay_shape_shortcut_para: None,
-                pending_overlay_continuations: Vec::new(),
-                current_column_overlay_continuations: Vec::new(),
-                current_column_overlay_cuts: Vec::new(),
                 current_column_wrap_around_paras: Vec::new(),
                 current_column_wrap_anchors: std::collections::HashMap::new(),
                 current_zone_column_type: column_type,
-                current_zone_design_spacing_px: 0.0,
-                current_zone_plain_text: false,
-                vpos_page_base: None,
-                stored_paragraph_boundary_carry: None,
-                vpos_lazy_base: None,
-                vpos_stored_column_origin: None,
-                vpos_page_base_stored: false,
-                vpos_ladder_dirty: false,
-                vpos_compacted_stored_delta: 0.0,
-                vpos_snapped_flow_start: None,
-                vpos_snap_pre_flow: None,
-                rejected_stored_forward_origin: None,
-                vpos_prev_layout_para: None,
-                vpos_prev_partial_table: false,
-                vpos_col_anchor: 0.0,
                 skip_spacing_before_prededuct: false,
-                vpos_prev_trimmed_sb_px: 0.0,
-                vpos_prev_flow_trim_px: 0.0,
-                vpos_pending_flow_trim_px: 0.0,
                 moved_para_start: None,
                 body_exhausted: false,
-                vpos_snap_witnessed_para: None,
             }),
-        }
-    }
-
-    /// [#2424] page-flow state를 continuation context로 이동할 때 잠시 남겨둘 빈 자리.
-    /// context drain 직후 원래 state로 교체되며 placeholder 자체는 조판에 사용되지 않는다.
-    pub(in crate::renderer::typeset) fn transfer_placeholder(&self) -> Self {
-        Self::new(
-            self.data.layout.clone(),
-            self.data.col_count,
-            self.data.section_index,
-            self.data.footnote_separator_overhead,
-            self.data.footnote_between_notes_margin,
-            self.data.current_zone_column_type,
-        )
-    }
-
-    /// [Task #1027 Stage D] 컬럼 경계에서 vpos 스냅 상태 초기화.
-    /// 렌더러 build_single_column 진입 정합: page/lazy base·prev 초기화,
-    /// anchor 를 현 current_height(컬럼 시작값)로 설정.
-    pub(in crate::renderer::typeset) fn reset_vpos_cursor(&mut self) {
-        self.data.stored_paragraph_boundary_carry = None;
-        self.data.vpos_prev_trimmed_sb_px = 0.0;
-        self.data.vpos_prev_flow_trim_px = 0.0;
-        self.data.vpos_pending_flow_trim_px = 0.0;
-        self.data.vpos_snap_witnessed_para = None;
-        self.data.vpos_page_base = None;
-        self.data.vpos_lazy_base = None;
-        self.data.vpos_stored_column_origin = None;
-        self.data.vpos_page_base_stored = false;
-        self.data.vpos_ladder_dirty = false;
-        self.data.vpos_compacted_stored_delta = 0.0;
-        self.data.rejected_stored_forward_origin = None;
-        self.data.vpos_prev_layout_para = None;
-        self.data.vpos_prev_partial_table = false;
-        self.data.vpos_col_anchor = self.data.current_height;
-    }
-
-    /// [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 표 끝 조각이 이 문단의 host 줄을 틀 길에 맡겼는가(문단 개체 고리 끝에서 소비 — `take_frame_host_line`).
-    pub(in crate::renderer::typeset) fn set_frame_host_line_owed(&mut self, para_index: usize, owed: bool) {
-        if owed {
-            self.data.frame_host_line_para = Some(para_index);
-        } else if self.data.frame_host_line_para == Some(para_index) {
-            self.data.frame_host_line_para = None;
-            if self.data.frame_host_line_tail.as_ref().is_some_and(|t| t.para_index == para_index) {
-                self.data.frame_host_line_tail = None;
-            }
-            if self.data.frame_host_line_flush_para == Some(para_index) {
-                self.data.frame_host_line_flush_para = None;
-            }
         }
     }
 
@@ -247,110 +147,15 @@ impl TypesetState {
         if self.data.frame_host_line_tail.as_ref().is_some_and(|t| t.para_index == para_index) {
             self.data.frame_host_line_tail = None;
         }
-        if self.data.frame_host_table_band_top.is_some_and(|(p, _, _)| p == para_index) {
-            self.data.frame_host_table_band_top = None;
-        }
         if self.data.frame_host_line_flush_para == Some(para_index) {
             self.data.frame_host_line_flush_para = None;
         }
         owed
     }
 
-    /// [hwpx-cowork] 2026-12-07: host 줄을 다음 쪽 맨 위로 간 통째 표 상자 바로 아래에 잇는다(`frame_host_line_flush_para`).
-    pub(in crate::renderer::typeset) fn set_frame_host_line_flush(&mut self, para_index: usize) {
-        self.data.frame_host_line_flush_para = Some(para_index);
-    }
-
-    pub(in crate::renderer::typeset) fn take_frame_host_line_flush(&mut self, para_index: usize) -> bool {
-        if self.data.frame_host_line_flush_para == Some(para_index) {
-            self.data.frame_host_line_flush_para = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(in crate::renderer::typeset) fn set_frame_host_line_tail(
-        &mut self,
-        tail: super::data::FrameHostLineTail,
-    ) {
-        self.data.frame_host_line_tail = Some(tail);
-    }
-
-    /// [hwpx-cowork] 2026-12-08: 공통 대기열 표 뒤 host 줄 꼬리(`queue_host_tail`)를 맡기고 꺼낸다.
-    pub(in crate::renderer::typeset) fn set_queue_host_tail(
-        &mut self,
-        para_index: usize,
-        tail: crate::renderer::typeset::paragraph::metrics::FormattedHostTail,
-    ) {
-        self.data.queue_host_tail = Some((para_index, tail));
-    }
-
-    pub(in crate::renderer::typeset) fn take_queue_host_tail(
-        &mut self,
-        para_index: usize,
-    ) -> Option<crate::renderer::typeset::paragraph::metrics::FormattedHostTail> {
-        if self.data.queue_host_tail.as_ref().is_some_and(|(p, _)| *p == para_index) {
-            self.data.queue_host_tail.take().map(|(_, tail)| tail)
-        } else {
-            None
-        }
-    }
-
-    /// [hwpx-cowork] 2026-12-08: 꼬리 계획이 남은 문단의 머리 줄 끝 번호(`start_row` — 표 위에 확정한 `[0, start_row)`).
-    pub(in crate::renderer::typeset) fn frame_host_line_tail_start(&self, para_index: usize) -> Option<usize> {
-        self.data.frame_host_line_tail.as_ref().filter(|t| t.para_index == para_index).map(|t| t.start_row)
-    }
-
-    pub(in crate::renderer::typeset) fn has_frame_host_line_tail(&self, para_index: usize) -> bool {
-        self.data.frame_host_line_tail.as_ref().is_some_and(|t| t.para_index == para_index)
-    }
-
-    pub(in crate::renderer::typeset) fn take_frame_host_line_tail(
-        &mut self,
-        para_index: usize,
-    ) -> Option<super::data::FrameHostLineTail> {
-        if self.has_frame_host_line_tail(para_index) {
-            self.data.frame_host_line_tail.take()
-        } else {
-            None
-        }
-    }
-
-    /// [hwpx-cowork] 2026-12-08: 표 첫 조각이 서면 그 문단의 머리 줄 각주를 꺼낸다(`FrameHostLineTail::head_notes` — 꼬리 계획은 남긴다).
-    pub(in crate::renderer::typeset) fn take_frame_host_head_notes(&mut self, para_index: usize) -> Vec<usize> {
-        match self.data.frame_host_line_tail.as_mut() {
-            Some(tail) if tail.para_index == para_index => std::mem::take(&mut tail.head_notes),
-            _ => Vec::new(),
-        }
-    }
-
-    pub(in crate::renderer::typeset) fn set_frame_host_table_band_top(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        band_top_px: f64,
-    ) {
-        self.data.frame_host_table_band_top = Some((para_index, control_index, band_top_px));
-    }
-
-    pub(in crate::renderer::typeset) fn take_frame_host_table_band_top(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-    ) -> Option<f64> {
-        match self.data.frame_host_table_band_top {
-            Some((p, c, top)) if p == para_index && c == control_index => {
-                self.data.frame_host_table_band_top = None;
-                Some(top)
-            }
-            _ => None,
-        }
-    }
-
-    /// [hwpx-cowork] 2026-11-30 주석 K13b(골격 2단계 ⓒ — K13b 행): 본문(단)이 쓸 높이에서 빼는
-    /// 각주 몫 — 각주 영역 기록 `NoteArea::share_hu`(각주 몫 = 단 영역 + 쪽 영역, HU 정수) 하나를 읽는다. 예전에는 쓰는 자리마다
-    /// 조판 상태의 px 값(`current_footnote_height`)을 다시 빼거나 비교했다( — `available_height`·표 예산·표 들어가기 판정).
+    /// [hwpx-cowork] 2026-11-30: 본문(단)이 쓸 높이에서 빼는
+    /// 각주 몫 — 각주 영역 기록 `NoteArea::share_hu`(단 영역 + 쪽 영역, HU 정수) 하나를 읽는다. 예전에는 쓰는 자리마다
+    /// 조판 상태의 px 값(`current_footnote_height`)을 다시 빼거나 비교했다(P63 — `available_height`·표 예산·표 들어가기 판정).
     pub(in crate::renderer::typeset) fn note_share_hu(&self) -> i32 {
         crate::renderer::typeset::notes::area::NoteArea::of(self).share_hu().max(0)
     }
@@ -363,47 +168,30 @@ impl TypesetState {
     /// 각주 몫·존 오프셋·아래 고정 개체 몫을 뺀 본문 높이(0 으로 자르기 전). 표 첫 단위 경계·쪽 끝 경계가 이 값을 읽는다
     /// (예전 `table/block/prepare.rs` 두 자리가 같은 식을 다시 셌다 — K13b 에서 이 함수로).
     pub(in crate::renderer::typeset) fn note_limited_body_height(&self) -> f64 {
-        self.base_available_height()
-            - self.note_share_px()
-            - self.data.current_zone_y_offset
-            - self.data.current_bottom_fixed_exclusion
+        let height = self.unbalanced_body_height();
+        // [hwpx-cowork] 2026-12-26 다단 띠의 단을 맞추는 동안은 그 한도다.
+        self.band_fill_limit().map_or(height, |limit| height.min(limit))
     }
 
-    /// [hwpx-cowork] 2026-12-08 첫 줄 한/글 차례 — 개체(표) 자리·나눔 예산이 보는 이 쪽 본문 각주 몫(px).
-    /// 개체 크기·자리는 문단 기준 본문 제한 1(fW=1) 개체만 들어감을 재고 본문 제한 0 개체는 재지 않는다 — 그래서 이 쪽에 이미 잡힌
-    /// 본문 각주 영역은 fW=0 문단 기준 자리차지 표의 예산에 들지 않는다(0). 그 밖의 개체는 `note_share_px` 그대로.
-    /// 한/글 2022 실측(fl_note n1·n3 · fl_geom g10): 앞 문단 6줄 각주 뒤 — fW=0 나뉘는 표 첫 조각 61454 HU(본문 바닥 65520 까지, 각주 영역과
-    /// 겹침) ↔ fW=1 50000 HU(각주 위). 들어가는 표 4000 이 각주 영역에 걸리면 fW=0 은 통째(4000), fW=1 은 각주 경계에서 나뉨(3497).
-    /// 표 뒤 host 줄은 개체가 아니므로 각주 몫을 그대로 뺀다(line-f0 둘째 줄 = 다음 쪽 vpos 0) — 이 값은 표의 행 예산에만 쓴다.
-    /// [#8105] 의 '쪽 끝 경계 = 이미 놓인 각주 위'(1130000 50쪽 pi=532)는 fW=1 표(공통 속성 bit13 = 1)의 실측이라 그대로다.
-    pub(in crate::renderer::typeset) fn object_note_share_px(
-        &self,
-        common: &crate::model::shape::CommonObjAttr,
-    ) -> f64 {
-        if crate::renderer::float_placement::is_para_topbottom_float(common) && !common.flow_with_text {
-            0.0
-        } else {
-            self.note_share_px()
+    /// 단 맞춤의 한도를 보지 않은 본문 높이.
+    fn unbalanced_body_height(&self) -> f64 {
+        self.base_available_height() - self.note_share_px() - self.data.current_zone_y_offset - self.data.current_bottom_fixed_exclusion
+    }
+
+    /// [hwpx-cowork] 2026-12-27 개체가 쓸 수 있는 높이. 단을 고르게 맞추는 한도는 줄에만 걸린다 — 개체는 단의 참 아래끝까지 놓이고, 그 아래로 밀린 앵커 줄이 한도를 넘으면
+    /// 줄이 가는 데로 간다(문단이 단의 첫머리가 아니면 문단째 다음 단). 한/글 2022: `band_table` 의 40,000 짜리 표는 글 한 줄 아래 첫 단에 남고 뒤 문단이 둘째 단이다. 시험지
+    /// `b9_band2` BALANCED_나눔떠표·떠그림은 개체가 첫 단, 앵커 줄부터 글 네 줄이 둘째 단이다.
+    pub(in crate::renderer::typeset) fn object_height(&self) -> f64 {
+        self.unbalanced_body_height().max(0.0)
+    }
+
+    /// 개체의 자리. 쪽 가운데서 시작한 띠의 단은 다음 쪽보다 짧다.
+    pub(in crate::renderer::typeset) fn object_room(&self, styles: &crate::renderer::style_resolver::ResolvedStyleSet) -> crate::renderer::float_placement::ObjectRoom {
+        crate::renderer::float_placement::ObjectRoom {
+            height: self.object_height(),
+            extension: self.restricted_object_limit_extension(styles),
+            next_page_is_taller: self.data.current_zone_y_offset > 0.0,
         }
-    }
-
-    /// [`Self::note_limited_body_height`] 의 개체 예산 판 — 각주 몫은 [`Self::object_note_share_px`].
-    pub(in crate::renderer::typeset) fn object_note_limited_body_height(
-        &self,
-        common: &crate::model::shape::CommonObjAttr,
-    ) -> f64 {
-        self.base_available_height()
-            - self.object_note_share_px(common)
-            - self.data.current_zone_y_offset
-            - self.data.current_bottom_fixed_exclusion
-    }
-
-    /// [`Self::available_height`] 의 개체 예산 판(0 으로 자름).
-    pub(in crate::renderer::typeset) fn object_available_height(
-        &self,
-        common: &crate::model::shape::CommonObjAttr,
-    ) -> f64 {
-        self.object_note_limited_body_height(common).max(0.0)
     }
 
     /// 사용 가능한 본문 높이 (각주, 존 오프셋 차감)
@@ -439,54 +227,6 @@ impl TypesetState {
         }
     }
 
-    /// 동일 표의 terminal fragment가 아직 current column에 있는지, 직전에 flush된
-    /// page에 있는지 구분한다. `Some(true)`는 current, `Some(false)`는 flushed다.
-    pub(in crate::renderer::typeset) fn table_host_terminal_fragment_placement(
-        &self,
-        para_index: usize,
-        control_index: usize,
-        row_count: u16,
-    ) -> Option<bool> {
-        use crate::renderer::pagination::PlacedPiece;
-        let is_terminal = |item: &PageItem, piece: Option<&PlacedPiece>| match item {
-            PageItem::Table {
-                para_index: item_para_index,
-                control_index: item_control_index,
-            } => *item_para_index == para_index && *item_control_index == control_index,
-            PageItem::PartialTable {
-                para_index: item_para_index,
-                control_index: item_control_index,
-                end_row,
-                end_cut,
-                ..
-            } => {
-                *item_para_index == para_index
-                    && *item_control_index == control_index
-                    // [hwpx-cowork] 2026-12-23 새 길 표는 끝 행까지 담고도 이어질 수 있어 조각 기록이 답한다.
-                    && PlacedPiece::ends_table(piece, || {
-                        *end_row == usize::from(row_count) && end_cut.is_empty()
-                    })
-            }
-            _ => false,
-        };
-
-        let key = (para_index, control_index);
-        let current = self.data.table_pieces.get(&key).map(|piece| &**piece);
-        if self.data.current_items.iter().any(|item| is_terminal(item, current)) {
-            return Some(true);
-        }
-        self.data
-            .pages
-            .iter()
-            .rev()
-            .flat_map(|page| page.column_contents.iter().rev())
-            .any(|column| {
-                let piece = column.placement_records.get(&key).and_then(|r| r.piece.as_deref());
-                column.items.iter().rev().any(|item| is_terminal(item, piece))
-            })
-            .then_some(false)
-    }
-
     /// [#4090] Square 어울림 밴드 종료 — 흐름을 밴드 바닥으로 스냅한다.
     ///
     /// 한글은 어울림 개체 옆으로 글을 흘리되 **개체 바닥까지만** 흘리고 그 아래는
@@ -502,40 +242,10 @@ impl TypesetState {
         }
     }
 
-    /// [hwpx-cowork] 2026-11-26 R4P3: 글 침범·붙들기 판정(흐름 관계 판정) — 쪽·종이 기준 자리차지 그림·도형(저장 줄 없는 본문 문단, 단 하나)이
-    /// 이 쪽에 이미 놓은 글과 어떤 관계인지 한/글 갈래 그대로 가른다.
-    /// 값은 HU 로 견준다. L = 앵커 줄 위 흐름(단 기준 y + 단 안 흐름 y), 개체 y = 차지 상자 위끝(단 상대).
-    /// - 붙들기 갈래(holdAnchorAndSO && 자리차지): B = 앵커 줄 아래끝, E = B + 차지 높이. 개체가 앵커 줄 위 글이나
-    ///   앵커 줄에 걸리면(개체 y < L 또는 < B) `E < 본문 − 1000` → 다시 조판, 아니면 넘김(앵커 줄에서 쪽 넘김, 개체는 다음 쪽 대기열).
-    /// - 보통: 개체 y < L 이면 `L < 본문 − ⌊본문/4⌋` → 다시 조판, 아니면 개체만 다음 쪽. 걸치지 않으면 그대로 놓음.
-    /// 다시 조판·개체만 넘김이 이미 남긴 개체(`reflow_kept`)는 다시 판정하지 않는다.
-    ///
-    /// 넘김, floats fl-page-pic-early-anchor·floats2 fl2-quarter-below 다시 조판, fl-page-pic-late-anchor·fl2-quarter-above 넘김.
-    /// 다단(마지막 단이 아니면 늘 다시 조판)·글상자/칸 목록은 실측이 없어 대상 밖(`col_count == 1`).
-    pub(in crate::renderer::typeset) fn page_band_verdict(
-        &self,
-        para_index: usize,
-        para: &Paragraph,
-        control_index: usize,
-        anchor_flow_y: f64,
-        anchor_line_bottom: Option<f64>,
-        table_height: Option<f64>,
-    ) -> Option<PageBandJudgement> {
-        self.page_band_verdict_at(
-            para_index,
-            para,
-            control_index,
-            0,
-            anchor_flow_y,
-            anchor_line_bottom,
-            table_height,
-        )
-    }
-
     /// [hwpx-cowork] 2026-11-26 R6A: `nested` ≥ 1 이면 조판 부호(글상자·표) 안 n 번째 그릇 밖 쪽·종이 기준 자리차지 개체를 같은
-    /// 글 침범·붙들기 판정 갈래로 판정한다 — 한/글은 글상자·칸 목록도 본문과 같은 규칙으로 다시 조판하고, 그 안의 쪽 기준
+    /// 흐름 관계 갈래로 판정한다 — 한/글은 글상자·칸 목록을 본문과 같은 고리로 다시 조판하고, 그 안의 쪽 기준
     /// 개체도 쪽 배치 목록에 끼어 판정을 받는다(한/글 2022 기록 regression-20261103 A-02f97226f28b·A-680bb8940414·
-    ///
+    /// A-c114688b1e62: 다시 조판 한 번, 쪽 목록에 그 개체, 본문 첫 줄 6000·7606 — `float_placement::nested_escaped_page_objects`).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::renderer::typeset) fn page_band_verdict_at(
         &self,
@@ -545,28 +255,22 @@ impl TypesetState {
         nested: usize,
         anchor_flow_y: f64,
         anchor_line_bottom: Option<f64>,
-        table_height: Option<f64>,
     ) -> Option<PageBandJudgement> {
-        // [hwpx-cowork] 2026-11-27 R8C-18: 그릇(표 칸·글상자) 안 개체(`nested` ≥ 1)는 저장 줄 있는 문단에서도 판정한다 — 배치가
-        // 그 띠를 저장 줄 유무와 관계없이 본문 문단에 적용하므로(`layout` 의 `hc_nested_escaped_bands`) 측정도 같은 띠로 흐름을
-        // 열어야 저장 줄 TAC 표 원점(`StoredTacPlan`)·뒤 문단이 배치와 맞는다. 한/글 2022(regression-20261103 칸 `v-PAGE-TOP`·
-        // `INSIDE` 재저장본 16: 첫 문단 6000·표 문단 9960·뒤 문단 30840 — 생성본과 같음, 종전 엔진 표 3963·뒤 24843).
-        // 차수 0(본문 개체)은 저장 사다리가 그 자리를 담으므로 종전대로 저장 줄 없는 문단만.
-        // [hwpx-cowork] 2026-11-30 K9d: 다단은 차수 0(본문 개체)만 — 그릇 안 개체의 다단 판정은 실측이 없다.
-        // [hwpx-cowork] 2026-12-01 K9e paint 쪽 띠(저장 줄): 저장 줄 있는 글 문단이라도 줄 고리 계획 길로 짓는 자기 개체 host
-        // (`inline_flow::supports_stored_float_host` — 표 없는 글 문단)는 저장 사다리가 아니라 계획이 줄과 문단 기준 개체 자리를 다시 정한다
-        // (한/글은 저장 줄과 무관하게 쪽·종이 기준 개체를 먼저 판정해 놓고 그 띠로 첫 줄을 지은 뒤 문단 기준 개체를 그 줄 오프셋에 둠).
-        // 띠를 판정·미리 놓지 않으면 계획의 첫 줄이 띠 위(0)에 지어져 문단 기준 그림이 띠와 겹친다(한/글 2022 값 paint_resaved 문단 21·29·31:
-        // 쪽·종이 기준 사각형 0..6000, 문단 기준 그림 6000..12000, host 줄 12000 ↔ 엔진 그림 0·줄 6000). 5943180d96 전에는 띠 개체가 든 문단을
-        // 그 host 판정이 받지 않았으므로 이 갈래에 드는 문단은 그 커밋이 새로 계획 길로 보낸 문단뿐이다.
-        fn stored_frame_host_text(para: &Paragraph) -> bool {
-            crate::renderer::inline_flow::supports_stored_float_host(para)
-                && !para.controls.iter().any(|c| matches!(c, crate::model::control::Control::Table(_)))
-        }
-        // [hwpx-cowork] 2026-12-08 첫 줄 한/글 차례: 쪽 기준 위아래 띠 표 문단(`float_placement::page_band_table` — 저장 줄 유무와 무관하게
-        // 글 길로 가는 문단)도 저장 줄이 있어도 판정한다. 그 문단은 표 길(개체 자리를 놓는 옛 길)로 가지 않으므로 여기서 띠를 먼저
-        // 놓지 않으면 앵커 줄이 띠 위에 지어진다. 한/글 2022 줄 기록 fl_geom g8-page-top 재저장본(원본과 같음): 띠 표 141..4141,
-        // 앵커 줄 4282·6262, 뒤 문단 8242 — 이 조건이 없던 판은 앵커 줄 0·1980(띠와 겹침).
+        self.judge_page_band(para_index, para, control_index, nested, anchor_flow_y, anchor_line_bottom, false)
+    }
+
+    /// `late` = 단 하나 쪽의 저장 줄 문단에도 0x200(개체만 다음 쪽)을 돌려준다 — 저장 줄로 그 개체가 이 쪽에 없었음을 확인하는 쪽만 켠다(`saved_lines_miss_band`).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::renderer::typeset) fn judge_page_band(
+        &self,
+        para_index: usize,
+        para: &Paragraph,
+        control_index: usize,
+        nested: usize,
+        anchor_flow_y: f64,
+        anchor_line_bottom: Option<f64>,
+        late: bool,
+    ) -> Option<PageBandJudgement> {
         let multi_column = self.data.col_count > 1;
         // [hwpx-cowork] 2026-12-09 held-cases: 다단의 본문 쪽 기준 자리차지 그림·도형은 저장 줄 있는 문단도 판정한다 — 한/글 2022 실측
         //
@@ -589,11 +293,6 @@ impl TypesetState {
                     })
             });
         if (multi_column && nested != 0)
-            || (nested == 0
-                && !stored_page_object
-                && !crate::renderer::para_has_no_stored_line_segs(para)
-                && !stored_frame_host_text(para)
-                && crate::renderer::float_placement::page_band_table(para).is_none())
             || self.data.endnote_para_base.is_some_and(|base| para_index >= base)
             || self.reflow_kept_page_at(para_index, control_index, nested).is_some()
         {
@@ -603,7 +302,7 @@ impl TypesetState {
         let (common, (top, bottom)) = if nested == 0 {
             (
                 crate::renderer::page_placement_list::control_common(control)?,
-                self.page_band_of(para, control, table_height)?,
+                self.page_band_of(control)?,
             )
         } else {
             self.nested_page_band_of(control, nested)?
@@ -668,17 +367,6 @@ impl TypesetState {
         } else {
             PageBandVerdict::Place
         };
-        // [hwpx-cowork] 2026-12-22: 단 하나 쪽의 저장 줄 문단은 재조판 신호(같은 쪽 다시 조판)만 받는다 — 앵커 문단 자신의 저장 vpos 는 띠에 밀린 자리를 이미
-        // 담으므로(들머리 스냅) 띠를 먼저 놓거나 다음 쪽으로 넘기는 갈래는 종전 길이 맡는다. 다시 조판이 필요한 것은 진행 y 로 지은 앞 문단들이다.
-        if stored_page_object
-            && !multi_column
-            && !crate::renderer::para_has_no_stored_line_segs(para)
-            && !stored_frame_host_text(para)
-            && crate::renderer::float_placement::page_band_table(para).is_none()
-            && verdict != PageBandVerdict::Reflow
-        {
-            return None;
-        }
         Some(PageBandJudgement {
             verdict,
             record: PageBandRecord {
@@ -690,6 +378,7 @@ impl TypesetState {
                 bottom,
                 zone_offset: self.data.current_zone_y_offset,
                 square: None,
+                kept: Default::default(),
             },
         })
     }
@@ -703,16 +392,11 @@ impl TypesetState {
     ) -> Option<(&'a crate::model::shape::CommonObjAttr, (f64, f64))> {
         let common = *crate::renderer::float_placement::nested_escaped_page_objects(control).get(nested.checked_sub(1)?)?;
         let column = self.inline_flow_column();
-        let paper = crate::renderer::page_layout::LayoutRect {
-            x: 0.0,
-            y: 0.0,
-            width: self.data.layout.page_width,
-            height: self.data.layout.page_height,
-        };
+        let (body, paper) = self.object_sheets();
         let (top, bottom) = crate::renderer::float_placement::nested_escaped_page_band(
             common,
             &column,
-            &self.data.layout.body_area,
+            &body,
             &paper,
             self.data.layout.dpi,
         )?;
@@ -723,36 +407,14 @@ impl TypesetState {
     /// (`page_band_table`)는 측정 높이로 낸 차지 상자.
     fn page_band_of(
         &self,
-        para: &Paragraph,
         control: &crate::model::control::Control,
-        table_height: Option<f64>,
     ) -> Option<(f64, f64)> {
         let column = self.inline_flow_column();
-        if let crate::model::control::Control::Table(table) = control {
-            //
-            let band_table = crate::renderer::float_placement::page_band_table(para)?;
-            if !std::ptr::eq(band_table, &**table) {
-                return None;
-            }
-            let body = &self.data.layout.body_area;
-            let (top, bottom) = crate::renderer::float_placement::page_band_table_box_px(
-                table,
-                table_height?,
-                body.height,
-                self.data.layout.dpi,
-            )?;
-            return Some((body.y + top - column.y, body.y + bottom - column.y));
-        }
-        let paper = crate::renderer::page_layout::LayoutRect {
-            x: 0.0,
-            y: 0.0,
-            width: self.data.layout.page_width,
-            height: self.data.layout.page_height,
-        };
+        let (body, paper) = self.object_sheets();
         let frame = crate::renderer::float_placement::ObjectPlacementFrame {
             container: &column,
             column: &column,
-            body: &self.data.layout.body_area,
+            body: &body,
             paper: &paper,
             paragraph_y: column.y,
             alignment: crate::model::style::Alignment::Left,
@@ -810,37 +472,6 @@ impl TypesetState {
             .iter()
             .find(|r| r.para_index == para_index && r.control_index == control_index && r.nested == nested)
             .map(|r| r.page)
-    }
-
-    /// [hwpx-cowork] 2026-12-22: 이 쪽 맨 위 줄의 저장 vpos 가 띠 아래끝(단 상대 px)과 같은가 — 다시 조판(재조판 신호)하면 그 줄은 띠 바로 아래로 간다.
-    /// 저장 줄이 다른 자리를 말하면(issue5941 로드맵 구역 3: 캡션 있는 묶음 개체, 저장 34557 ↔ 계산 띠 40090) 우리 띠가 한/글과 다르므로 저장 사다리를
-    /// 따르는 종전 길에 둔다. 저장 줄이 없으면 참(증언 없음 — 계산이 정한다).
-    pub(in crate::renderer::typeset) fn stored_page_top_agrees_with_band(
-        &self,
-        paragraphs: &[Paragraph],
-        band_bottom: f64,
-        dpi: f64,
-    ) -> bool {
-        use crate::renderer::pagination::PageItem;
-        let first = self.data.current_items.iter().find_map(|item| match item {
-            PageItem::FullParagraph { para_index } => Some((*para_index, 0usize)),
-            PageItem::PartialParagraph { para_index, start_line, .. } => Some((*para_index, *start_line)),
-            _ => None,
-        });
-        let Some((para_index, line)) = first else {
-            return true;
-        };
-        let Some(para) = paragraphs.get(para_index) else {
-            return true;
-        };
-        if crate::renderer::para_has_no_stored_line_segs(para) {
-            return true;
-        }
-        // 띠 px 는 0.1px 로 반올림될 수 있다(7.5HU) — 저장 HU 와 한 줄 글자 반 넘게 다를 때만 다른 자리로 본다.
-        let bottom = (band_bottom * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i32;
-        para.line_segs
-            .get(line)
-            .is_none_or(|seg| (seg.vertical_pos - bottom).abs() <= 100)
     }
 
     /// [hwpx-cowork] 2026-11-26 R4P3: 구역 고리가 지금 쪽을 처음부터 다시 조판할 사본을 쥐고 있는가.
@@ -924,6 +555,7 @@ impl TypesetState {
             let shift = record.zone_offset - self.data.current_zone_y_offset;
             let (top, bottom) = (record.top + shift, record.bottom + shift);
             if record.square.is_none()
+                && record.kept.0.is_none()
                 && self.data.current_items.is_empty()
                 && top <= self.data.current_height + 0.5
                 && self.data.current_height + 0.5 < bottom
@@ -936,6 +568,14 @@ impl TypesetState {
     }
 
     fn push_page_band(&mut self, record: &PageBandRecord) {
+        // [hwpx-cowork] 2026-12-25 새 길의 자유 표는 조각째 처음 자리에 둔다. 남은 조각은 쪽 대기열로 간다.
+        if let Some(kept) = record.kept.0.clone() {
+            // 그 쪽 처음 사본에 이미 들어 있으면 다시 넣지 않는다.
+            if self.data.free_records.iter().all(|key| *key != kept.key) {
+                self.seat_piece(&super::record_queue::SeatedPiece { late: true, ..(*kept).clone() }, true);
+            }
+            return;
+        }
         // [hwpx-cowork] 2026-12-08 rel-square r5: 쪽·종이 기준 어울림 표의 남긴 기록은 쪽 배치 목록의 어울림 상자로(띠 아님) — 그 쪽 처음부터
         // 줄이 표 옆으로 깎인다(쪽 준비(1) → 되감기 자리 정리가 남긴 쪽·종이 기준 보통 층 기록 → 기록과 줄 상자 겹침). 한/글 2022 실측 fl_rel
         // a-page-anchor-late(앞 채움 줄 0·1980·3960 x15566 w26954)·d-2col-page-fit-right(앞 문단이 표 옆 w10094 로 두 줄).
@@ -943,7 +583,10 @@ impl TypesetState {
             let candidate = crate::renderer::page_placement_list::PlacementCandidate {
                 para_index: record.para_index,
                 control_index: record.control_index,
-                wrap: crate::renderer::page_placement_list::PlacedWrap::Square,
+                wrap: match square.policy {
+                    crate::renderer::layout_frame::FrameExclusionPolicy::TopBottom => crate::renderer::page_placement_list::PlacedWrap::TopAndBottom,
+                    _ => crate::renderer::page_placement_list::PlacedWrap::Square,
+                },
                 para_flow: false,
                 allow_overlap: false,
                 horizontal: square.horizontal.clone(),
@@ -1033,164 +676,6 @@ impl TypesetState {
         self.data.revision = super::next_state_revision();
     }
 
-    /// [hwpx-cowork] 2026-11-27 G2: 나뉜 어울림(SQUARE) 표 조각의 차지 상자(바깥 여백 포함,
-    /// 쪽 절대 HU — occupied_box `OccupiedBox::table` · `ObjectPlacementFrame::position`).
-    /// 한/글 2022 실측(C1~C4, regression-20261103 B 본문·다단 SQUARE straddle): 조각 0 은
-    /// 현재 단/쪽에, 조각 1+ 은 다음 단/쪽 처음에 배제 상자를 올려 뒤 글이 옆으로 흐르게 한다.
-    pub(in crate::renderer::typeset) fn square_table_fragment_exclusion(
-        &self,
-        para: &Paragraph,
-        table: &crate::model::table::Table,
-        styles: &ResolvedStyleSet,
-        fragment_body_top: f64,
-        fragment_body_height: f64,
-    ) -> Option<crate::renderer::layout_frame::FrameExclusion> {
-        use crate::model::shape::TextFlow;
-        use crate::renderer::layout_frame::{FrameExclusion, FrameExclusionPolicy};
-        let dpi = self.data.layout.dpi;
-        let column = self.inline_flow_column();
-        let style = styles.para_styles.get(para.para_shape_id as usize);
-        let ml = style.map_or(0.0, |s| s.margin_left);
-        let mr = style.map_or(0.0, |s| s.margin_right);
-        let container = crate::renderer::page_layout::LayoutRect {
-            x: column.x + ml,
-            width: (column.width - ml - mr).max(0.0),
-            ..column
-        };
-        let paper = crate::renderer::page_layout::LayoutRect {
-            x: 0.0,
-            y: 0.0,
-            width: self.data.layout.page_width,
-            height: self.data.layout.page_height,
-        };
-        let frame = crate::renderer::float_placement::ObjectPlacementFrame {
-            container: &container,
-            column: &column,
-            body: &self.data.layout.body_area,
-            paper: &paper,
-            paragraph_y: column.y + fragment_body_top,
-            alignment: style.map_or(crate::model::style::Alignment::Left, |s| s.alignment),
-            dpi,
-            extend_vert_limit: styles.flow_options.extend_vert_limit,
-        };
-        let occupied = crate::renderer::object_alignment::OccupiedBox::table(
-            table,
-            hwpunit_to_px(table.common.width as i32, dpi),
-            fragment_body_height.max(1.0),
-            0.0,
-            dpi,
-        );
-        let outer_w = occupied.outer_width();
-        let outer_h = occupied.outer_height();
-        if outer_w <= 0.0 || outer_h <= 0.0 {
-            return None;
-        }
-        let (outer_x, _) = frame.position(&table.common, outer_w, outer_h);
-        if !outer_x.is_finite() {
-            return None;
-        }
-        let outer_top_margin = hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
-        let outer_bottom_margin = hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi);
-        let occ_top = (column.y + fragment_body_top - outer_top_margin).max(column.y);
-        let occ_bottom = column.y + fragment_body_top + fragment_body_height + outer_bottom_margin;
-        if !occ_top.is_finite() || !occ_bottom.is_finite() || occ_bottom <= occ_top {
-            return None;
-        }
-        let hu = |px| crate::renderer::px_to_hwpunit(px, dpi);
-        let policy = match table.common.text_flow {
-            TextFlow::BothSides => FrameExclusionPolicy::BothSides,
-            TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,
-            TextFlow::LeftOnly => FrameExclusionPolicy::LeftSide,
-            TextFlow::RightOnly => FrameExclusionPolicy::RightSide,
-        };
-        Some(FrameExclusion {
-            horizontal: hu(outer_x)..hu(outer_x + outer_w),
-            vertical: hu(occ_top)..hu(occ_bottom),
-            policy,
-        })
-    }
-
-    ///
-    /// 쪽 배치 목록에 올리고 줄 조각 배제는 단 전폭 띠(자리차지)로 둔다 — 같은 단의 뒤 문단 줄(틀 길)과 뒤 개체의 겹침 피하기가 읽는다.
-    /// 상자 자리식은 어울림 조각과 같은 `square_table_fragment_exclusion`(조각 위끝·높이·가로 자리).
-    pub(in crate::renderer::typeset) fn register_topbottom_table_fragment_band(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        para: &Paragraph,
-        table: &crate::model::table::Table,
-        styles: &ResolvedStyleSet,
-        fragment_body_top: f64,
-        fragment_body_height: f64,
-        line_band_to_column_end: bool,
-    ) {
-        let Some(occupied) =
-            self.square_table_fragment_exclusion(para, table, styles, fragment_body_top, fragment_body_height)
-        else {
-            return;
-        };
-        let column = self.inline_flow_column();
-        let style = styles.para_styles.get(para.para_shape_id as usize);
-        let left = style.map_or(0.0, |s| s.margin_left);
-        let right = style.map_or(0.0, |s| s.margin_right);
-        let container = crate::renderer::page_layout::LayoutRect {
-            x: column.x + left,
-            width: (column.width - left - right).max(0.0),
-            ..column
-        };
-        let mut line =
-            crate::renderer::inline_flow::topbottom_line_band(&occupied, &column, &container, self.data.layout.dpi);
-        // [hwpx-cowork] 2026-12-09 held-cases: 다음 쪽(단)으로 이어지는 첫 조각의 줄 띠는 단 끝까지 — 띠에 걸린 뒤 문단 줄은 첫 조각
-        // 아래 남은 자리가 아니라 다음 쪽 이어진 조각 아래로 간다(줄마다 판정: 띠 위에 드는 줄은 제자리). 차지 상자(`occupied` — 뒤 개체의
-        // 겹침 피하기가 읽음)는 그대로 두고 줄 배제만 넓힌다. 저장 줄과 무관(원본·재저장 같음).
-        // 한/글 2022 실측 fl_minkeep t-r1240~1242(문단 기준 자리차지 빈 앵커, 첫 조각 4138+60000 아래 1624HU 남음):
-        // 뒤 첫 문단 1980(띠 위 제자리), 뒤 둘째 문단 다음 쪽 25566(= 이어진 조각 283 + 25000 + 283) — 엔진은 64418(첫 조각 아래).
-        if line_band_to_column_end {
-            if let Some(band) = line.as_mut() {
-                let column_end = crate::renderer::px_to_hwpunit(column.y + column.height, self.data.layout.dpi);
-                band.vertical.end = band.vertical.end.max(column_end);
-            }
-        }
-        if let Err(never) = self.data.placement_list.place_settled_with_storage(
-            para_index,
-            control_index,
-            &table.common,
-            occupied,
-            line,
-            &crate::storage::Unbounded,
-        ) {
-            match never {}
-        }
-    }
-
-    /// [hwpx-cowork] 2026-11-27 G2: 나뉜 어울림(SQUARE) 표의 옆 줄 조각이 한/글 최소 폭(1440 HU)
-    /// 이상 남는지 판정한다(`text_flow` 방향·좌우 바깥 여백 반영).
-    pub(in crate::renderer::typeset) fn square_table_has_side_line_slice(
-        &self,
-        para: &Paragraph,
-        table: &crate::model::table::Table,
-        styles: &ResolvedStyleSet,
-    ) -> bool {
-        use crate::model::shape::TextFlow;
-        const MIN_SLICE_HU: i32 = 1440;
-        let Some(excl) = self.square_table_fragment_exclusion(para, table, styles, 0.0, 1.0) else {
-            return false;
-        };
-        let dpi = self.data.layout.dpi;
-        let column = self.inline_flow_column();
-        let col_left = crate::renderer::px_to_hwpunit(column.x, dpi);
-        let col_right = crate::renderer::px_to_hwpunit(column.x + column.width, dpi);
-        let left_gap = (excl.horizontal.start - col_left).max(0);
-        let right_gap = (col_right - excl.horizontal.end).max(0);
-        match table.common.text_flow {
-            TextFlow::BothSides | TextFlow::LargestOnly => {
-                left_gap >= MIN_SLICE_HU || right_gap >= MIN_SLICE_HU
-            }
-            TextFlow::LeftOnly => left_gap >= MIN_SLICE_HU,
-            TextFlow::RightOnly => right_gap >= MIN_SLICE_HU,
-        }
-    }
-
     /// 본문 항목 외에 이 쪽에서 실제 방출할 개체·어울림도 단의 내용이다.
     /// 일반 전환과 문서 끝 확정이 같은 소유 판정을 사용한다.
     pub(in crate::renderer::typeset) fn has_column_content(&self) -> bool {
@@ -1211,23 +696,29 @@ impl TypesetState {
         self.flush_column_with_storage(storage)
     }
 
-    /// 현재 항목을 ColumnContent로 만들어 마지막 페이지에 push
-    pub(in crate::renderer::typeset) fn flush_column(&mut self) {
-        // [hwpx-cowork] 2026-11-28 K5p 권고 2): 저장소 없는 단 마감도 `close_column`을 거친다.
-        match self.close_column_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
+    /// [hwpx-cowork] 2026-12-27 지금 단이 든 띠의 배치. 띠가 쪽 가운데에서 시작하면 단 영역을 그 자리로 내려 적는다 — 그리기는 이 영역에 그린다.
+    fn placed_zone_layout<S: crate::storage::Storage>(&self, storage: &S) -> Result<Option<crate::renderer::page_layout::PageLayoutInfo>, S::Error> {
+        let origin = self.data.current_zone_y_offset;
+        let mut zone = crate::storage::try_clone(&self.data.current_zone_layout, storage)?;
+        if origin > 0.0 {
+            let mut layout = zone.take().unwrap_or_else(|| self.data.layout.clone());
+            for area in &mut layout.column_areas {
+                area.y = layout.body_area.y + origin;
+                area.height = (layout.body_area.height - origin).max(0.0);
+            }
+            zone = Some(layout);
         }
+        Ok(zone)
     }
 
     pub(in crate::renderer::typeset) fn flush_column_with_storage<S: crate::storage::Storage>(
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        self.data.pending_paragraph_origins.clear();
         // [#4090] 쪽이 끝나면 어울림 밴드도 끝난다 — 개체 높이를 used 에 반영한다.
         self.close_square_band();
         self.data.inline_box_flow_bottom = 0.0;
+        self.show_late_pieces(None); // [hwpx-cowork] 2026-12-25
         if !self.has_column_content() {
             return Ok(());
         }
@@ -1237,7 +728,7 @@ impl TypesetState {
         self.data.table_pieces.clear();
         let nested_page_owners = self.column_nested_page_owners(&items);
         let col_content = ColumnContent {
-            paragraph_origins: std::mem::take(&mut self.data.paragraph_origins),
+            flow_tops: std::mem::take(&mut self.data.flow_tops),
             computed_paragraphs: std::mem::take(&mut self.data.computed_paragraphs),
             column_index: self.data.current_column,
             start_height: self.data.current_start_height,
@@ -1245,19 +736,14 @@ impl TypesetState {
             items,
             placement_records,
             nested_page_owners,
-            zone_layout: crate::storage::try_clone(&self.data.current_zone_layout, storage)?,
+            zone_layout: self.placed_zone_layout(storage)?,
             zone_y_offset: self.data.current_zone_y_offset,
             wrap_around_paras: std::mem::take(&mut self.data.current_column_wrap_around_paras),
             used_height: self.data.current_height,
             wrap_anchors: std::mem::take(&mut self.data.current_column_wrap_anchors),
-            overlay_continuations: std::mem::take(
-                &mut self.data.current_column_overlay_continuations,
-            ),
-            overlay_cuts: std::mem::take(&mut self.data.current_column_overlay_cuts),
             inline_placements: std::mem::take(&mut self.data.inline_placements),
             inline_flow_plans: std::mem::take(&mut self.data.inline_flow_plans),
             stored_paragraph_flow_ends: std::mem::take(&mut self.data.stored_paragraph_flow_ends),
-            host_compositions: std::mem::take(&mut self.data.host_compositions),
             stored_column_top_spacings: std::mem::take(&mut self.data.stored_column_top_spacings),
             paragraph_float_placements: std::mem::take(&mut self.data.paragraph_float_placements),
             float_pushed_line_spacings: std::mem::take(&mut self.data.float_pushed_line_spacings),
@@ -1286,24 +772,11 @@ impl TypesetState {
                 self.data.current_ladder_band_tables.clear();
             }
         }
-        // [Task #1082] 단 flush 시 본문 last bottom vpos 리셋(미주 vpos-delta 시드 정합).
-        self.data.prev_body_bottom_vpos = None;
         // [#2279] flow 과소 누계도 단 단위 — 리셋.
-        self.data.flow_underrun = 0.0;
         // [compat 2024] hangul2024_reclaimed 는 여기서 리셋하지 않는다 —
         // flush_column 은 Square 밴드 마감 등 쪽/단 전환 없이도 불리므로,
         // 리셋은 실제 전환 지점(advance_column_or_new_page/reset_for_new_page)에서.
         Ok(())
-    }
-
-    /// deferred Square picture는 layout의 z/order상 이 column의 첫 item이어야 하지만,
-    /// typeset 중에는 height·vpos·fit에 관여하면 안 된다. 실제 column을 flush할 때만
-    /// 앞에 materialize해 두 성질을 함께 보존한다.
-    pub(in crate::renderer::typeset) fn take_current_page_items(&mut self) -> Vec<PageItem> {
-        match self.take_current_page_items_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
     }
 
     pub(in crate::renderer::typeset) fn take_current_page_items_with_storage<
@@ -1366,6 +839,8 @@ impl TypesetState {
                     | PageItem::PartialTable { para_index, control_index, .. } => {
                         (*para_index, *control_index) == (r.para_index, r.control_index)
                     }
+                    // [hwpx-cowork] 2026-12-27 줄 고리가 문단째 놓은 글자처럼 표에는 제 항목이 없다.
+                    PageItem::FullParagraph { para_index } | PageItem::PartialParagraph { para_index, .. } => *para_index == r.para_index,
                     _ => false,
                 })
             {
@@ -1374,23 +849,6 @@ impl TypesetState {
             out.push((r.para_index, r.control_index, r.nested, r.page == page));
         }
         out
-    }
-
-    /// [hwpx-cowork] 2026-11-26 R7A: 표 조각 기록 하나를 이 단에 남긴다(조각 번호는 표마다 센다).
-    /// `top_hu`·`height_hu` = 쪽 절대 HU 표 본체 위끝·조각 높이.
-    /// [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 기록은 쪽 나눔(표 조각 `piece/records.rs fragment_record`)이 행·칸 조각까지 채워 넘긴다 —
-    /// 여기서는 조각 번호만 매긴다(넘긴 기록의 번호·칸 조각 번호는 이 번호와 같게 만들어 온다).
-    pub(in crate::renderer::typeset) fn record_table_fragment(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        mut record: crate::renderer::pagination::TableFragmentRecord,
-    ) {
-        let key = (para_index, control_index);
-        let counter = self.data.table_fragment_counts.entry(key).or_insert(0);
-        record.index = *counter;
-        *counter += 1;
-        self.data.table_fragments.insert(key, record);
     }
 
     /// [hwpx-cowork] 2026-12-23 새 구조로 짠 표 조각 하나를 이 단에 남긴다. 단을 닫기 전에 불러야 그 단의 기록이 된다.
@@ -1403,38 +861,10 @@ impl TypesetState {
         self.data.table_pieces.insert(key, piece);
     }
 
-    /// [hwpx-cowork] 2026-12-23 한 표의 조각이 두 길에 섞였는지 센다(0 이어야 한다). 같은 단에 두 길의 기록이 함께 있거나, 이어지는
-    /// 조각의 길이 앞 조각과 다르면 섞인 것이다. 새 길이 모두 꺼져 있으면 아무 일도 하지 않는다.
-    fn tally_mixed_routes(&self, items: &[PageItem]) {
-        if self.data.profile.table_route() == 0 {
-            return;
-        }
-        for item in items {
-            let (key, continued) = match item {
-                PageItem::Table { para_index, control_index } => ((*para_index, *control_index), false),
-                PageItem::PartialTable { para_index, control_index, is_continuation, .. } => {
-                    ((*para_index, *control_index), *is_continuation)
-                }
-                _ => continue,
-            };
-            let recorded = self.data.table_pieces.contains_key(&key);
-            let before = || {
-                let columns = self.data.pages.iter().rev().flat_map(|page| page.column_contents.iter().rev());
-                columns.filter_map(|column| column.placement_records.get(&key)).next().map(|r| r.piece.is_some())
-            };
-            if (recorded && self.data.table_fragments.contains_key(&key))
-                || (continued && before().is_some_and(|before| before != recorded))
-            {
-                crate::renderer::list_layout::tally("route_mixed");
-            }
-        }
-    }
-
     fn column_placement_records(
         &self,
         items: &[PageItem],
     ) -> std::collections::HashMap<(usize, usize), crate::renderer::pagination::PlacementRecord> {
-        self.tally_mixed_routes(items);
         let in_column = |pi: usize, ci: usize| {
             items.iter().any(|item| match item {
                 PageItem::Shape { para_index, control_index }
@@ -1457,7 +887,8 @@ impl TypesetState {
         // 표(이어 놓기 길)는 조각 기록만 있는 기록(`has_box == false`)이 된다.
         for item in items {
             let (PageItem::Table { para_index, control_index }
-            | PageItem::PartialTable { para_index, control_index, .. }) = item
+            | PageItem::PartialTable { para_index, control_index, .. }
+            | PageItem::Shape { para_index, control_index }) = item
             else {
                 continue;
             };
@@ -1488,21 +919,12 @@ impl TypesetState {
         records
     }
 
-    /// 비어있어도 flush
-    pub(in crate::renderer::typeset) fn flush_column_always(&mut self) {
-        match self.flush_column_always_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
     pub(in crate::renderer::typeset) fn flush_column_always_with_storage<
         S: crate::storage::Storage,
     >(
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        self.data.pending_paragraph_origins.clear();
         self.data.inline_box_flow_bottom = 0.0;
         let items = self.take_current_page_items_with_storage(storage)?;
         let placement_records = self.column_placement_records(&items);
@@ -1510,7 +932,7 @@ impl TypesetState {
         self.data.table_pieces.clear();
         let nested_page_owners = self.column_nested_page_owners(&items);
         let col_content = ColumnContent {
-            paragraph_origins: std::mem::take(&mut self.data.paragraph_origins),
+            flow_tops: std::mem::take(&mut self.data.flow_tops),
             computed_paragraphs: std::mem::take(&mut self.data.computed_paragraphs),
             column_index: self.data.current_column,
             start_height: self.data.current_start_height,
@@ -1518,19 +940,14 @@ impl TypesetState {
             items,
             placement_records,
             nested_page_owners,
-            zone_layout: crate::storage::try_clone(&self.data.current_zone_layout, storage)?,
+            zone_layout: self.placed_zone_layout(storage)?,
             zone_y_offset: self.data.current_zone_y_offset,
             wrap_around_paras: std::mem::take(&mut self.data.current_column_wrap_around_paras),
             used_height: self.data.current_height,
             wrap_anchors: std::mem::take(&mut self.data.current_column_wrap_anchors),
-            overlay_continuations: std::mem::take(
-                &mut self.data.current_column_overlay_continuations,
-            ),
-            overlay_cuts: std::mem::take(&mut self.data.current_column_overlay_cuts),
             inline_placements: std::mem::take(&mut self.data.inline_placements),
             inline_flow_plans: std::mem::take(&mut self.data.inline_flow_plans),
             stored_paragraph_flow_ends: std::mem::take(&mut self.data.stored_paragraph_flow_ends),
-            host_compositions: std::mem::take(&mut self.data.host_compositions),
             stored_column_top_spacings: std::mem::take(&mut self.data.stored_column_top_spacings),
             paragraph_float_placements: std::mem::take(&mut self.data.paragraph_float_placements),
             float_pushed_line_spacings: std::mem::take(&mut self.data.float_pushed_line_spacings),
@@ -1562,126 +979,6 @@ impl TypesetState {
         Ok(())
     }
 
-    /// 다음 단 또는 새 페이지
-    /// [#6146] 저장 vpos 리셋으로 다음 쪽에 넘어가는 문단의 **자리차지 밴드**를 떠나는
-    /// 쪽의 흐름 말미에 남긴다.
-    ///
-    /// 한글은 보도자료 꼬리의 로고 글상자처럼 쪽 말미에 걸린 비-TAC 자리차지
-    /// (TopAndBottom, vert=문단) 개체를 다음 쪽으로 옮기지 않고 본문 아래 여백으로
-    /// 흘려 그 쪽에 남긴다 — 한글 2024 PDF 실측 4/4 (156583583 1쪽 y 1029.4..1079.5
-    /// vs 본문 하단 1039.3, 156597957·156535759·156742932 동형). 옮기면 다음 쪽
-    /// 상단의 제목 표와 겹쳐 글자가 가려진다(#6146).
-    ///
-    /// 판별은 물리적으로 — **개체 아래끝이 용지 안에 남을 때만** 흘린다. 쪽을 넘겨야
-    /// 하는 큰 개체(#1156 의 80mm 차트 OLE 계열)는 아래끝이 용지를 벗어나 제외된다.
-    /// 밴드 뒤의 줄·표는 리셋대로 다음 쪽에 놓이므로 쪽수는 바뀌지 않는다.
-    pub(in crate::renderer::typeset) fn spill_page_tail_floats(
-        &mut self,
-        para_idx: usize,
-        para: &Paragraph,
-    ) {
-        use crate::model::shape::{TextWrap, VertRelTo};
-        if self.data.current_items.is_empty() || self.data.col_count > 1 {
-            return;
-        }
-        let dpi = self.data.layout.dpi;
-        for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
-            let common = match ctrl {
-                Control::Picture(picture) => &picture.common,
-                Control::Shape(shape) => shape.common(),
-                // 표는 자기 배치 경로(place_table_with_text)가 있으므로 제외한다.
-                _ => continue,
-            };
-            if common.treat_as_char || !matches!(common.text_wrap, TextWrap::TopAndBottom) {
-                continue;
-            }
-            // [#7696] 쪽·종이 기준 개체는 흐름이 아니라 떠나는 쪽의 절대 위치에 밴드를 만든다.
-            // 이 문단의 첫 줄이 그 밴드와 겹쳐 위에 들어가지 못해 다음 쪽으로 넘어간 것이면
-            // 한/글은 줄만 넘기고 개체는 떠나는 쪽에 남긴다(1130000-201300023 정본 105쪽:
-            // 그림은 쪽 아래, 앵커 문단 글은 106쪽 첫머리). 흐름 높이는 소비하지 않는다.
-            if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
-                let column = self.inline_flow_column();
-                let paper = crate::renderer::page_layout::LayoutRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: self.data.layout.page_width,
-                    height: self.data.layout.page_height,
-                };
-                let frame = crate::renderer::float_placement::ObjectPlacementFrame {
-                    container: &column,
-                    column: &column,
-                    body: &self.data.layout.body_area,
-                    paper: &paper,
-                    paragraph_y: column.y,
-                    alignment: crate::model::style::Alignment::Left,
-                    dpi,
-                    // 쪽·종이 기준 개체만(vertical_offset 의 문단 기준 갈래 밖).
-                    extend_vert_limit: false,
-                };
-                let first_line = para
-                    .line_segs
-                    .first()
-                    .map_or(0.0, |seg| hwpunit_to_px(seg.line_height, dpi));
-                let line_top = self.data.current_height;
-                let pushed_by_own_band =
-                    frame
-                        .page_anchored_topbottom_band(ctrl)
-                        .is_some_and(|(top, bottom)| {
-                            let (top, bottom) = (top - column.y, bottom - column.y);
-                            line_top < bottom && line_top + first_line > top + 0.5
-                        });
-                if pushed_by_own_band {
-                    self.data.current_items.push(PageItem::Shape {
-                        para_index: para_idx,
-                        control_index: ctrl_idx,
-                    });
-                    self.data
-                        .page_tail_spilled_floats
-                        .insert((para_idx, ctrl_idx));
-                }
-                continue;
-            }
-            if !matches!(common.vert_rel_to, VertRelTo::Para) {
-                continue;
-            }
-            // [#8435] 앞 TAC 줄 뒤 줄에 앵커돼 그 줄을 자기 아래로 민 개체는 이 문단의
-            // 저장 사다리 안(새 쪽)에 자기 밴드를 이미 갖는다. 리셋된 첫 줄과 함께 다음
-            // 쪽에 놓이며 떠나는 쪽 말미로 흘리지 않는다 (156638890 3쪽: 담당 부서 표
-            // 아래 로고 글상자, 한컴 2022 Print 도 3쪽).
-            let caption_free = match ctrl {
-                Control::Picture(picture) => picture.caption.is_none(),
-                _ => true,
-            };
-            if caption_free
-                && crate::renderer::layout::stored_pushed_anchor_line_offset_hu(
-                    para,
-                    common,
-                    i64::from(common.margin.top) + i64::from(common.margin.bottom),
-                    ctrl_idx,
-                )
-                .is_some()
-            {
-                continue;
-            }
-            let height = hwpunit_to_px(common.height as i32, dpi)
-                + hwpunit_to_px(i32::from(common.margin.bottom), dpi);
-            if height <= 0.0
-                || self.data.layout.body_area.y + self.data.current_height + height
-                    > self.data.layout.page_height + 0.5
-            {
-                continue;
-            }
-            self.data.current_items.push(PageItem::Shape {
-                para_index: para_idx,
-                control_index: ctrl_idx,
-            });
-            self.data.current_height += height;
-            self.data
-                .page_tail_spilled_floats
-                .insert((para_idx, ctrl_idx));
-        }
-    }
-
     #[track_caller]
     pub(in crate::renderer::typeset) fn advance_column_or_new_page(&mut self) {
         match self.advance_column_or_new_page_with_storage(&crate::storage::Unbounded) {
@@ -1697,6 +994,16 @@ impl TypesetState {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
+        self.advance_past_note_columns_with_storage(storage)?;
+        // [hwpx-cowork] 2026-12-24 새 단은 대기열의 새 길 표부터 — 이 단에 무엇을 놓는 자리든 그 아래에서 잇는다.
+        if !self.data.queued_record_tables.is_empty() {
+            crate::renderer::typeset::table::record_place::drain_record_tables(self);
+        }
+        Ok(())
+    }
+
+    #[track_caller]
+    fn advance_past_note_columns_with_storage<S: crate::storage::Storage>(&mut self, storage: &S) -> Result<(), S::Error> {
         self.advance_one_column_or_page_with_storage(storage)?;
         if !self.body_cannot_enter_note_column() {
             return Ok(());
@@ -1714,6 +1021,20 @@ impl TypesetState {
             pending = remaining;
         }
         Ok(())
+    }
+
+    /// [hwpx-cowork] 2026-12-25 나뉜 문단의 남은 줄을 놓으러 다음 단·쪽으로 간다. `notes_wait` = 앞 조각이 본문 안에서 끝났다 — 그 조각이 미룬 각주가 넘어온
+    /// 개체 아래에 안 들면 남은 줄이 먼저 그 자리를 쓰고 각주는 또 다음 쪽으로 간다. 앞 조각이 본문 아래끝을 넘었으면 이미 한/글과 다른 자리라 종전대로 둔다.
+    #[track_caller]
+    pub(in crate::renderer::typeset) fn advance_for_rest_with_storage<S: crate::storage::Storage>(
+        &mut self,
+        notes_wait: bool,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        self.data.notes_wait_below_frame = notes_wait;
+        let moved = self.advance_column_or_new_page_with_storage(storage);
+        self.data.notes_wait_below_frame = false;
+        moved
     }
 
     #[track_caller]
@@ -1744,8 +1065,8 @@ impl TypesetState {
             // [hwpx-cowork] 2026-11-28 K2: 단 고르기(`select_column`) 뒤 단 처음 대기열
             // (단 처음 — 1단계는 지금 rhwp 차례 그대로: 단 바꿈 직후).
             self.select_next_column();
-            // [hwpx-cowork] 2026-11-28 K5p: 개체 대기열 비우기 들머리 `drain_object_queue(false)`(단 처음 — K5l-b).
-            self.drain_object_queue(false, storage)?;
+            self.open_waiting_pieces(); // [hwpx-cowork] 2026-12-25 쪽을 열 때 이 단에 자리가 정해진 새 길 조각
+            self.drain_column_start_queues_with_storage(storage)?;
         } else {
             self.next_page_with_storage(storage)?;
         }
@@ -1763,28 +1084,9 @@ impl TypesetState {
         self.data.current_bottom_fixed_exclusion =
             self.data.current_bottom_fixed_exclusion.max(released);
         self.select_footnote_frame();
-        // Task #321: col 0 상단의 body-wide TopAndBottom 표/도형이 차지한 높이를
-        // current_height의 시작값으로 사용 (가용 공간만 줄임, zone_y_offset은 건드리지 않음).
-        // layout은 body_wide_reserved로 별도 처리하므로 여기서 zone_y_offset에
-        // 넣으면 double-shift가 발생.
-        self.data.current_height = self
-            .data
-            .pending_body_wide_top_reserve
-            .max(self.data.stored_initial_column_band);
-        self.data.current_start_height = self.data.current_height;
+        self.data.current_height = 0.0;
+        self.data.current_start_height = 0.0;
         self.data.current_endnote_flow = false;
-        // [#5699 H1] 밴드 교정 바닥은 단 흐름 좌표 — 새 단에서 리셋.
-        self.data.ladder_band_floor = 0.0;
-        // [compat 2024] 앵커 줄 회수 누계는 단 단위 — 새 단에서 리셋.
-        if self.data.hangul2024_reclaimed > 0.0 && std::env::var("RHWP_DIAG_COMPAT24").is_ok() {
-            eprintln!(
-                "DIAG_COMPAT24 clear@column-advance reclaimed={:.1}",
-                self.data.hangul2024_reclaimed
-            );
-        }
-        self.data.hangul2024_reclaimed = 0.0;
-        self.data.column_had_compact_endnote_rewind = false;
-        self.reset_vpos_cursor();
     }
 
     /// [hwpx-cowork] 2026-11-28 K2: 단 처음 대기열 비우기(대기 개체·각주 대기열,
@@ -1795,47 +1097,20 @@ impl TypesetState {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        // [hwpx-cowork] 2026-11-28 K5p: 주석 각주 대기열 단 들머리(K5o, 같은 함수를 부름).
-        crate::renderer::typeset::notes::queue::drain_note_queue(
-            self,
-            crate::renderer::typeset::notes::queue::NoteQueueScope::Column,
-            storage,
-        )?;
+        // [hwpx-cowork] 2026-11-28: 각주 대기열 단 들머리(같은 함수를 부름).
+        self.drain_next_column_body_notes_with_storage(storage)?;
         self.activate_next_column_stored_frames_with_storage(storage)?;
-        // 예약한 개체 상자와 항목을 같은 단에서 확정한다. 본문은 그 뒤에 이어진다.
-        for (para_idx, ctrl_idx, flow) in std::mem::take(&mut self.data.deferred_column_shapes)
-        {
-            self.commit_table_host_shape_with_storage(para_idx, ctrl_idx, flow, None, storage)?;
-        }
         Ok(())
-    }
-
-    /// 강제 새 페이지
-    #[track_caller]
-    pub(in crate::renderer::typeset) fn force_new_page(&mut self) {
-        match self.force_new_page_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
     }
 
     pub(in crate::renderer::typeset) fn force_new_page_with_storage<S: crate::storage::Storage>(
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        self.finish_deferred_column_shapes_with_storage(storage)?;
-        // [hwpx-cowork] 2026-11-28 K4: 단 마감(`close_column`).
+        // [hwpx-cowork] 2026-11-28: 단 마감(`close_column`).
         self.close_column_with_storage(storage)?;
         self.next_page_with_storage(storage)?;
         Ok(())
-    }
-
-    /// 페이지 보장
-    pub(in crate::renderer::typeset) fn ensure_page(&mut self) {
-        match self.ensure_page_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
     }
 
     pub(in crate::renderer::typeset) fn ensure_page_with_storage<S: crate::storage::Storage>(
@@ -1882,13 +1157,10 @@ impl TypesetState {
             let h = self.data.current_height;
             crate::renderer::layout_trace_log::record(self.data.pages.len(), "newPage", h, h, String::new(), std::panic::Location::caller());
         }
+        self.close_waiting_columns(storage)?; // [hwpx-cowork] 2026-12-25
+        self.carry_next_column_frames_without_column();
         self.finish_next_column_stored_frames_with_storage(storage)?;
-        if !self.data.deferred_column_shapes.is_empty() {
-            self.finish_deferred_column_shapes_with_storage(storage)?;
-            // [hwpx-cowork] 2026-11-28 K4: 단 마감(`close_column`).
-            self.close_column_with_storage(storage)?;
-        }
-        // [hwpx-cowork] 2026-11-28 K2: 쪽 준비(`prepare_page`). 차례·값은 K2 전 그대로.
+        // [hwpx-cowork] 2026-11-28: 쪽 준비(`prepare_page`). 차례·값은 전과 같다.
         self.prepare_page_with_storage(storage)
     }
 
@@ -1908,8 +1180,7 @@ impl TypesetState {
         // [hwpx-cowork] 2026-11-28 K14ⓟ: 쪽 준비 — 새 쪽의 쪽 기록(읽는 곳 없음).
         self.sync_page_record();
         self.reset_for_new_page();
-        // [hwpx-cowork] 2026-11-28 K5p: 개체 대기열 비우기 들머리 `drain_object_queue(true)`(K5l-b).
-        self.drain_object_queue(true, storage)
+        self.drain_page_start_queues_with_storage(storage)
     }
 
     ///
@@ -1999,12 +1270,12 @@ impl TypesetState {
                 _ => deferred.placement.occupied_bottom,
             };
             self.data.current_height = self.data.current_height.max(next_flow_y);
-            self.data.vpos_page_base = Some(0);
-            storage.insert_map(
+                storage.insert_map(
                 &mut self.data.paragraph_float_placements,
                 (deferred.para_index, deferred.control_index),
                 deferred.placement,
             )?;
+            self.seat_carried_side(&deferred);
             storage.push(&mut self.data.page_start_stored_frames, deferred)?;
         }
         // [hwpx-cowork] 앞 쪽에서 나눈 각주의 뒤 조각을 이 쪽 각주로 먼저 등록한다.
@@ -2020,32 +1291,9 @@ impl TypesetState {
         // [hwpx-cowork] 2026-11-28 K5p: 주석 쪽 들머리 둘째 대기열(`deferred_next_page_footnotes` — K5o 의
         // `drain_next_page_fragments` = 이 자리에 있던 고리와 같은 글). 첫째 대기열(`drain_deferred_body_footnotes`)은 아래 제자리 —
         // 둘 사이에 다른 일(겹친 표 잔여 등)이 있어 `drain_note_queue(Page)` 한 번으로 모으면 차례가 바뀐다(3단계).
-        crate::renderer::typeset::notes::queue::drain_next_page_fragments(self, storage)?;
+        self.drain_next_page_footnote_fragments_with_storage(storage)?;
+        self.enter_page_with_record_notes(); // [hwpx-cowork] 2026-12-24 새 길 표의 칸 안 각주
         // Task #321: 새 페이지에서는 body-wide top reserve 초기화
-        self.data.pending_body_wide_top_reserve = 0.0;
-        // [#4568] 앞 쪽에서 잘린 overlay 표의 잔여 행을 이 쪽 최상단에 이어 그린다.
-        // `current_items` 가 아니라 단 전용 목록으로 넘긴다 — 흐름 항목이 아니라
-        // z-layer 장식이고, 항목으로 섞으면 이 조각이 단의 첫 항목이 되어
-        // `items.first()` 를 보는 휴리스틱이 조각을 본문으로 읽는다.
-        let mut overlay_top_reserve = 0.0f64;
-        let data = &mut *self.data;
-        storage.extend(
-            &mut data.current_column_overlay_continuations,
-            std::mem::take(&mut data.pending_overlay_continuations)
-                .into_iter()
-                .inspect(|continuation| {
-                    overlay_top_reserve = overlay_top_reserve.max(continuation.reserve_px);
-                }),
-        )?;
-        // 잔여 높이를 새 쪽 흐름에 무조건 예약하면 안 된다 — #4514 기제에서 필러
-        // 문단들이 이미 표 높이만큼 흐름 공간을 만들므로 이중 계상이 된다(실측:
-        // 예약 시 48 → 56쪽, 한컴 46쪽에서 더 멀어짐). 그래서 대기열 등록부(#5792
-        // 게이트)가 "뒤따르는 흐름이 자리를 만들지 못한다"고 판정한 조각만 0 아닌
-        // 값을 싣는다 — 필러 형상은 종전대로 0 이라 불변이다.
-        if overlay_top_reserve > 0.0 {
-            self.data.current_height = self.data.current_height.max(overlay_top_reserve);
-            self.data.current_start_height = self.data.current_height;
-        }
         self.drain_deferred_body_footnotes_with_storage(storage)?;
         // [hwpx-cowork] 2026-11-26 R4P3: 다음 쪽 대기열 띠와 다시 조판이 이 쪽에 남긴 기록은 첫 줄보다 먼저(쪽 준비 때).
         self.install_page_band_queue();
@@ -2055,6 +1303,8 @@ impl TypesetState {
 
     pub(in crate::renderer::typeset) fn reset_for_new_page(&mut self) {
         self.data.placement_list.clear();
+        self.data.free_records.clear();
+        self.data.saved_sides.clear();
         if !self.data.page_band_preplaced.is_empty() {
             self.data.page_band_preplaced.clear();
         }
@@ -2062,37 +1312,20 @@ impl TypesetState {
         self.data.current_column = 0;
         self.data.current_height = 0.0;
         self.data.current_start_height = 0.0;
-        self.data.stored_initial_column_band = 0.0;
         // [#5699 H1] 밴드 교정 바닥은 쪽 단위.
-        self.data.ladder_band_floor = 0.0;
-        // [compat 2024] 앵커 줄 회수 누계는 쪽 단위 — 새 쪽에서 리셋.
-        if self.data.hangul2024_reclaimed > 0.0 && std::env::var("RHWP_DIAG_COMPAT24").is_ok() {
-            eprintln!(
-                "DIAG_COMPAT24 clear@new-page reclaimed={:.1}",
-                self.data.hangul2024_reclaimed
-            );
-        }
-        self.data.hangul2024_reclaimed = 0.0;
         self.data.current_endnote_flow = false;
-        self.data.column_had_compact_endnote_rewind = false;
         self.data.current_footnote_height = 0.0;
         self.data.footnote_frames.clear();
-        self.data.current_footnote_body_bottom_reserved = false;
-        self.data.deferred_hwpx_note_body = false;
         self.data.current_bottom_fixed_exclusion = 0.0;
-        self.data.bottom_fixed_consumed_flow = 0.0;
         self.data.current_bottom_fixed_band_bottom = 0.0;
         self.data.released_bottom_fixed_exclusion = 0.0;
-        self.data.page_has_page_abs_top_table = false;
         self.data.is_first_footnote_on_page = true;
         self.data.current_page_has_footnote_separator = false;
         self.data.current_zone_y_offset = 0.0;
         self.data.current_zone_layout = None;
-        self.data.on_first_multicolumn_page = false;
         self.data.visible_float_exclusions.clear();
         self.data.page_anchored_bands.clear();
         self.data.column_generated_para_starts.clear();
-        self.reset_vpos_cursor();
     }
 
     /// 문단 시작만 쪽·종이 기준 밴드를 소비하고 확정 원점을 배치에 전달한다.
@@ -2161,85 +1394,6 @@ impl TypesetState {
         }
     }
 
-    /// #2439: layout resolves an empty para-relative float's natural top against the visible
-    /// float lane before painting it. Native pagination must consume the same lane when the
-    /// upcoming natural top (flow + positive offset/outer lead) intersects it; the generic
-    /// paragraph probe above intentionally does not enable native overlap probing.
-    pub(in crate::renderer::typeset) fn apply_visible_float_exclusions_for_para_float(
-        &mut self,
-        natural_top_lead: f64,
-    ) {
-        if self.data.visible_float_exclusions.is_empty() || natural_top_lead <= 0.0 {
-            return;
-        }
-
-        let current_height = self.data.current_height;
-        self.data
-            .visible_float_exclusions
-            .retain(|zone| current_height < zone.bottom - 0.5);
-        let mut jump_to = self.data.current_height;
-        for zone in &self.data.visible_float_exclusions {
-            let natural_top = jump_to + natural_top_lead;
-            if natural_top + 0.5 >= zone.top && natural_top < zone.bottom {
-                jump_to = jump_to.max(zone.bottom);
-            }
-        }
-        if jump_to > self.data.current_height + 0.5 {
-            self.data.current_height = jump_to;
-        }
-    }
-
-    /// [#6764] 블록 표를 이 쪽에 앉히기 전에, **다른 문단**이 남긴 자리차지 밴드를
-    /// 표 높이로 한 번 짚는다.
-    ///
-    /// 문단 흐름용 `apply_visible_float_exclusions` 의 겹침 프로브는 HWPX 저장
-    /// 프로파일 전용이라, 네이티브 HWP5 에서 `vertical_offset` 이 앵커와 표 상단
-    /// 사이를 벌려 놓으면 그 틈에서 시작하는 표가 밴드를 **그냥 통과한다.**
-    /// 계상은 틈 위에 남고 페인트는 밴드 아래로 가므로 분할 예산이 통째로 어긋난다
-    /// (1613000-202200037 182쪽: 예산 817.6px 로 23행을 잘라 넣었는데 페인트는
-    /// 용지 밖 885.6px). 표는 한 덩어리라 어긋남이 쪽 규모로 드러난다.
-    ///
-    /// 같은 문단이 만든 밴드는 건드리지 않는다 — co-anchored float 스택은 자기
-    /// 밴드를 넘겨 짚으면 안 된다(`#1510`).
-    pub(in crate::renderer::typeset) fn apply_float_band_before_block_table(
-        &mut self,
-        para_index: usize,
-        probe_height: f64,
-    ) {
-        if self.data.visible_float_exclusions.is_empty() || probe_height <= 0.5 {
-            return;
-        }
-        let current_height = self.data.current_height;
-        self.data
-            .visible_float_exclusions
-            .retain(|zone| current_height < zone.bottom - 0.5);
-
-        let mut jump_to = self.data.current_height;
-        for zone in &self.data.visible_float_exclusions {
-            if zone.para_index == para_index {
-                continue;
-            }
-            let starts_in_zone = jump_to + 0.5 >= zone.top && jump_to < zone.bottom;
-            let crosses_zone = jump_to < zone.top && jump_to + probe_height > zone.top + 0.5;
-            if starts_in_zone || crosses_zone {
-                jump_to = jump_to.max(zone.bottom);
-            }
-        }
-        if jump_to > self.data.current_height + 0.5 {
-            self.data.current_height = jump_to;
-        }
-    }
-
-    pub(in crate::renderer::typeset) fn new_page_content(
-        &self,
-        column_contents: Vec<ColumnContent>,
-    ) -> PageContent {
-        match self.new_page_content_with_storage(column_contents, &crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
     pub(in crate::renderer::typeset) fn new_page_content_with_storage<
         S: crate::storage::Storage,
     >(
@@ -2268,19 +1422,37 @@ impl TypesetState {
 }
 
 // [hwpx-cowork] 2026-12-23 새 구조의 표 조각이 단을 닫을 때 그 단의 기록이 되는지와, 두 길이 섞인 표를 세는지.
+
+#[cfg(test)]
+impl TypesetState {
+    /// 현재 항목을 ColumnContent로 만들어 마지막 페이지에 push
+    pub(in crate::renderer::typeset) fn flush_column(&mut self) {
+        // [hwpx-cowork] 2026-11-28: 저장소 없는 단 마감도 `close_column`을 거친다.
+        match self.close_column_with_storage(&crate::storage::Unbounded) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    }
+
+    /// 페이지 보장
+    pub(in crate::renderer::typeset) fn ensure_page(&mut self) {
+        match self.ensure_page_with_storage(&crate::storage::Unbounded) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    }
+}
+
 #[cfg(test)]
 mod record_piece_tests {
     use super::*;
     use crate::model::page::{ColumnDef, PageDef};
-    use crate::renderer::list_layout::{reset_tallies, tallies, TablePiece, TablePieceRecord};
+    use crate::renderer::list_layout::{TablePiece, TablePieceRecord};
     use crate::renderer::pagination::PlacedPiece;
 
-    fn state(route: u16) -> TypesetState {
+    fn state() -> TypesetState {
         let layout = PageLayoutInfo::from_page_def(&PageDef::default(), &ColumnDef::default(), 96.0);
-        let profile = crate::model::provenance::LayoutCompatibilityProfile::default().with_table_route(route);
-        let mut st = TypesetState::new(layout, 1, 0, 0.0, 0.0, Default::default());
-        st.data.profile = profile;
-        st
+        TypesetState::new(layout, 1, 0, 0.0, 0.0, Default::default())
     }
     fn piece(more: bool) -> std::sync::Arc<PlacedPiece> {
         let record = TablePieceRecord {
@@ -2291,7 +1463,7 @@ mod record_piece_tests {
             next: None,
             header: None,
         };
-        std::sync::Arc::new(PlacedPiece { frame: (0, 0), caption: None, caption_list: None, flow_after: 0, budget: None, record })
+        std::sync::Arc::new(PlacedPiece { frame: (0, 0), corner: (0, 0), caption: None, caption_list: None, flow_after: 0, anchor_line: None, note_floor: None, budget: None, shape: Default::default(), record })
     }
     fn item(is_continuation: bool) -> PageItem {
         PageItem::PartialTable {
@@ -2314,47 +1486,49 @@ mod record_piece_tests {
             end_row_owns_stored_frame: false,
         }
     }
-    fn mixed() -> u64 {
-        tallies().iter().find(|(name, _)| *name == "route_mixed").unwrap().1
-    }
 
     #[test]
     fn a_recorded_piece_moves_into_the_closed_column() {
-        reset_tallies();
-        let mut st = state(1);
+        let mut st = state();
         st.ensure_page();
         st.data.current_items.push(item(false));
         st.record_piece((0, 0), piece(true));
-        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), None);
         st.flush_column();
         assert!(st.table_pieces.is_empty());
         let columns = &st.pages.last().unwrap().column_contents;
         assert_eq!(columns.last().unwrap().placement_records[&(0, 0)].piece, Some(piece(true)));
         // 끝 행까지 담았지만 이어지는 조각은 끝이 아니다. 이어받은 마지막 조각이 놓이면 끝이다.
-        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), None);
         st.data.current_items.push(item(true));
         st.record_piece((0, 0), piece(false));
-        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(true));
         st.flush_column();
-        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(false));
-        assert_eq!(mixed(), 0);
-        // 이어지는 조각이 옛 길이면 섞인 것이다.
-        st.data.current_items.push(item(true));
-        st.flush_column();
-        assert_eq!(mixed(), 1);
-        reset_tallies();
     }
 
+    /// 다음 단을 기다리는 개체가 남은 단 없이 쪽 넘김을 만나면 다음 쪽 맨 위로 간다 — 단 대기열에 남기면 쪽 넘김이 저를 끝없이 되부른다.
     #[test]
-    fn old_route_tables_are_not_checked_while_the_switch_is_off() {
-        reset_tallies();
-        let mut st = state(0);
+    fn a_frame_waiting_for_a_column_that_does_not_exist_moves_to_the_next_page() {
+        use crate::renderer::float_placement::{ParagraphFloatFlow, ParagraphFloatPlacement};
+        let mut st = state();
         st.ensure_page();
-        st.data.current_items.push(item(false));
-        st.flush_column();
-        let columns = &st.pages.last().unwrap().column_contents;
-        assert!(columns.last().unwrap().placement_records.is_empty());
-        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(false));
-        assert_eq!(mixed(), 0);
+        st.data.current_items.push(PageItem::FullParagraph { para_index: 0 });
+        st.data.deferred_next_column_stored_frames.push(crate::renderer::typeset::DeferredStoredFrameControl {
+            kind: crate::renderer::typeset::DeferredStoredFrameKind::Picture,
+            para_index: 0,
+            control_index: 0,
+            placement: ParagraphFloatPlacement {
+                flow: ParagraphFloatFlow::Exclusion,
+                anchor_y: 0.0,
+                stored_host_origin: None,
+                stored_successor_line_origin: None,
+                table_left: None,
+                table_top: 0.0,
+                occupied_bottom: 100.0,
+            },
+            following_body_para_index: None, side: None,
+        });
+        st.advance_column_or_new_page();
+        assert_eq!(st.pages.len(), 2);
+        assert!(st.deferred_next_column_stored_frames.is_empty() && st.deferred_next_page_stored_frames.is_empty());
+        assert_eq!((st.page_start_stored_frames.len(), st.current_height), (1, 100.0));
     }
+
 }

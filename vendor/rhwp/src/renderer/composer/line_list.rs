@@ -120,6 +120,11 @@ fn hu(px: f64, dpi: f64) -> i32 {
 /// 부호 차례대로, 같은 자리에서 열고 닫는 필드의 끝은 제 부호(와 그 안의 부호) 바로 뒤.
 pub(crate) fn control_marks(para: &Paragraph) -> Vec<u32> {
     let mut marks = para.control_utf16_positions();
+    // [hwpx-cowork] 2026-12-27 글 없는 문단의 부호는 차례대로 여덟 칸씩이다. 표를 둔 빈 문단에 그림을 달면 문단 길이(`char_count`)가 그대로라 셈이 부호를 모두 0 에 두었고, 줄마다 개체를 못 찾아 그림 둘이 모두 마지막 줄에 나란히 섰다(둘째는 종이 밖 —
+    // 다시 열면 맞음. 한/글 2022 기록 review/on/od/hw/p-b.re: 줄 둘에 그림 하나씩).
+    if para.text.is_empty() && para.char_offsets.is_empty() {
+        marks.iter_mut().enumerate().for_each(|(index, mark)| *mark = index as u32 * CTRL_CHAR_CODE_UNITS);
+    }
     if para.field_ranges.is_empty() && para.orphan_field_ends.is_empty() {
         return marks;
     }
@@ -136,10 +141,12 @@ pub(crate) fn control_marks(para: &Paragraph) -> Vec<u32> {
         let to = from + positions[from..].iter().take_while(|position| **position == at).count();
         let start = at.checked_sub(1).map_or(0, end_of);
         let next = para.char_offsets.get(at).copied().unwrap_or(para.char_count.saturating_sub(1));
+        // 앞 문단에서 연 필드의 끝은 파일에 적힌 차례대로 — 앞에 둔 부호가 있으면 그 부호 바로 뒤다.
+        let ends = || para.orphan_field_ends.iter().filter(|end| end.char_idx == at).map(|end| end.controls_before.unwrap_or(0).min(to));
         let closing = para.field_ranges.iter().filter(|r| r.end_char_idx == at && r.start_char_idx < at).count()
-            + para.orphan_field_ends.iter().filter(|end| end.char_idx == at).count();
+            + ends().filter(|before| *before <= from).count();
         let own_ends = |control: usize| {
-            para.field_ranges
+            ends().filter(|before| *before > from && *before == control + 1).count() + para.field_ranges
                 .iter()
                 .filter(|r| r.end_char_idx == at && r.start_char_idx == at)
                 .filter(|r| (from..to).contains(&r.control_idx) && r.control_idx + r.inner_slot_count.min(to - 1 - r.control_idx) == control)
@@ -289,8 +296,10 @@ fn lean(para: &Paragraph) -> Paragraph {
             },
         })
         .collect();
+    // 글 없는 문단의 끝은 마지막 부호 뒤다(`control_marks` 의 첫 갈래와 같은 까닭).
+    let least = if para.text.is_empty() && para.char_offsets.is_empty() { para.controls.len() as u32 * CTRL_CHAR_CODE_UNITS + 1 } else { 0 };
     Paragraph {
-        char_count: para.char_count,
+        char_count: para.char_count.max(least),
         control_mask: para.control_mask,
         para_shape_id: para.para_shape_id,
         text: para.text.clone(),
@@ -932,7 +941,9 @@ fn items(
     let mut lang = 0usize;
     let scope = ParagraphMetricScope::new(&text, styles).with_literal_figure_spaces(&para.literal_figure_spaces);
     // 글자처럼 개체의 자리 높이, 글자 모양 크기.
-    let size_of = |id: u32| styles.char_styles.get(id as usize).map_or(0, |style| hu(style.font_size, dpi));
+    // [hwpx-cowork] 2026-12-27 글자 모양이 하나도 없는 문서(`createEmpty`)는 다른 줄 채움과 같은 기본 크기(12px)로 잰다 — 0 이면 칸의 줄이 모두 한 자리에 겹쳤다.
+    let missing = if styles.char_styles.is_empty() { hu(12.0, dpi) } else { 0 };
+    let size_of = |id: u32| styles.char_styles.get(id as usize).map_or(missing, |style| hu(style.font_size, dpi));
     let shape_at = |raw: u32| find_active_char_shape(&para.char_shapes, raw);
     let control_metrics = |item: &mut Item, id: u32| {
         // 글리프 없는 항목: 줄바꿈·문단 끝만 글꼴 메트릭을 타고, 그 밖의 부호는 워드 호환에서 높이가 없다.
@@ -1180,6 +1191,59 @@ fn single_char_shape(para: &Paragraph) -> bool {
     ids.all(|id| Some(id) == first)
 }
 
+/// 문단의 항목과 줄마다 묻는 성질을 모은다. `width`·`minimum_width` = 틀의 폭과 최소 폭.
+fn lines_of<'a>(
+    para: &Paragraph,
+    styles: &'a ResolvedStyleSet,
+    dpi: f64,
+    options: FillOptions<'_>,
+    width: i32,
+    minimum_width: i32,
+) -> Lines<'a> {
+    let projection = project(&lean(para));
+    let style = styles.para_styles.get(usize::from(para.para_shape_id));
+    let px = |px: f64| hu(px, dpi);
+    let (margin_left, margin_right) = style.map_or((0, 0), |s| (px(s.margin_left), px(s.margin_right)));
+    Lines {
+        items: items(para, &projection, styles, &options, dpi),
+        styles,
+        style,
+        dpi,
+        squeeze: options.no_soft_wrap || style.is_some_and(|style| style.line_wrap_squeeze),
+        keep: style.is_some_and(|style| style.line_wrap_keep),
+        latin_by_char: style.is_some_and(|style| style.english_break_unit == 2),
+        by_char: style.is_some_and(|style| style.korean_break_unit == 1),
+        condense: style.map_or(0, |style| i32::from(style.condense_min_space)),
+        indent: style.map_or(0, |style| px(style.indent)),
+        marker: marker(para, styles, dpi),
+        minimum_width,
+        column_width: options
+            .column
+            .filter(|_| !styles.flow_options.range_by_margins)
+            .unwrap_or(width + if styles.flow_options.range_by_margins { 0 } else { margin_left + margin_right }),
+        margin_left,
+    }
+}
+
+/// [hwpx-cowork] 2026-12-26 줄을 채우지 않고 집계만 한 줄의 높이·기준선·간격. 줄은 원시 자리 `from` 에서 `until` 앞까지(없으면 문단 끝까지)다. 이미 있는
+/// 저장 줄에서 글자처럼 개체의 크기만 바뀌었을 때 그 줄의 값을 채움과 같은 식으로 다시 낸다(`tac_host_rows`).
+pub(crate) fn row_metrics(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    from: u32,
+    until: Option<u32>,
+    inline: &[(u16, i32, i32)],
+) -> Option<FrameRowMetrics> {
+    if !list_fill_supported(para) {
+        return None;
+    }
+    let lines = lines_of(para, styles, dpi, FillOptions { inline, ..Default::default() }, 0, 0);
+    let at = |raw: u32| lines.items.partition_point(|item| item.raw < raw);
+    let (start, end) = (at(from), until.map_or(lines.items.len(), at));
+    (start < end).then(|| lines.metrics(start, end, from == 0))
+}
+
 /// 줄 고리를 줄마다 되부르는 꼴 — 물리 줄 하나를 틀에 확정할 때마다 `on_row(틀, 줄 번호, 문단 끝)` 을 부르고, `Stop` 이면 거기서
 /// 멈춘다. 받은 쪽은 `LayoutFrame::settle_last_row` 로 다음 줄 위끝을 고칠 수 있다.
 pub(crate) fn fill_rows(
@@ -1194,30 +1258,7 @@ pub(crate) fn fill_rows(
     if !list_fill_supported(para) {
         return RowsEnd::Unusable;
     }
-    let projection = project(&lean(para));
-    let style = styles.para_styles.get(usize::from(para.para_shape_id));
-    let px = |px: f64| hu(px, dpi);
-    let frame_width = frame.horizontal.end - frame.horizontal.start;
-    let (margin_left, margin_right) = style.map_or((0, 0), |s| (px(s.margin_left), px(s.margin_right)));
-    let lines = Lines {
-        items: items(para, &projection, styles, &options, dpi),
-        styles,
-        style,
-        dpi,
-        squeeze: options.no_soft_wrap || style.is_some_and(|style| style.line_wrap_squeeze),
-        keep: style.is_some_and(|style| style.line_wrap_keep),
-        latin_by_char: style.is_some_and(|style| style.english_break_unit == 2),
-        by_char: style.is_some_and(|style| style.korean_break_unit == 1),
-        condense: style.map_or(0, |style| i32::from(style.condense_min_space)),
-        indent: style.map_or(0, |style| px(style.indent)),
-        marker: marker(para, styles, dpi),
-        minimum_width: frame.minimum_width,
-        column_width: options
-            .column
-            .filter(|_| !styles.flow_options.range_by_margins)
-            .unwrap_or(frame_width + if styles.flow_options.range_by_margins { 0 } else { margin_left + margin_right }),
-        margin_left,
-    };
+    let lines = lines_of(para, styles, dpi, options, frame.horizontal.end - frame.horizontal.start, frame.minimum_width);
     let items = &lines.items;
     let end = items.len() - 1;
     let single_shape = single_char_shape(para);

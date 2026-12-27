@@ -11,9 +11,8 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 /// 참조만 보관하며 배제 영역 복사는 기존 스타일 조회 이후에 수행한다.
 pub(in crate::renderer::typeset) struct InlineFlowInput<'a> {
     pub column: LayoutRect,
-    pub body: &'a LayoutRect,
-    pub page_width: f64,
-    pub page_height: f64,
+    /// 개체가 기대는 쪽과 종이(`TypesetState::object_sheets`).
+    pub sheets: (LayoutRect, LayoutRect),
     pub start: f64,
     /// [hwpx-cowork] R4A: 쪽 배치 목록 — 줄 조각 배제와 겹침 피하기의 단일 출처.
     pub exclusions: Option<&'a crate::renderer::page_placement_list::PagePlacementList>,
@@ -32,9 +31,14 @@ pub(in crate::renderer::typeset) struct InlineFlowInput<'a> {
     pub empty_anchor_host: bool,
     /// [hwpx-cowork] 2026-11-30 K9e (B): 개체는 이미 놓였고 글줄만 짓는다(`inline_flow::plan_host_text_rows_with_storage`).
     pub host_text_only: bool,
-    /// [hwpx-cowork] 2026-11-30 K9e (A)·개체: 본문 제한 개체 들어감 검사의 한계 늘림 몫(px — 쪽 배치의 꼬리말 영역 높이).
-    /// 늘림을 쓸지(extendVertLimitToPageMargins)는 계획이 호환 옵션으로 가른다(`TypesetState::object_limit_extension_px`).
+    /// [hwpx-cowork] 2026-12-24 새 길로 놓은 표의 문단: 글머리표·빈 번호 문단도 받는다(`InlineFlowFrame::any_head`).
+    pub any_head: bool,
+    /// [hwpx-cowork] 2026-11-30 K9e (A)·N2: 본문 제한 개체 들어감 검사의 한계 늘림 몫(px — 쪽 배치의 꼬리말 영역 높이).
+    /// 늘림을 쓸지(개체 비트 5 extendVertLimitToPageMargins)는 계획이 호환 비트로 가른다(`TypesetState::object_limit_extension_px`).
     pub footer_area_height: f64,
+    /// [hwpx-cowork] 2026-12-27 이 단 아래를 이미 차지한 몫(px — 각주 영역, 고르게 맞추는 단의 한도). 본문 제한 개체는 그 위에 다 들어야 한다: 빼지 않으면 각주가 있는 쪽에서 그림이 각주를 덮는다
+    /// (한/글 2022 시험지 `n12_story` 장5 칸글: 그림 173px 이 다음 쪽 맨 위 ↔ 이 쪽 783px). 새 단을 미리 볼 때는 0.
+    pub taken_below: f64,
 }
 
 pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::Storage>(
@@ -62,6 +66,7 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
                 .iter()
                 .filter(|zone| zone.para_index != para_index)
                 .map(|zone| FrameExclusion {
+                    more: false,
                     horizontal: crate::renderer::px_to_hwpunit(input.column.x, dpi)
                         ..crate::renderer::px_to_hwpunit(input.column.x + input.column.width, dpi),
                     vertical: crate::renderer::px_to_hwpunit(input.column.y + zone.top, dpi)
@@ -76,6 +81,7 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
         storage.extend(
             &mut exclusions,
             bands.iter().map(|zone| FrameExclusion {
+                more: false,
                 horizontal: crate::renderer::px_to_hwpunit(input.column.x, dpi)
                     ..crate::renderer::px_to_hwpunit(input.column.x + input.column.width, dpi),
                 vertical: crate::renderer::px_to_hwpunit(input.column.y + zone.top, dpi)
@@ -88,9 +94,8 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
     build_in_frame_with_storage(
         inline_flow::InlineFlowFrame {
             column: input.column,
-            body: *input.body,
-            page_width: input.page_width,
-            page_height: input.page_height,
+            body: input.sheets.0,
+            paper: input.sheets.1,
             start: input.start,
             reflow_stored_text: input.reflow_stored_text,
             stored_float_host: input.stored_float_host,
@@ -100,8 +105,9 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
             left_behind: input.left_behind,
             empty_anchor_host: input.empty_anchor_host,
             host_text_only: input.host_text_only,
+            any_head: input.any_head,
             object_limit_extension_hu: crate::renderer::px_to_hwpunit(
-                super::super::TypesetState::object_limit_extension_px(input.footer_area_height, styles),
+                super::super::TypesetState::object_limit_extension_px(input.footer_area_height, styles) - input.taken_below,
                 dpi,
             ),
         },
@@ -162,26 +168,8 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
         && !para.stored_text_partition_is_dirty()
         && !para.cell_format_vpos_dirty
     {
-        if let Some(first) = para.line_segs.first().filter(|first| {
-            first.segment_width > 0
-                && first.column_start == 0
-                && para.line_segs.iter().all(|line| {
-                    line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                        && line.column_start == first.column_start
-                        && line.segment_width == first.segment_width
-                })
-        }) {
-            container.width = container
-                .width
-                .min(crate::renderer::hwpunit_to_px(first.segment_width, dpi));
-        }
     }
-    let paper = LayoutRect {
-        x: 0.0,
-        y: 0.0,
-        width: input.page_width,
-        height: input.page_height,
-    };
+    let paper = input.paper;
     let source_frame = if para.controls.iter().any(|c| c.is_treat_as_char_object()) {
         Some(std::sync::Arc::new(crate::storage::try_clone(
             &input, storage,
@@ -214,7 +202,9 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
         // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 글줄만 짓는 계획도 다른 계획처럼 단 상대 좌표로 돌려준다(`relative_to` — 빠지면 줄이 단 위끝만큼
         // 아래로 그려지고 흐름 끝도 그만큼 밀린다: k9eb-1 r6b3 51 줄 21773 = 11858 + 본문 위 9915).
         let Some(mut plan) =
-            inline_flow::plan_host_text_rows_with_storage(para, styles, &frame, &exclusions, input.line_grid, storage)?
+            inline_flow::plan_host_text_rows_with_storage(
+                para, styles, &frame, &exclusions, input.line_grid, input.any_head, storage,
+            )?
         else {
             return Ok(None);
         };

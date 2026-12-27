@@ -84,18 +84,6 @@ fn snap_base_right(edge: i32, pitch: i32) -> i32 {
     }
 }
 
-/// Snap a base edge up to `pitch`.
-///
-/// Saturating, unlike the plain `+` this replaced: it was the only arithmetic
-/// in this module that could overflow, two functions from a `checked_add`. See
-/// [`snap_base_right`] for the zero-pitch and rounding notes.
-fn snap_base_left(edge: i32, pitch: i32) -> i32 {
-    match edge.checked_rem_euclid(pitch) {
-        Some(0) | None => edge,
-        Some(remainder) => edge.saturating_add(pitch - remainder),
-    }
-}
-
 /// The horizontal box one paragraph flow is given, **and the coordinate system
 /// it is in**.
 ///
@@ -244,7 +232,7 @@ impl ParagraphBox {
             && para
                 .line_segs
                 .iter()
-                .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+                .all(|line| !line.is_built());
         if has_original_origin {
             Self {
                 origin_is_derivable: true,
@@ -518,6 +506,9 @@ pub(crate) enum FrameExclusionPolicy {
     LargestSide,
     LeftSide,
     RightSide,
+    /// [hwpx-cowork] 2026-12-25 자리차지 개체의 차지 상자 그대로 — 줄 상자와 가로로 조금이라도 겹치면 그 줄 전체를 막는다. 다른 자리차지 입력은 전처럼 단 폭
+    /// 띠로 바꿔 `BothSides` 로 싣는다. 새 길의 6종 표만 이것을 쓴다: 단보다 넓은 표가 옆 단 줄도 막아야 해서 띠를 단 폭으로 미리 자를 수 없다.
+    TopBottom,
 }
 crate::storage::clone_copy!(FrameExclusionPolicy);
 
@@ -527,8 +518,11 @@ pub(crate) struct FrameExclusion {
     pub(crate) horizontal: Range<i32>,
     pub(crate) vertical: Range<i32>,
     pub(crate) policy: FrameExclusionPolicy,
+    /// [hwpx-cowork] 2026-12-25 다음 조각이 남은 개체 — 이 조각 아래끝을 지난 첫 줄부터 다음 단이다. 새 길의 6종 표만 켠다.
+    #[serde(default)]
+    pub(crate) more: bool,
 }
-crate::storage::clone_fields!(FrameExclusion, {horizontal, vertical, policy});
+crate::storage::clone_fields!(FrameExclusion, {horizontal, vertical, policy, more});
 
 /// [hwpx-cowork] 2026-11-27 줄 조각: 지금의 배제 입력을 줄 조각의 기록 입력으로(개체 배치 기록이 직접 공급하면 지운다 — 경계 연결부).
 /// 글 흐름은 정책 그대로, 배치 깃발은 입력에 없어 기본값 0.
@@ -543,9 +537,10 @@ impl From<&FrameExclusion> for crate::renderer::line_pieces::CarveRecord {
                 FrameExclusionPolicy::LeftSide => TextFlow::LeftOnly,
                 FrameExclusionPolicy::RightSide => TextFlow::RightOnly,
                 FrameExclusionPolicy::LargestSide => TextFlow::LargestOnly,
+                FrameExclusionPolicy::TopBottom => TextFlow::BothSides,
             },
-            top_bottom: false,
-            placed_split_flag: false,
+            top_bottom: exclusion.policy == FrameExclusionPolicy::TopBottom,
+            placed_split_flag: exclusion.more,
             empty_anchor: false,
         }
     }
@@ -588,12 +583,17 @@ pub(crate) struct LayoutFrame {
     /// [hwpx-cowork] 2026-11-27: 이 문단의 빈 앵커 특례 개체가 낸 배제의 순번(`exclusions`·`blockers` 를 이은 차례). 부르는 쪽
     /// (줄 고리 계획)이 `line_pieces::empty_anchor_line_stays` 로 정해 둔다. 첫 물리 줄에서 호출 진입 때 그 기록에 표지를 켜고 재시도에도 둔다.
     pub(crate) empty_anchor_exclusion: Option<usize>,
-    /// [hwpx-cowork] 2026-11-27 줄 조각: 마지막 깎기가 빈 앵커 특례로 폭 0 조각 하나를 확정했는가 — 그 줄은 쓸 수 있는 줄이다.
+    /// [hwpx-cowork] 2026-12-25 이 줄에 부호가 놓인 떠 있는 개체의 글자 모양 높이도 줄 높이에 넣는다. 새 길로 놓은 표의 문단에서 켠다.
+    pub(crate) counts_float_codes: bool,
+    /// [hwpx-cowork] 2026-11-27: 마지막 깎기가 빈 앵커 특례로 폭 0 조각 하나를 확정했는가 — 그 줄은 쓸 수 있는 줄이다.
     empty_anchor_row: bool,
     /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 격자(없으면 `None` — 종전 그대로). 부르는 쪽(글 계획)이 정해 둔다.
     pub(crate) line_grid: Option<FrameLineGrid>,
+    /// [hwpx-cowork] 2026-12-25 밀림 상태 2 에서 본문 채움이 멈춘 자리: 아직 짓지 않은 첫 글자. 본문 채움은 문단 글의 글자 번호를 적고,
+    /// 줄 고리의 채움(`inline_flow/record_rows.rs`)이 원시 글자 자리로 바꿔 둔다. `None` 이면 끝까지 지었다.
+    pub(crate) stopped_at: Option<usize>,
 }
-crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows, blockers, next_y_grid, push, carved_height, empty_anchor_exclusion, empty_anchor_row, line_grid});
+crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows, blockers, next_y_grid, push, carved_height, empty_anchor_exclusion, counts_float_codes, empty_anchor_row, line_grid, stopped_at});
 
 /// Snapshot for operations that only carve geometry and append physical rows.
 /// Previously committed rows and immutable frame geometry remain in the frame.
@@ -625,8 +625,10 @@ impl LayoutFrame {
             push: None,
             carved_height: 0,
             empty_anchor_exclusion: None,
+            counts_float_codes: false,
             empty_anchor_row: false,
             line_grid: None,
+            stopped_at: None,
         }
     }
 
@@ -650,15 +652,6 @@ impl LayoutFrame {
             push: self.push,
             carved_height: self.carved_height,
         })
-    }
-    pub(crate) fn restore_append_checkpoint(&mut self, checkpoint: &FrameAppendCheckpoint) {
-        match self.try_restore_append_checkpoint(
-            checkpoint,
-            &crate::renderer::style_resolver::storage::Unbounded,
-        ) {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
     }
     pub(crate) fn try_restore_append_checkpoint<
         S: crate::renderer::style_resolver::storage::Storage,
@@ -805,89 +798,6 @@ impl LayoutFrame {
             self.next_geometry_event = next_y;
             self.empty_anchor_row = attempt.empty_anchor;
             return Ok(&self.current_intervals);
-        }
-    }
-
-    /// Admit stored rows only where this frame's own carve already expects
-    /// them, so the strict reflow can be skipped without ceding ownership.
-    ///
-    /// The order is frame first. `carve()` computes what the frame expects the
-    /// row to be — its vertical band and its left-to-right intervals — and by
-    /// #4755 §2 it neither fills text nor produces a `LineSeg`. That is the
-    /// cheap half. The stored row is then compared against that expectation on
-    /// equality.
-    ///
-    /// **What the answer does, exactly.** It is the production cache-admission
-    /// gate. A match leaves the frame's recomputed rows committed and permits
-    /// the stored text partition to stand. A mismatch restores the exact entry
-    /// checkpoint and the caller attempts strict reflow. Text staleness remains
-    /// an independent invalidator even when this geometry key matches.
-    ///
-    /// #4755 §1 bounds what the stored row may contribute: its horizontal
-    /// extent is only ever compared, never adopted — the committed segment is
-    /// the carved interval.
-    ///
-    /// Row metrics come from `metrics_for`, not from the stored record.
-    /// §1.4.1 recomputes `vertical_pos`, `line_height`, `text_height`,
-    /// `baseline_distance` and `line_spacing` on both arms, so the frame must
-    /// never read them. The provider is given one FIRST..LAST group and returns
-    /// that row's metrics; the resulting `line_height` is what `carve()` is
-    /// asked to band.
-    ///
-    /// **Known divergence from §1.4.1 — the accept-arm write-back is not
-    /// implemented, and this is deliberate.** §1.4.1 does not stop at
-    /// recomputing: on accept it writes the recomputed metrics back over every
-    /// segment in the physical row. We compute the metrics into
-    /// `commit_carved_row` and leave them there; on the admitted arm
-    /// `recompose_stored_lines_in_frame` returns `None`, so
-    /// `project_line_segs()` never runs and the frame's metrics have **no
-    /// outward path at all**. What flows on instead is the stored record, via
-    /// `compose_lines`, which copies `line_height`, `baseline_distance` and
-    /// `line_spacing` straight off the `LineSeg`.
-    ///
-    /// The reader does see a different value. On `samples/field-01.hwp` page 0
-    /// (`export-render-tree`), 25 admissions hit `project_line_segs` 0 times,
-    /// and 3 of the 25 rows computed `line_spacing = 450` against a stored
-    /// `452`; `TypesetEngine::format_paragraph` then read `line_spacing = 452`
-    /// into `corrected_line_metrics_for_source`. §2.14's metricCtx settlement
-    /// is the residual — the stored value is Hancom's, ours is the
-    /// approximation §1.4.2 warns about ("the real bug is … an inexact
-    /// COMPUTE").
-    ///
-    /// Implementing it was measured, not assumed. Publishing the projection on
-    /// the admitted arm exactly as the reflowed arm already does took the suite
-    /// from 5983 passed / 2 failed to **5979 passed / 6 failed**: two
-    /// Hancom-PDF oracle pins (`issue_1116`'s `lh=17.3 ls=10.4`,
-    /// `used=874.5px`), one SVG golden (`svg_snapshot::issue_157_page_1`), and
-    /// `issue_4576`'s negative control, which stopped seeing the composition
-    /// corruption it deliberately injects because the recompute healed it.
-    /// This cache-admission change activates §5 item 5c. It deliberately does
-    /// not activate the separate accept-arm metric write-back.
-    ///
-    /// Note also that §1.4.1's prose and its own pseudocode disagree about
-    /// which lanes the accept branch writes: the prose names `vertical_pos`,
-    /// `line_height`, `text_height`, `baseline_distance`, `line_spacing` and
-    /// the overhangs, while the pseudocode writes  and `…` —
-    /// i.e. `vertical_pos` and the overhang block, but **not** the `…`
-    /// row-metric lanes that §1.3 maps to `line_height`/`text_height`/
-    /// `baseline`/`line_spacing`. The lanes rhwp's render path can actually
-    /// write (`ComposedLine` carries `line_height`, `baseline_distance`,
-    /// `line_spacing`) are the ones the pseudocode omits, and the two it does
-    /// list are unreachable from here — `vertical_pos` and `text_height` are
-    /// read off `para.line_segs`, which the render path holds by shared
-    /// reference. Treat the `file:line` and offset citations per §1.5 item 3 /
-    /// §6.C24.
-    ///
-    /// A mismatch restores the exact entry state, so the frame is left exactly
-    /// as the caller handed it in and a later pass may reuse it.
-    pub(crate) fn try_admit_stored_rows(
-        &mut self,
-        line_segs: &[LineSeg],
-        metrics_for: impl Fn(&[LineSeg]) -> Option<FrameRowMetrics>,
-    ) -> bool {
-        match self.try_admit_stored_rows_with_storage(line_segs, metrics_for, &Unbounded) {
-            Ok(admitted) => admitted,
-            Err(never) => match never {},
         }
     }
 
@@ -1122,20 +1032,6 @@ impl LayoutFrame {
         !self.exclusions.is_empty()
     }
 
-    /// [#7160] 공백만인 줄을 앞 줄이 흡수한다 — 한/글은 말미 공백에 줄상자를 주지 않는다.
-    ///
-    /// 저장 `PARA_LINE_SEG` 전수(`samples/` HWP5 614파일·문단 436,267)에서 말미가 공백인
-    /// 여러 줄 문단 5,786건 중 **공백만인 마지막 줄은 0건**이다(강제 개행 0x0D 제외). 앞 줄의
-    /// 마지막 조각이 그 공백까지 덮게 범위를 늘리고 그 줄을 뗀 뒤, 뒤 줄들을 그만큼 끌어올린다.
-    ///
-    /// 강제 개행이 든 줄은 한/글도 줄을 끝내는 자리라 대상이 아니다.
-    pub(crate) fn absorb_whitespace_only_rows(&mut self, text: &str, first_row: usize) -> usize {
-        match self.try_absorb_whitespace_only_rows(text, first_row, &Unbounded) {
-            Ok(count) => count,
-            Err(never) => match never {},
-        }
-    }
-
     pub(crate) fn try_absorb_whitespace_only_rows<S: Storage>(
         &mut self,
         text: &str,
@@ -1197,11 +1093,6 @@ impl LayoutFrame {
         self.rows.len()
     }
 
-    /// Flatten retained physical rows at the document boundary.
-    pub(crate) fn project_line_segs(&self) -> Vec<LineSeg> {
-        self.project_line_segs_since(0)
-    }
-
     pub(crate) fn try_project_line_segs_since<S: Storage>(
         &self,
         first_row: usize,
@@ -1245,11 +1136,6 @@ impl LayoutFrame {
         Ok(projected)
     }
 
-    /// Metric provenance follows exactly the same row/segment order as LineSeg.
-    pub(crate) fn project_space_metrics(&self) -> Vec<(u32, SpaceMetric)> {
-        self.project_space_metrics_since(0)
-    }
-
     pub(crate) fn project_space_metrics_since(&self, first_row: usize) -> Vec<(u32, SpaceMetric)> {
         match self.try_project_space_metrics_since(first_row, &Unbounded) {
             Ok(metrics) => metrics,
@@ -1291,6 +1177,45 @@ impl LayoutFrame {
             Ok(lines) => lines,
             Err(never) => match never {},
         }
+    }
+}
+
+#[cfg(test)]
+impl LayoutFrame {
+    /// Admit stored rows only where this frame's own carve already expects
+    pub(crate) fn try_admit_stored_rows(
+        &mut self,
+        line_segs: &[LineSeg],
+        metrics_for: impl Fn(&[LineSeg]) -> Option<FrameRowMetrics>,
+    ) -> bool {
+        match self.try_admit_stored_rows_with_storage(line_segs, metrics_for, &Unbounded) {
+            Ok(admitted) => admitted,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Flatten retained physical rows at the document boundary.
+    pub(crate) fn project_line_segs(&self) -> Vec<LineSeg> {
+        self.project_line_segs_since(0)
+    }
+
+    pub(crate) fn restore_append_checkpoint(&mut self, checkpoint: &FrameAppendCheckpoint) {
+        match self.try_restore_append_checkpoint(
+            checkpoint,
+            &crate::renderer::style_resolver::storage::Unbounded,
+        ) {
+            Ok(()) => (),
+            Err(never) => match never {},
+        }
+    }
+}
+
+#[cfg(test)]
+/// Snap a base edge up to `pitch`.
+fn snap_base_left(edge: i32, pitch: i32) -> i32 {
+    match edge.checked_rem_euclid(pitch) {
+        Some(0) | None => edge,
+        Some(remainder) => edge.saturating_add(pitch - remainder),
     }
 }
 
@@ -1650,6 +1575,7 @@ mod tests {
             0..100,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 0..60,
                 vertical: 1_000..3_000,
                 policy: FrameExclusionPolicy::BothSides,
@@ -1783,6 +1709,7 @@ mod tests {
             0..100,
             200,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 35..65,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::BothSides,
@@ -1914,6 +1841,7 @@ mod tests {
             0..100,
             200,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 35..65,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::BothSides,
@@ -1961,6 +1889,7 @@ mod tests {
             0..100,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 35..65,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::BothSides,
@@ -2017,6 +1946,7 @@ mod tests {
             0..100,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 20..60,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::LargestSide,
@@ -2033,6 +1963,7 @@ mod tests {
             0..100,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 30..70,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::LargestSide,
@@ -2049,6 +1980,7 @@ mod tests {
             0..10_000,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 1_440..9_000,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::LargestSide,
@@ -2065,6 +1997,7 @@ mod tests {
             0..10_000,
             0,
             vec![FrameExclusion {
+                more: false,
                 horizontal: 1_440..9_000,
                 vertical: 0..1_000,
                 policy: FrameExclusionPolicy::LargestSide,

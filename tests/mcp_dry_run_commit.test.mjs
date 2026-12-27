@@ -297,7 +297,7 @@ test('dry_run 상태에서 read(view=check|preview, dry_run_id)로 저장 전 �
     expected_attempt: 1,
     dry_run: true,
     ops: [
-      { op: 'insert', after: 's1/p3', paragraphs: [{ text: '작성자: ○○○ 연구원' }, { text: '추가 본문 문단' }] },
+      { op: 'insert', after: 's1/p3', paragraphs: [{ text: '작성자: ○○○ 연구원', style: '바탕글' }, { text: '추가 본문 문단', style: '바탕글' }] },
     ],
   });
   assert.match(d1.dry_run_id, /^dr[0-9a-f]{6}$/);
@@ -312,11 +312,13 @@ test('dry_run 상태에서 read(view=check|preview, dry_run_id)로 저장 전 �
   assert.equal(chk1.dry_run_id, d1.dry_run_id);
   assert.match(chk1.basis, /아직 저장 안 됨/);
   // [hwpx-cowork] 2026-12-19 예전 기대(kind 'placeholder' — '남은 틀 글' 갈래)는 12-19 에 그 갈래를 지워(사용자 지시) 운영에서도 실패했다.
-  // 이 시험이 보려던 것 — read(view='check', dry_run_id)가 저장한 문서가 아니라 dry_run 사본을 센다 — 을 남아 있는 '서식 일치' 갈래로 본다:
-  // 사본에 넣은 두 문단(s1/p4·s1/p5 — s1/p3 의 「&본문 1.」 모양을 이어받아 스타일과 다른 문단 모양)이 그 스타일의 style_override 에 더해져 있고(새로 생김 fresh),
-  // 지금 문서의 같은 항목에는 없다
+  // 이 시험이 보려던 것 — read(view='check', dry_run_id)가 저장한 문서가 아니라 dry_run 사본을 센다 — 을 남아 있는 '서식 일치' 갈래로 본다.
+  // [2026-12-25(6)] 예전에는 스타일 없이 넣은 두 문단이 s1/p3(장 제목)의 「&본문 1.」 모양(다음 문단과 함께를 덧준 꼴)을 이어받아 style_override 에 더해지는 것에 기댔다 — 그 둘이 바뀌었다:
+  // 제목 뒤에 스타일 없이 넣은 문단은 제목 꼴을 물려받지 않고(engine/doc.js _shapeAfterHeading), '다음 문단과 함께'만 다른 문단 모양은 세지 않는다(sameShapeValues flow:false).
+  // 같은 뜻을 역할 없음(no_role)으로 본다: 사본에 바탕글로 넣은 두 문단(s1/p4·s1/p5)이 그 항목에 더해져 있고(새로 생김 fresh), 지금 문서의 같은 항목에는 없다
   const nowChk = await mcp.call('read', { doc_id: docId, view: 'check' });
-  const body1 = (r) => r.items.find((x) => x.kind === 'style_override' && String(x.text).includes('「&본문 1.」'));
+  const body1 = (r) => r.items.find((x) => x.kind === 'no_role');
+  assert.equal(nowChk.items.some((x) => x.kind === 'style_override' && String(x.text).includes('「&본문 1.」')), false, "표준서식 장 제목의 '다음 문단과 함께'는 스타일과 다른 꼴로 세지 않는다");
   assert.ok(body1(chk1)?.fresh && ['s1/p4', 's1/p5'].every((ref) => body1(chk1).refs.includes(ref)), JSON.stringify(chk1));
   assert.equal(body1(chk1).count, body1(nowChk).count + 2, JSON.stringify({ copy: body1(chk1), now: body1(nowChk) }));
   assert.match(nowChk.basis, /지금 문서/);

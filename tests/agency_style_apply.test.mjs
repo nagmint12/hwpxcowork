@@ -6,7 +6,7 @@
 //  ④ 예시에서 쓰이지 않는 스타일은 묶음에서 뺀다 · keep_styles 는 남긴다(server/agency-example.js pruneExampleStyles)
 //  ⑤ 서식 점검은 번호가 아니라 값으로 스타일과 견준다(engine/formatting.js sameShapeValues)
 //  ⑥ 실제 AI 실행(Claude API, 12-14)에서 본 것: read(view='check', id='dr…')·read(view='targets', id=<첨부>) 가 id 를 조용히 무시하던 것,
-//     paper·page_number·section{page_parts_from} 과 예시 넣기를 한 호출에 내면 넣기가 모두 STALE 이던 것, 표 쪽 나눔 NONE 을 보지 않고 낸 것(영수증 알림)
+//     paper·page_number·section{page_parts_from} 과 예시 넣기를 한 호출에 내면 넣기가 모두 STALE 이던 것, 표 쪽 나눔 NONE 의 영수증 알림(12-25 사용자 결정으로 없앰 — 쪽 나눔은 지시와 서식이 정하고 경고하지 않는다)
 // 예시 문서는 시험이 엔진으로 만든 가상 문서(실제 기관 문서 아님).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -112,7 +112,7 @@ test('학습: 바탕 조각 고르기 — 스타일 꼴 조각이 가장 많은 
   assert.ok(!kept.refs.includes(r(6)));
 });
 
-test('임시 서버: 기관 서식 학습 영수증 · 같은 호출의 용지·쪽 번호·머리말 옮기기 뒤 예시 넣기가 따라간다 · id 로 준 dry_run·첨부 · 표 쪽 나눔 NONE 알림', { timeout: 300000 }, async (t) => {
+test('임시 서버: 기관 서식 학습 영수증 · 같은 호출의 용지·쪽 번호·머리말 옮기기 뒤 예시 넣기가 따라간다 · id 로 준 dry_run·첨부 · 표 쪽 나눔 NONE 은 경고 없이', { timeout: 300000 }, async (t) => {
   const srv = await startServer({ ai: 'mock', config: { experiments: { agencySkill: true } } });
   const m = await connectV3(srv, 'a');
   t.after(async () => { await m.close(); await srv.stop(); });
@@ -166,7 +166,7 @@ test('임시 서버: 기관 서식 학습 영수증 · 같은 호출의 용지·
   assert.doesNotMatch(targets, /편집 대상 0건/);
   assert.match(targets, new RegExp(`첨부 ${att.aid}`));
 
-  // 저장 뒤 표 쪽 나눔 NONE — 막지 않고 영수증에 바뀐 쪽 보는 길
+  // 저장 뒤 표 쪽 나눔 NONE — 막지 않고 경고도 하지 않는다([2026-12-25(9)] 사용자 결정. 그 전에는 '제목이 쪽 끝에 남는다'고 알렸다)
   const savedOps = await m.call('edit', { doc_id: d.id, request_id: rid, expected_attempt: 1, dry_run_id: dry.dry_run_id });
   assert.ok(!savedOps.failed?.length, JSON.stringify(savedOps).slice(0, 800));
   const pending = (await A(`${D}/proposals`)).filter((x) => x.status === 'pending').sort((a, b) => a.pid - b.pid);
@@ -175,5 +175,5 @@ test('임시 서버: 기관 서식 학습 영수증 · 같은 호출의 용지·
   assert.equal(cur.tables().length, 2, '두 뼈대가 모두 반영됐다');
   const key = cur.tables()[1].key;
   const r2 = await m.edit(d.id, [{ op: 'table_edit', table: key, ops: [{ op: 'table', page_break: 'NONE' }] }], { rid, attempt: 1 });
-  assert.match(JSON.stringify(r2.notes || []), /쪽 나눔을 NONE/);
+  assert.doesNotMatch(JSON.stringify(r2.notes || []), /쪽 나눔을 NONE|쪽 끝에 남/);
 });

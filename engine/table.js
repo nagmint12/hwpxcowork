@@ -173,10 +173,16 @@ export function numericColumns(rows, headerRows) {
 /** 글 한 줄의 대략 폭(em): 한글·한자 같은 넓은 글자 1, 빈칸 0.5, 숫자·영문·기호 0.55 */
 function lineEm(s) { let w = 0; for (const ch of s) w += ch === ' ' ? 0.5 : ch.codePointAt(0) >= 0x1100 ? 1 : 0.55; return w; }
 
+// [hwpx-cowork] 2026-12-25(9) 한 줄에서 끊지 않을 덩어리의 폭(em): 띄어쓰기로 나눈 덩어리 가운데 숫자·영문('1,553.57'·'R²')은 통째로, 한글이 든 것은 글자 사이에서도 줄이 바뀌므로 KO_CHUNK 자까지
+const KO = /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u4e00-\u9fff\uac00-\ud7a3]/; const KO_CHUNK = 3;
+const chunkEm = (s) => Math.max(0, ...s.split(/\s+/).map((w) => (KO.test(w) ? Math.min(KO_CHUNK, lineEm(w)) : lineEm(w))));
+
 /**
  * 열 너비(합 = total): 열마다 가장 긴 줄이 한 줄에 들어갈 폭(최소 minCol)을 바라고, 다 들어가면 그 비율로 나누며,
- * 모자라면 좁은 열('순서'·숫자 열)은 바라는 폭 그대로, 넓은 열은 남은 폭을 고르게 나눈다(긴 글 열만 여러 줄로 접힌다).
+ * 모자라면 좁은 열('순서'·숫자 열)은 바라는 폭 그대로, 넓은 열은 끊지 않을 덩어리의 폭을 먼저 받고 남은 폭을 칸 글의 평균 길이에 비례해 나눈다(긴 글 열만 여러 줄로 접힌다).
  * em = 칸 글자 크기(HWPUNIT), pad = 칸 안 여백 몫.
+ * [hwpx-cowork] 2026-12-25(9) 넓은 열끼리 똑같이 나누던 것을 바꿨다: 글 25자 열과 48자 열이 같은 폭이라 AI 가 너비를 손으로 고쳤다(운영 실험 52건의 보통 표 239개 중 28개).
+ * 그 표들과 표 꼴 표 290개로 견줌 — 줄 합 3,094 → 2,989, 숫자가 칸 안에서 끊긴 칸 143 → 122, 줄이 준 표 28 · 는 표 2(artifacts/mcp-exp-20261224/tools/width-candidates.mjs)
  */
 export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000 } = {}) {
   const nCols = Math.max(...rows.map((r) => r.length));
@@ -185,6 +191,7 @@ export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000
     return Math.max(minCol, Math.ceil(longest * em) + pad);
   });
   const sum = want.reduce((a, b) => a + b, 0);
+  const lines = (c) => rows.flatMap((r) => String(r[c] ?? '').split(CELL_LINE_SPLIT));
   let out;
   if (sum <= total) out = want.map((w) => Math.floor((w * total) / sum));
   else {
@@ -195,15 +202,42 @@ export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000
       if (!more.length) break;
       for (const c of more) fixed.add(c);
     }
-    out = want.map((w, c) => Math.floor(fixed.has(c) ? w : share));
+    const wide = want.map((_, c) => c).filter((c) => !fixed.has(c)); const room = share * wide.length;
+    const base = new Map(wide.map((c) => [c, Math.min(want[c], Math.max(minCol, Math.ceil(Math.max(0, ...lines(c).map(chunkEm)) * em) + pad))]));
+    const need = [...base.values()].reduce((a, b) => a + b, 0); const got = new Map();
+    if (need >= room) for (const c of wide) got.set(c, (base.get(c) * room) / need);   // 덩어리만으로도 모자라면 그 비율로
+    else {
+      const mean = new Map(wide.map((c) => [c, lines(c).reduce((a, s) => a + lineEm(s), 0) / rows.length || 0.01])); const all = [...mean.values()].reduce((a, b) => a + b, 0);
+      for (const c of wide) got.set(c, base.get(c) + ((room - need) * mean.get(c)) / all);
+      // 한 줄 폭보다 많이 받은 몫은 아직 모자란 열로
+      for (let k = 0; k < wide.length; k++) {
+        const over = wide.filter((c) => got.get(c) > want[c]); if (!over.length) break;
+        let spare = 0; for (const c of over) { spare += got.get(c) - want[c]; got.set(c, want[c]); }
+        const open = wide.filter((c) => got.get(c) < want[c]); for (const c of open.length ? open : wide) got.set(c, got.get(c) + spare / (open.length || wide.length));
+      }
+    }
+    out = want.map((w, c) => Math.floor(fixed.has(c) ? w : got.get(c)));
   }
   out[nCols - 1] = total - out.slice(0, -1).reduce((a, b) => a + b, 0);
   return out;
 }
 
+/** [hwpx-cowork] 2026-12-25(9) 여러 열에 걸친 병합(merges — 'r0c0:r0c5' 꼴들)에 든 칸의 글을 비운 사본: 가로로 합칠 제목·단위 행의 긴 글을 첫 열의 글로 세면 '번호' 열이 62mm 가 된다 */
+export function withoutSpans(rows, merges) {
+  const wide = (merges || []).map((s) => /^r(\d+)c(\d+):r(\d+)c(\d+)$/.exec(s)?.slice(1).map(Number)).filter((m) => m && m[3] > m[1]); if (!wide.length) return rows;
+  const out = rows.map((r) => r.slice()); for (const [r0, a, r1, b] of wide) for (let r = r0; r <= r1; r++) for (let c = a; c <= b; c++) if (out[r] && c < out[r].length) out[r][c] = '';
+  return out;
+}
+
+/** [hwpx-cowork] 2026-12-25(9) 열 너비를 widths 로 두었을 때 표의 줄 합(행마다 가장 긴 칸의 줄 수를 더한 어림 — 글 폭 셈은 columnWidths 와 같다) */
+export function tableLines(rows, widths, { em = 1000, pad = 1000 } = {}) {
+  return rows.reduce((n, r) => n + Math.max(1, ...r.map((t, c) => String(t ?? '').split(CELL_LINE_SPLIT).reduce((k, s) => k + Math.max(1, Math.ceil((lineEm(s) * em) / Math.max(1, widths[c] - pad))), 0))), 0);
+}
+
 /**
  * 새 표 XML(hp:tbl 하나). 모양 값은 style 에서 받는다.
  * @param {object} o { id, zOrder, rows: string[][], headerRows, width, style, textXml(글 → 인라인 XML), numbering('TABLE'|'NONE'), captionXml(hp:caption 요소 | '') }
+ *   merges = 만든 뒤 합칠 칸들('r0c0:r0c5' — 여기서는 합치지 않고 열 너비 셈에서만 뺀다)
  *   style: { tblAttrs: Map, pos, outMargin, inMargin, em(칸 글자 크기), cell(r, c, nRows, nCols, headerRows, { numeric }) → { borderFill, paraPr, styleId, charPr, vertAlign, margin, height, hasMargin, colPr?, colCharPr? } }
  * 열 너비는 글 길이에 맞춘다(columnWidths). 캡션은 한글 순서대로 outMargin 과 inMargin 사이.
  */
@@ -214,10 +248,10 @@ function scaleWidths(ws, width) {
   return out;
 }
 
-export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, numbering = 'NONE', captionXml = '' }) {
+export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, numbering = 'NONE', captionXml = '', merges = null }) {
   const nRows = rows.length; const nCols = Math.max(...rows.map((r) => r.length));
   // style.colWidths(본보기 표 열 폭 — like, 2026-11-20): 비율대로 표 폭에 맞춘다(합이 표 폭과 같게 끝 열에서 맞춤)
-  const widths = Array.isArray(style.colWidths) && style.colWidths.length === nCols ? scaleWidths(style.colWidths, width) : columnWidths(rows, width, { em: style.em || 1000 });
+  const widths = Array.isArray(style.colWidths) && style.colWidths.length === nCols ? scaleWidths(style.colWidths, width) : columnWidths(withoutSpans(rows, merges), width, { em: style.em || 1000 });   // merges = 만든 뒤 합칠 칸(너비 셈에만 쓴다)
   const numeric = numericColumns(rows, headerRows);
   const heights = []; const trs = [];
   for (let r = 0; r < nRows; r++) {

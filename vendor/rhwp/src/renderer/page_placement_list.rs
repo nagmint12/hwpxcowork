@@ -34,7 +34,7 @@ impl PlacedWrap {
     }
 
     /// 글 뒤·글 앞은 줄을 막지 않고 겹침 피하기에서 밀지도 밀리지도 않는다.
-    fn is_layered(self) -> bool {
+    pub(crate) fn is_layered(self) -> bool {
         matches!(self, Self::BehindText | Self::InFrontOfText)
     }
 
@@ -76,6 +76,21 @@ pub(crate) struct PlacedObject {
 crate::storage::clone_fields!(PlacedObject, {
     para_index, control_index, seq, z_order, wrap, para_flow, allow_overlap, horizontal, vertical, line, object_box
 });
+
+/// [hwpx-cowork] 2026-12-27 떠 있는 개체를 줄을 밀지 않는 꼴(글 뒤로)로 바꾼다 — 줄이 이미 그 개체를 피해 놓인 문단을 그리는 사본에만 쓴다. 문서의 값이 아니다.
+pub(crate) fn stop_pushing_lines(control: &mut Control) {
+    let common = match control {
+        Control::Table(table) => &mut table.common,
+        Control::Picture(picture) => &mut picture.common,
+        Control::Shape(shape) => shape.common_mut(),
+        Control::Equation(equation) => &mut equation.common,
+        Control::Form(form) => &mut form.common,
+        _ => return,
+    };
+    if !common.treat_as_char && common.text_wrap == TextWrap::TopAndBottom {
+        common.text_wrap = TextWrap::BehindText;
+    }
+}
 
 /// 놓을 개체(아직 목록에 없음)의 겹침 피하기 입력.
 #[derive(Debug, Clone, PartialEq)]
@@ -245,108 +260,6 @@ pub(crate) fn set_table_record_read(enabled: bool) {
     TABLE_RECORD_READ.with(|r| r.set(enabled));
 }
 
-pub(crate) fn table_record_read() -> bool {
-    TABLE_RECORD_READ.with(|r| r.get())
-}
-
-/// [hwpx-cowork] 2026-11-27 R8T7: 표 조각 기록에 남길 높이(단 상대 px). 쪽 나눔의 조각 높이는 흐름 몫이라, 본문을 통째로 담은
-/// 1×1 행 단위 쪽 조각(#7095 — `native_single_cell_rowbreak_page_fragment`)이 쪽 끝까지 닿으면 그 상자는 본문 끝 − 바깥 아래
-/// 여백 − 100HU 에서 닫힌다(그리기 `table_partial.rs` 의 같은 고정). 한/글 조각 높이도 그 상자다 —
-/// 한/글 2022 실측 A-00c6e8d7ec7c(회귀 20261103 splitCell): 0쪽 조각 61701HU = 그린 상자, 쪽 나눔 기록 61801HU(+100).
-pub(crate) fn table_fragment_record_height(
-    table: &crate::model::table::Table,
-    top: f64,
-    height: f64,
-    column_height: f64,
-    dpi: f64,
-) -> f64 {
-    if !crate::renderer::float_placement::native_single_cell_rowbreak_page_fragment(true, table) {
-        return height;
-    }
-    let pinned_bottom =
-        crate::renderer::float_placement::single_cell_page_fragment_bottom(table, column_height, dpi);
-    if top + height > pinned_bottom + 0.01 {
-        (pinned_bottom - top).max(0.0)
-    } else {
-        height
-    }
-}
-
-/// [hwpx-cowork] 2026-11-26 R7A: 그린 표 조각(본체 위끝·높이, 쪽 px)을 쪽 나눔 조각 기록과 견준다. 위끝이 8HU 넘게 다르고 읽기가
-/// 켜져 있으면 기록 위끝(쪽 px)을 돌려준다(그리기는 표를 그 자리에 놓는다). 높이는 세기만 한다.
-pub(crate) fn table_fragment_check(
-    fragment: &crate::renderer::pagination::TableFragmentRecord,
-    para_index: usize,
-    control_index: usize,
-    top: f64,
-    height: f64,
-    dpi: f64,
-) -> Option<f64> {
-    if !top.is_finite() || !height.is_finite() || dpi <= 0.0 {
-        return None;
-    }
-    let read = table_record_read();
-    let hu = |px: f64| (px * 7200.0 / dpi).round() as i32;
-    let dy = fragment.top_hu - hu(top);
-    let dh = fragment.height_hu - hu(height);
-    TABLE_STATS.with(|s| {
-        let mut stats = s.get();
-        stats.fragments += 1;
-        let top_bad = dy.abs() > RECORD_TOLERANCE_HU;
-        let height_bad = dh.abs() > RECORD_TOLERANCE_HU;
-        if top_bad {
-            stats.top_mismatches += 1;
-        }
-        if height_bad {
-            stats.height_mismatches += 1;
-        }
-        if top_bad || height_bad {
-            stats.max_delta_hu = stats.max_delta_hu.max(dy.abs()).max(dh.abs());
-            if stats.first.is_none() {
-                stats.first = Some((para_index, control_index, fragment.index, dy, dh));
-            }
-        }
-        if top_bad && read {
-            stats.reads += 1;
-        }
-        s.set(stats);
-    });
-    if !read {
-        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — table.record.table_read_disabled
-        crate::renderer::layout_trace_log::render_fallback("table.record.table_read_disabled", para_index);
-    }
-    (dy.abs() > RECORD_TOLERANCE_HU && read).then(|| crate::renderer::hwpunit_to_px(fragment.top_hu, dpi))
-}
-
-/// [hwpx-cowork] 2026-11-26 R7A: 그린 표의 차지 상자 원점(쪽 px)을 쪽 배치 목록 기록과 견준다(세기만).
-pub(crate) fn table_box_check(
-    record: &crate::renderer::pagination::PlacementRecord,
-    para_index: usize,
-    control_index: usize,
-    x: f64,
-    y: f64,
-    dpi: f64,
-) {
-    if !record.has_box || !x.is_finite() || !y.is_finite() || dpi <= 0.0 {
-        return;
-    }
-    let hu = |px: f64| (px * 7200.0 / dpi).round() as i32;
-    let dx = record.horizontal.start - hu(x);
-    let dy = record.vertical.start - hu(y);
-    TABLE_STATS.with(|s| {
-        let mut stats = s.get();
-        stats.boxes += 1;
-        if dx.abs() > RECORD_TOLERANCE_HU || dy.abs() > RECORD_TOLERANCE_HU {
-            stats.box_mismatches += 1;
-            stats.max_delta_hu = stats.max_delta_hu.max(dx.abs()).max(dy.abs());
-            if stats.first_box.is_none() {
-                stats.first_box = Some((para_index, control_index, dx, dy));
-            }
-        }
-        s.set(stats);
-    });
-}
-
 /// 기록 읽기를 켜고 끈다(끄면 그리기는 다시 계산한 자리를 쓰고 불일치만 센다 — 전후 비교용).
 pub(crate) fn set_record_read(enabled: bool) {
     RECORD_READ.with(|r| r.set(enabled));
@@ -447,14 +360,9 @@ impl PagePlacementList {
             .find(|e| e.para_index == para_index && e.control_index == control_index)
     }
 
-    /// 줄 조각이 피할 배제가 하나라도 있는가.
-    pub(crate) fn has_line_exclusions(&self) -> bool {
-        self.entries.iter().any(|e| e.line.is_some())
-    }
-
-    /// 기록과 줄 상자 겹침 대상(글 뒤/앞 제외)의 줄 조각 배제 — 앞 문단 개체 포함, 쪽 목록 차례.
+    /// 줄이 피하는 대상(글 뒤/앞 제외)의 줄 조각 배제 — 앞 문단 개체 포함, 쪽 목록 차례.
     /// [hwpx-cowork] 2026-11-30 K11b(줄 쪽 몫 — K9e 담당): 줄 조각이 읽는 차지 치수는 배치 기록의 차지 상자
-    /// ( 폭· 높이 = occupied_box — K11a `object_box`)다. 기록이 있으면 배제의 진행축 끝을 배치 y + 차지 높이로, 어울림의 가로
+    /// (폭·높이 = `object_box`)다. 기록이 있으면 배제의 진행축 끝을 배치 y + 차지 높이로, 어울림의 가로
     /// 끝을 배치 x + 차지 폭으로 읽는다(자리차지 띠는 단 전폭 — 가로는 그대로). 기록이 아직 없으면(같은 문단 안에서 방금 놓은 개체 —
     /// `fill_object_boxes` 는 문단 조판부호 차례 뒤에 채움) 놓은 자리 그대로.
     pub(crate) fn line_exclusions(&self) -> impl Iterator<Item = FrameExclusion> + '_ {
@@ -624,6 +532,16 @@ impl PagePlacementList {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-25 같은 개체의 다른 자리 기록이 있으면 번호를 비켜 둔다 — 한 쪽의 두 단에 나뉘어 놓인 표는 조각마다 줄을 막는다. 비켜 둔 번호는 그 문단에
+    /// 없는 부호 번호라 개체를 찾는 자리에서는 아무것도 가리키지 않는다.
+    pub(crate) fn set_aside(&mut self, para_index: usize, control_index: usize, vertical: &Range<i32>, horizontal: &Range<i32>) {
+        let taken = self.entries.iter().filter(|e| e.para_index == para_index && e.control_index >= usize::MAX / 2).count();
+        let found = self.entries.iter_mut().find(|e| e.para_index == para_index && e.control_index == control_index);
+        if let Some(found) = found.filter(|e| e.vertical != *vertical || e.horizontal != *horizontal) {
+            found.control_index = usize::MAX / 2 + taken;
+        }
+    }
+
     pub(crate) fn remove(&mut self, para_index: usize, control_index: usize) {
         self.entries
             .retain(|e| !(e.para_index == para_index && e.control_index == control_index));
@@ -694,7 +612,7 @@ mod tests {
             allow_overlap: false,
             horizontal: h.clone(),
             vertical: v.clone(),
-            line: Some(FrameExclusion { horizontal: h, vertical: v, policy: FrameExclusionPolicy::BothSides }),
+            line: Some(FrameExclusion { more: false, horizontal: h, vertical: v, policy: FrameExclusionPolicy::BothSides }),
             object_box: None,
         }
     }
@@ -783,38 +701,6 @@ mod tests {
         let mut c2 = candidate(2, 0, 0..10000, 1000..2000);
         c2.para_flow = false;
         assert_eq!(free.push_below_earlier(&c2, false), 1000);
-    }
-
-    /// [hwpx-cowork] 2026-11-26 R7A: 표 조각 기록 대조 — 8HU 안이면 같음, 넘으면 세고 읽기가 켜져 있을 때만 기록 위끝을 돌려준다.
-    #[test]
-    fn table_fragment_check_counts_and_reads_record_top() {
-        let dpi = 96.0;
-        let fragment = crate::renderer::pagination::TableFragmentRecord {
-            index: 0,
-            start_row: 0,
-            end_row: 2,
-            top_hu: 9920,
-            height_hu: 9000,
-            // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 기록에 행·칸 조각 칸이 더해짐(이 시험은 위끝·높이만 견준다).
-            ..Default::default()
-        };
-        reset_record_stats();
-        set_table_record_read(false);
-        // 같은 자리(0.1px 반올림 몫 안).
-        assert_eq!(table_fragment_check(&fragment, 1, 0, 9920.0 / 75.0 + 0.05, 120.0, dpi), None);
-        // 위끝 918HU 다름 — 읽기 끔이면 세기만.
-        assert_eq!(table_fragment_check(&fragment, 1, 0, 10838.0 / 75.0, 120.0, dpi), None);
-        let stats = table_record_stats();
-        assert_eq!((stats.fragments, stats.top_mismatches, stats.height_mismatches, stats.reads), (2, 1, 0, 0));
-        assert_eq!(stats.first, Some((1, 0, 0, -918, 0)));
-        // 읽기 켬이면 기록 위끝(px)을 돌려준다.
-        set_table_record_read(true);
-        let top = table_fragment_check(&fragment, 1, 0, 10838.0 / 75.0, 120.0, dpi).expect("기록 위끝");
-        assert!((top - 9920.0 / 75.0).abs() < 1e-9);
-        assert_eq!(table_record_stats().reads, 1);
-        // 기본값(켬, R8T9)으로 되돌린다 — 값은 스레드 전역이라 같은 시험 스레드의 다음 시험이 물려받는다.
-        set_table_record_read(true);
-        reset_record_stats();
     }
 
     /// 같은 문단의 앞 개체도 문서 순서로 앞이면 민다 — fl2-same-square-both: A 1980..9980, B 9980.

@@ -169,7 +169,7 @@ impl DocumentCore {
         // [hwpx-cowork] 2026-12-02 자르기 좌표(imgClip)의 기준 범위는 HWPX `imgDim` 이다(그리기가 쓰는 `crop_reference_size`
         // 와 같은 기준). 종전에는 원본 크기(orgSz)를 써서 둘이 다른 그림(한/글 저장본 1,694개 중 25개)에서 1mm 만 잘라도 그림의
         // 5%만 남고, 안 자른 그림에 '오른쪽 31.75mm 자름'이 보이며, [원래 그림으로]가 imgClip 을 그림 밖으로 보냈다
-        // (감사 `artifacts/menu-parity-20261202/audit/picture.md` D1, `picture-scripts/crop.mjs`). imgDim 이 없을 때만 종전대로.
+        // (`imgDim` 을 원본 크기로 본다). imgDim 이 없을 때만 종전대로.
         if pic.img_dim.0 > 0 && pic.img_dim.1 > 0 {
             return (
                 i32::try_from(pic.img_dim.0).unwrap_or(i32::MAX),
@@ -3116,8 +3116,12 @@ mod issue_1151_v2_tac_toggle_tests {
     // 한컴 native 는 wrap (다음 line). Stage 23 fix 첫 버전은 pic_y 결정이 pic_x wrap
     // 처리 전이라 wrap 후 line_top_y 가 갱신됐어도 pic_y 가 wrap 전 값 → 두 picture
     // 같은 위치 겹침. Fix: pic_y 결정을 pic_x 뒤로 옮김 (wrap 후 state 반영).
+    //
+    // [hwpx-cowork] 2026-12-27 줄 사이에는 줄 간격이 있다. 한/글 2022(12.0.0.3146): 빈 문서(10pt · 160%)의 떠 있는 표 문단에 같은 그림 둘 → 줄 1,848 · 19,458 = 그림 17,010 + 600.
+    // 이 시험의 문서에는 모양이 없어 글자가 900HU 이므로 간격은 540(7.2px)이다.
     #[test]
     fn v9_two_large_pictures_wrap_to_next_line() {
+        let spacing_px = 7.2;
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
         fn collect_image_bboxes(node: &RenderNode, out: &mut Vec<(f64, f64, f64, f64)>) {
             if matches!(node.node_type, RenderNodeType::Image(_)) {
@@ -3195,11 +3199,11 @@ mod issue_1151_v2_tac_toggle_tests {
         let (x1, y1, _, _) = images[0];
         let (x2, y2, _, _) = images[1];
 
-        // (A) 둘째 picture y 가 첫 picture y + pic_h 만큼 진행 (wrap)
+        // (A) 둘째 picture y 가 첫 picture y + pic_h + 줄 간격만큼 진행 (wrap)
         let y_diff = y2 - y1;
         assert!(
-            (y_diff - pic_h_px).abs() < 1.0,
-            "wrap: y_diff {:.2} ≈ pic_h {:.2} (한 picture height 만큼 진행) — got y1={}, y2={}",
+            (y_diff - pic_h_px - spacing_px).abs() < 1.0,
+            "wrap: y_diff {:.2} ≈ pic_h {:.2} + 줄 간격 (한 picture height 만큼 진행) — got y1={}, y2={}",
             y_diff,
             pic_h_px,
             y1,

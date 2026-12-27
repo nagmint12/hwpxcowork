@@ -1,69 +1,13 @@
-//! [hwpx-cowork] 칸 문단의 줄 구성(조합 + 칸 폭 재조판) 결과를 문단 **내용 지문**으로 기억한다(2026-11-18).
+//! [hwpx-cowork] 문단의 **내용 지문**(2026-11-18). 글·글자 모양·저장 줄이 같은 문단은 같은 폭에서 같은 줄 구성을 내므로, 조판의 기억들(`ListMemo`·문단 구성·저장 줄 투영)이 이것을 열쇠로 쓴다.
 //!
-//! 칸 하나에 글을 쳐 줄 수가 바뀌면 전체 쪽 나눔이 표의 모든 칸 문단을 다시 줄 나눔했다 — 측정이 두 번,
-//! 조판의 칸 유닛이 한 번, 그 뒤 쪽 나무가 또 한 번(1,936칸 표: 줄이 한 줄 늘 때마다 0.3초 안팎).
-//! 글·글자 모양·저장 줄과 측정 환경이 그대로인 문단은 같은 폭에서 같은 줄 구성을 내므로 이를 재사용한다.
-//!
-//! 안전장치는 세 겹이다.
-//! 1. 열쇠 = 문단의 모든 필드 지문(`fingerprint` — 필드를 빠짐없이 풀어 쓰므로 필드가 늘면 컴파일이 멈춘다)
-//!    + 폭·한 줄로 입력·dpi·저장 줄 정책·HWP5 여부. 주소가 아니라 내용이 열쇠라 문단이 옮겨지거나 사본이어도 맞다.
-//! 2. 기억하는 문단은 좁게: 개체·누름틀·번호 머리·탭이 없는 가로 글 문단만(그 밖은 늘 새로 계산).
-//! 3. 수명: 스타일 값이나 글꼴 측정 환경이 바뀌면 비운다. 보관할 사본의 수와 데이터 크기도 제한한다.
-//!    2026-11-18 에는 글 편집만 마무리하는 쪽 나눔에서만 남겼고, 2026-11-19 부터 구조·서식 편집의 쪽 나눔에도
-//!    남긴다(문단 나누기·그림 넣기·진하게 뒤에 바뀌지 않은 칸을 다시 줄 나눔하지 않는다 — 열쇠가 줄 구성의 입력을
-//!    모두 담는다). 검증 모드(`set_verify`)는 찾은 결과마다 새로 계산해 견준다.
+//! 지문은 문단의 모든 필드를 빠짐없이 풀어 쓴다 — 필드가 늘면 컴파일이 멈춘다. 주소가 아니라 내용이 열쇠라 문단이 옮겨지거나 사본이어도 맞다.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
 
 use super::ComposedParagraph;
 use crate::model::paragraph::{NumberingMarker, Paragraph};
-use crate::model::provenance::StoredGeometryPolicy;
 
-/// 한 문서가 기억하는 문단 수의 상한(넘으면 통째로 비우고 다시 채운다).
-const MAX_ENTRIES: usize = 60_000;
-// [hwpx-cowork] 긴 칸에 한 글자씩 넣더라도 연속된 모든 본문과 줄 사본을 누적하지 않는다.
-const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Key {
-    content: (u64, u64),
-    width: u64,
-    dpi: u64,
-    line_wrap: u8,
-    flags: u8,
-}
-
-#[derive(Default)]
-struct State {
-    /// 지난 쪽 나눔의 환경 표지(글꼴 측정 문맥·dpi 등). 달라지면 비운다.
-    environment: Option<u64>,
-    /// 다음 쪽 나눔 시작에서 비우지 않는다(미룬 글 편집의 마무리 한 번만).
-    keep_next_pass: bool,
-    // `Arc` 로 싸지 않는다 — 문서(`DocumentCore: Send`)가 쥐는 값이라 `ComposedParagraph: Send` 만 요구한다.
-    entries: HashMap<Key, ComposedParagraph>,
-    payload_bytes: usize,
-    hits: u64,
-    misses: u64,
-    /// 쪽 나눔 시작 횟수 · 그중 기억을 남긴 횟수 · 환경 표지가 달라 비운 횟수(진단).
-    passes: u64,
-    kept_passes: u64,
-    environment_changes: u64,
-    /// [hwpx-cowork] 검증 모드: 찾은 결과마다 새로 계산해 견준다(다르면 세고 새 결과를 쓴다).
-    verify: bool,
-    verify_checks: u64,
-    verify_mismatches: u64,
-}
-
-impl State {
-    fn clear_entries(&mut self) {
-        self.entries.clear();
-        self.payload_bytes = 0;
-    }
-}
-
-/// 보관하는 평문 문단의 키·값과 줄·런·글·프레임 데이터 크기(할당기 오버헤드 제외).
+/// 보관하는 평문 문단의 줄·런·글·프레임 데이터 크기(할당기 오버헤드 제외).
 /// 별도 복합 데이터를 소유하는 결과는 문서 수명으로 연장하지 않는다.
 fn payload_bytes(composed: &ComposedParagraph) -> Option<usize> {
     use std::mem::{size_of, size_of_val};
@@ -76,7 +20,7 @@ fn payload_bytes(composed: &ComposedParagraph) -> Option<usize> {
     {
         return None;
     }
-    let mut bytes = size_of::<(Key, ComposedParagraph)>() + size_of_val(composed.lines.as_slice());
+    let mut bytes = size_of::<ComposedParagraph>() + size_of_val(composed.lines.as_slice());
     for line in &composed.lines {
         bytes += size_of_val(line.runs.as_slice());
         for run in &line.runs {
@@ -95,196 +39,6 @@ fn payload_bytes(composed: &ComposedParagraph) -> Option<usize> {
             + frame.inline_table_heights.capacity() * size_of::<(usize, u32)>();
     }
     Some(bytes)
-}
-
-#[derive(Default)]
-pub(crate) struct CellComposeMemo {
-    state: Mutex<State>,
-}
-
-impl std::fmt::Debug for CellComposeMemo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (entries, hits, misses) = self.stats();
-        write!(
-            f,
-            "CellComposeMemo {{ entries: {entries}, hits: {hits}, misses: {misses} }}"
-        )
-    }
-}
-
-impl CellComposeMemo {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        // 기억은 파생값뿐이다 — 잠금이 오염됐어도(다른 스레드의 panic) 그대로 이어 쓴다.
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// 스타일·글꼴 측정 환경이 바뀜 — 모두 버린다.
-    pub(crate) fn invalidate(&self) {
-        let mut state = self.lock();
-        state.clear_entries();
-        state.keep_next_pass = false;
-    }
-
-    /// 다음 쪽 나눔 한 번은 비우지 않는다(그사이 바뀐 것이 미룬 글 편집뿐일 때만 부른다).
-    pub(crate) fn keep_for_next_pass(&self) {
-        self.lock().keep_next_pass = true;
-    }
-
-    /// 쪽 나눔 시작. 환경 표지가 달라졌거나 남기라는 표시가 없으면 비운다.
-    pub(crate) fn begin_pass(&self, environment: u64) {
-        let mut state = self.lock();
-        let keep = std::mem::take(&mut state.keep_next_pass);
-        let same_environment = state.environment == Some(environment);
-        state.passes += 1;
-        if !same_environment && state.environment.is_some() {
-            state.environment_changes += 1;
-        }
-        if keep && same_environment {
-            state.kept_passes += 1;
-        } else {
-            state.clear_entries();
-        }
-        state.environment = Some(environment);
-    }
-
-    /// (기억한 문단 수, 재사용 횟수, 새로 계산한 횟수)
-    pub(crate) fn stats(&self) -> (usize, u64, u64) {
-        let state = self.lock();
-        (state.entries.len(), state.hits, state.misses)
-    }
-
-    /// (쪽 나눔 시작 횟수, 그중 기억을 남긴 횟수, 환경 표지가 달라진 횟수)
-    pub(crate) fn pass_stats(&self) -> (u64, u64, u64) {
-        let state = self.lock();
-        (state.passes, state.kept_passes, state.environment_changes)
-    }
-
-    /// [hwpx-cowork] 검증 모드(시험·진단용): 찾은 결과마다 새로 계산해 견준다.
-    pub(crate) fn set_verify(&self, enabled: bool) {
-        self.lock().verify = enabled;
-    }
-
-    /// [hwpx-cowork] 2026-11-20 검증 모드인지 — 이 기억과 함께 쓰는 다른 재사용(쪽 나눔 한 번 안의 TAC 표 측정
-    /// `inline_table_frame::measure_tac_table_with_storage`)도 검증 모드에서는 새로 계산해 견준다.
-    pub(crate) fn verify_enabled(&self) -> bool {
-        self.lock().verify
-    }
-
-    /// [hwpx-cowork] 2026-11-20 함께 쓰는 재사용의 견줌 결과를 이 기억의 검증 수에 더한다(`verify_stats`).
-    pub(crate) fn record_verify(&self, same: bool) {
-        let mut state = self.lock();
-        state.verify_checks += 1;
-        if !same {
-            state.verify_mismatches += 1;
-        }
-    }
-
-    /// (검증 모드에서 견준 횟수, 그중 달랐던 횟수)
-    pub(crate) fn verify_stats(&self) -> (u64, u64) {
-        let state = self.lock();
-        (state.verify_checks, state.verify_mismatches)
-    }
-
-    /// 가로 글 칸 문단의 줄 구성. 기억할 수 있는 문단이고 같은 열쇠가 있으면 그 사본을, 아니면 `compute` 결과를 돌려준다.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn compose<E>(
-        &self,
-        para: &Paragraph,
-        width: f64,
-        cell_line_wrap: u8,
-        dpi: f64,
-        policy: StoredGeometryPolicy,
-        native_hwp5: bool,
-        compute: impl FnOnce() -> Result<ComposedParagraph, E>,
-    ) -> Result<ComposedParagraph, E> {
-        let Some(content) = fingerprint(para) else {
-            return compute();
-        };
-        if !width.is_finite() {
-            return compute();
-        }
-        let StoredGeometryPolicy {
-            preserve_hwp3_origins,
-            requires_realign,
-            hwpx_cell_geometry,
-            stored_rows_before_hancom_2020,
-        } = policy;
-        let key = Key {
-            content,
-            width: width.to_bits(),
-            dpi: dpi.to_bits(),
-            line_wrap: cell_line_wrap,
-            flags: u8::from(native_hwp5)
-                | u8::from(preserve_hwp3_origins) << 1
-                | u8::from(requires_realign) << 2
-                | u8::from(hwpx_cell_geometry) << 3
-                | u8::from(stored_rows_before_hancom_2020) << 4,
-        };
-        let (found, verify) = {
-            let mut state = self.lock();
-            let found = state.entries.get(&key).cloned();
-            if found.is_some() {
-                state.hits += 1;
-            }
-            (found, state.verify)
-        };
-        if let Some(found) = found {
-            if verify {
-                let fresh = compute()?;
-                let same = format!("{fresh:?}") == format!("{found:?}");
-                let mut state = self.lock();
-                state.verify_checks += 1;
-                if !same {
-                    state.verify_mismatches += 1;
-                }
-                return Ok(fresh);
-            }
-            return Ok(found);
-        }
-        // 계산하는 동안은 잠그지 않는다(중첩 호출·오래 걸리는 줄 나눔).
-        let composed = compute()?;
-        let mut state = self.lock();
-        state.misses += 1;
-        if let Some(bytes) = payload_bytes(&composed).filter(|bytes| *bytes <= MAX_PAYLOAD_BYTES) {
-            if state.entries.len() >= MAX_ENTRIES || state.payload_bytes + bytes > MAX_PAYLOAD_BYTES
-            {
-                state.clear_entries();
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) = state.entries.entry(key) {
-                slot.insert(composed.clone());
-                state.payload_bytes += bytes;
-            }
-        }
-        Ok(composed)
-    }
-}
-
-/// 기억이 없으면(`None`) 그대로 계산한다 — 호출부가 한 줄로 쓰게.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compose_cell_paragraph<E>(
-    memo: Option<&CellComposeMemo>,
-    para: &Paragraph,
-    width: f64,
-    cell_line_wrap: u8,
-    dpi: f64,
-    policy: StoredGeometryPolicy,
-    native_hwp5: bool,
-    compute: impl FnOnce() -> Result<ComposedParagraph, E>,
-) -> Result<ComposedParagraph, E> {
-    match memo {
-        Some(memo) => memo.compose(
-            para,
-            width,
-            cell_line_wrap,
-            dpi,
-            policy,
-            native_hwp5,
-            compute,
-        ),
-        None => compute(),
-    }
 }
 
 /// 두 개의 독립 64비트 상태를 한 번에 섞는 지문 해시(충돌 여유 128비트, 암호용 아님).
@@ -399,8 +153,6 @@ impl Hasher for Fingerprint {
 /// [hwpx-cowork] 지문을 쓰는 자리. 무엇을 기억하지 않을지와 저장 줄의 세로 좌표를 어떻게 읽을지가 다르다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FingerprintScope {
-    /// 칸 문단의 줄 구성(이 파일의 기억). 번호 머리·탭·영역 표지가 있는 문단은 기억하지 않는다.
-    Cell,
     /// [hwpx-cowork] 같은 폭에서 실제로 한 줄이었던 단순 영숫자 단어의 세로 조판만 비교한다.
     /// 호출자는 기존 줄 수·높이·여백도 대조하며 이 키로 글자나 그리기 결과를 재사용하지 않는다.
     MeasuredSingleLine,
@@ -422,11 +174,6 @@ pub(crate) enum FingerprintScope {
     /// (`compose_paragraph_for_metric_requests` 가 읽는 것)에서만 나오므로 문단 모양·스타일 번호와 줄의 좌표·높이·표시는 넣지
     /// 않는다 — 1,002쪽 문서 전체에 가운데 정렬을 주면 9,500 문단이 모두 새 문단이 되어 화면이 1.1~1.6초 멈췄다.
     MetricRequests,
-}
-
-/// 문단 내용 지문(칸 문단 줄 구성용). 기억하지 않는 문단(개체·누름틀·번호 머리·탭·특수 표지)은 `None`.
-fn fingerprint(para: &Paragraph) -> Option<(u64, u64)> {
-    paragraph_fingerprint(para, FingerprintScope::Cell)
 }
 
 /// 문단 내용 지문. 기억하지 않는 문단은 `None`(무엇이 해당하는지는 `scope` 가 정한다).
@@ -464,8 +211,7 @@ pub(crate) fn paragraph_fingerprint(
         layout_field_values,
         hwpx_axis_shift,
         layout_only_fill_lines,
-        source_line_seg_vertical_pos,
-        layout_rebased_body_axis,
+        file_vertical_pos: _, // 저장할 때만 읽는다
         layout_source_text_partition,
         layout_original_body_line: _,
         file_lines,
@@ -487,8 +233,7 @@ pub(crate) fn paragraph_fingerprint(
         stored_text_partition_dirty,
         cell_format_vpos_dirty,
         cell_vpos_reset,
-        stored_flow_shifted,
-        stored_flow_moved,
+        opened_seat: _,
         numbering_marker,
     } = para;
     // 개체·누름틀·동적 필드 값·원고지 격자가 있으면 어느 자리에서도 기억하지 않는다
@@ -529,8 +274,7 @@ pub(crate) fn paragraph_fingerprint(
         && line_segs.iter().all(|seg| {
             seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
         })
-        && !*layout_source_text_partition
-        && source_line_seg_vertical_pos.is_none();
+        && !*layout_source_text_partition;
     let vpos_base = if relative_vpos {
         line_segs[0].vertical_pos
     } else {
@@ -655,10 +399,6 @@ pub(crate) fn paragraph_fingerprint(
     fp.put(layout_float_band);
     fp.put(hwpx_axis_shift);
     fp.put(layout_only_fill_lines);
-    if scope != FingerprintScope::ListLines && !metrics {
-        fp.put(source_line_seg_vertical_pos);
-    }
-    fp.put(layout_rebased_body_axis);
     fp.put(layout_source_text_partition);
     fp.put(char_count_msb);
     // [hwpx-cowork] HWPX hp:p id는 저장용 문단 인스턴스 번호다. 쪼갠 빈 칸 여부를 가르는
@@ -676,8 +416,6 @@ pub(crate) fn paragraph_fingerprint(
     if !metrics {
         fp.put(cell_format_vpos_dirty);
         fp.put(cell_vpos_reset);
-        fp.put(stored_flow_shifted);
-        fp.put(stored_flow_moved);
     }
     // [hwpx-cowork] 2026-12-23 파일 줄과 못 읽은 개체는 새 표 조판만 읽는다. 드물어서 열쇠에 넣지 않고 기억하지 않는다.
     if scope == FingerprintScope::ListLines && (file_lines.is_some() || !unread_objects.is_empty()) {
@@ -862,6 +600,7 @@ pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
 mod tests {
     //! 계약 시험(합성 입력): 같은 내용·같은 폭이면 한 번만 계산하고, 내용·폭·정책이 달라지면 다시 계산하며,
     //! 기억하지 않는 문단은 늘 계산하고, 쪽 나눔 경계·환경 변화에서 비우는지. 조판 좌표는 다루지 않는다.
+    use crate::model::provenance::StoredGeometryPolicy;
     use super::*;
     use crate::model::control::Control;
     use crate::model::paragraph::LineSeg;
@@ -883,254 +622,17 @@ mod tests {
         out
     }
 
-    fn run(
-        memo: &CellComposeMemo,
-        p: &Paragraph,
-        width: f64,
-        calls: &std::cell::Cell<usize>,
-    ) -> u16 {
-        memo.compose::<std::convert::Infallible>(
-            p,
-            width,
-            0,
-            96.0,
-            StoredGeometryPolicy::default(),
-            false,
-            || {
-                calls.set(calls.get() + 1);
-                Ok(composed(calls.get()))
-            },
-        )
-        .map(|c| c.para_style_id)
-        .unwrap_or_else(|never| match never {})
-    }
-
+    /// 새 길의 칸 기억(`ListMemo`)도 글꼴을 등록하면 쪽 나눔 전에 비운다.
     #[test]
-    fn same_content_and_width_is_computed_once_even_for_a_different_object() {
-        let memo = CellComposeMemo::default();
-        let calls = std::cell::Cell::new(0);
-        let a = para("가나다");
-        let b = para("가나다");
-        assert_eq!(run(&memo, &a, 100.0, &calls), 1);
-        assert_eq!(run(&memo, &a, 100.0, &calls), 1);
-        assert_eq!(
-            run(&memo, &b, 100.0, &calls),
-            1,
-            "주소가 달라도 내용이 같으면 같은 결과"
-        );
-        assert_eq!(calls.get(), 1);
-        assert_eq!(memo.stats(), (1, 2, 1));
-    }
-
-    #[test]
-    fn any_content_or_argument_change_recomputes() {
-        let memo = CellComposeMemo::default();
-        let calls = std::cell::Cell::new(0);
-        let base = para("가나다");
-        run(&memo, &base, 100.0, &calls);
-        // 글
-        run(&memo, &para("가나라"), 100.0, &calls);
-        // 폭
-        run(&memo, &base, 101.0, &calls);
-        // 글자 모양
-        let mut shaped = para("가나다");
-        shaped
-            .char_shapes
-            .push(crate::model::paragraph::CharShapeRef {
-                start_pos: 0,
-                char_shape_id: 7,
-            });
-        run(&memo, &shaped, 100.0, &calls);
-        // 문단 모양
-        let mut styled = para("가나다");
-        styled.para_shape_id = 3;
-        run(&memo, &styled, 100.0, &calls);
-        // 저장 줄
-        let mut lined = para("가나다");
-        lined.line_segs.push(LineSeg {
-            line_height: 1200,
-            ..Default::default()
-        });
-        run(&memo, &lined, 100.0, &calls);
-        assert_eq!(calls.get(), 6);
-        // 정책·HWP5 여부·한 줄로 입력
-        let mut n = 0;
-        for (wrap, native, policy) in [
-            (1_u8, false, StoredGeometryPolicy::default()),
-            (0, true, StoredGeometryPolicy::default()),
-            (0, false, StoredGeometryPolicy::from(true)),
-        ] {
-            memo.compose::<std::convert::Infallible>(
-                &base,
-                100.0,
-                wrap,
-                96.0,
-                policy,
-                native,
-                || {
-                    n += 1;
-                    Ok(composed(0))
-                },
-            )
-            .unwrap_or_else(|never| match never {});
-        }
-        assert_eq!(n, 3);
-    }
-
-    #[test]
-    fn paragraphs_with_outside_state_are_never_remembered() {
-        let memo = CellComposeMemo::default();
-        let calls = std::cell::Cell::new(0);
-        let mut with_control = para("가나다");
-        with_control.controls.push(Control::Table(Box::default()));
-        let with_tab = para("가\t나");
-        let mut with_field_value = para("가나다");
-        with_field_value
-            .layout_field_values
-            .push((0, "3".to_string()));
-        for p in [&with_control, &with_tab, &with_field_value] {
-            run(&memo, p, 100.0, &calls);
-            run(&memo, p, 100.0, &calls);
-        }
-        assert_eq!(calls.get(), 6);
-        assert_eq!(memo.stats().0, 0);
-        assert!(fingerprint(&para("가나다")).is_some());
-        // 쪽 나눔이 번호를 정한 뒤의 보통 문단(번호 문단 아님)은 기억한다 — 번호 글이 붙은 문단만 뺀다.
-        let mut plain = para("가나다");
-        plain.numbering_marker = NumberingMarker::Absent;
-        assert!(fingerprint(&plain).is_some());
-        assert_ne!(fingerprint(&plain), fingerprint(&para("가나다")));
-        let mut numbered = para("가나다");
-        numbered.numbering_marker = NumberingMarker::Text("1.".to_string(), Default::default());
-        assert!(fingerprint(&numbered).is_none());
-    }
-
-    #[test]
-    fn cleared_at_pass_start_unless_kept_and_environment_is_unchanged() {
-        let memo = CellComposeMemo::default();
-        let calls = std::cell::Cell::new(0);
-        let p = para("가나다");
-        memo.begin_pass(1);
-        run(&memo, &p, 100.0, &calls);
-        // 보통 쪽 나눔: 비운다
-        memo.begin_pass(1);
-        assert_eq!(memo.stats().0, 0);
-        run(&memo, &p, 100.0, &calls);
-        // 미룬 글 편집의 마무리: 남긴다(한 번만)
-        memo.keep_for_next_pass();
-        memo.begin_pass(1);
-        assert_eq!(memo.stats().0, 1);
-        memo.begin_pass(1);
-        assert_eq!(memo.stats().0, 0);
-        run(&memo, &p, 100.0, &calls);
-        // 남기라고 했어도 환경이 달라졌으면 비운다
-        memo.keep_for_next_pass();
-        memo.begin_pass(2);
-        assert_eq!(memo.stats().0, 0);
-        run(&memo, &p, 100.0, &calls);
-        // 스타일을 다시 풀면 그 자리에서 비우고 남기라는 표시도 거둔다
-        memo.keep_for_next_pass();
-        memo.invalidate();
-        assert_eq!(memo.stats().0, 0);
-        run(&memo, &p, 100.0, &calls);
-        memo.begin_pass(2);
-        assert_eq!(memo.stats().0, 0);
-        assert_eq!(calls.get(), 5);
-    }
-
-    #[test]
-    fn long_edit_versions_do_not_accumulate_or_evict_for_an_oversized_result() {
-        let memo = CellComposeMemo::default();
-        let cache_version = |id, text_bytes| {
-            memo.compose::<std::convert::Infallible>(
-                &para(id),
-                100.0,
-                0,
-                96.0,
-                StoredGeometryPolicy::default(),
-                false,
-                || {
-                    let mut value = composed(0);
-                    value.lines[0].runs[0].text = "x".repeat(text_bytes);
-                    Ok(value)
-                },
-            )
-            .unwrap();
-        };
-        cache_version("a", MAX_PAYLOAD_BYTES / 2);
-        cache_version("ab", MAX_PAYLOAD_BYTES / 2);
-        assert_eq!(
-            memo.stats().0,
-            1,
-            "두 버전의 줄·글 사본 합이 문서 예산을 넘긴다"
-        );
-        let bytes = memo.lock().payload_bytes;
-        assert!(bytes > MAX_PAYLOAD_BYTES / 2 && bytes <= MAX_PAYLOAD_BYTES);
-        cache_version("abc", MAX_PAYLOAD_BYTES);
-        assert_eq!(memo.stats().0, 1);
-        assert_eq!(memo.lock().payload_bytes, bytes);
-        let calls = std::cell::Cell::new(0);
-        run(&memo, &para("ab"), 100.0, &calls);
-        assert_eq!(
-            calls.get(),
-            0,
-            "예산보다 큰 단일 결과는 이전 정상 항목을 밀어내지 않는다"
-        );
-        memo.invalidate();
-        assert_eq!(memo.lock().payload_bytes, 0);
-    }
-
-    fn document_with_cached_cell() -> crate::document_core::DocumentCore {
+    fn exact_font_registration_empties_the_list_memo_before_batch_pagination() {
         let mut core = crate::document_core::DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
-        let inserted = core.create_table_native(0, 0, 0, 2, 2).unwrap();
-        let table: serde_json::Value = serde_json::from_str(&inserted).unwrap();
-        let paragraph = table["paraIdx"].as_u64().unwrap() as usize;
-        let control = table["controlIdx"].as_u64().unwrap() as usize;
-        core.insert_text_in_cell_native(0, paragraph, control, 0, 0, 0, "가나다 ABC")
-            .unwrap();
-        assert!(core.cell_compose_memo.stats().0 > 0);
-        core
-    }
-
-    #[test]
-    fn exact_font_registration_invalidates_before_batch_pagination() {
-        let mut core = document_with_cached_cell();
-        let passes = core.cell_compose_memo.pass_stats().0;
+        core.create_table_native(0, 0, 0, 2, 2).unwrap();
+        assert!(core.list_memo.stats().entries > 0);
         core.begin_batch_native().unwrap();
-        core.register_exact_font_source_native(
-            0,
-            1,
-            include_bytes!("../../../tests/fixtures/fonts/RHWPExactKerningSmoke.ttf"),
-            0,
-        )
-        .unwrap();
-        assert_eq!(
-            core.cell_compose_memo.pass_stats().0,
-            passes,
-            "쪽 나눔 전이다"
-        );
-        assert_eq!(
-            core.cell_compose_memo.stats().0,
-            0,
-            "이전 글꼴로 만든 줄을 쓰지 않는다"
-        );
+        let font = include_bytes!("../../../tests/fixtures/fonts/RHWPExactKerningSmoke.ttf");
+        core.register_exact_font_source_native(0, 1, font, 0).unwrap();
+        assert_eq!(core.list_memo.stats().entries, 0);
     }
 
-    #[cfg(feature = "pdf-import")]
-    #[test]
-    fn budgeted_pagination_does_not_use_the_editors_cached_copies() {
-        use crate::parser::pdf::allocation::Allocation;
-        use pdf_oxide::import_limits::ImportBudget;
-        let mut core = document_with_cached_cell();
-        let stats = core.cell_compose_memo.stats();
-        core.mark_all_sections_dirty();
-        let budget = ImportBudget::new(Default::default()).unwrap();
-        core.paginate_with_storage(&Allocation(&budget)).unwrap();
-        assert_eq!(core.cell_compose_memo.stats(), stats);
-        assert!(
-            budget.decoded_bytes() > 0,
-            "측정과 조판이 요청 예산을 사용한다"
-        );
-    }
 }

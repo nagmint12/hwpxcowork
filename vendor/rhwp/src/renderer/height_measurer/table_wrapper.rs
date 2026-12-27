@@ -78,25 +78,6 @@ pub(super) fn wrapper_owns_row_fragment_frame(table: &Table, styles: &ResolvedSt
             .any(|zone| has_border(zone.border_fill_id))
 }
 
-impl super::MeasuredTable {
-    /// 측정에서 확정한 펼침 깊이를 따라가며 행 컷의 실제 소유 표를 돌려준다.
-    /// 분할기가 모양만 보고 다시 펼치면 테두리·채움을 가진 부모의 행을 잃는다.
-    pub(crate) fn row_geometry_table<'a>(&self, table: &'a Table) -> &'a Table {
-        let mut owner = table;
-        for _ in 0..self.unwrapped_table_depth {
-            let [cell] = owner.cells.as_slice() else {
-                panic!("측정에서 펼친 표의 단일 셀 소유 구조가 변경됨");
-            };
-            let [paragraph] = cell.paragraphs.as_slice() else {
-                panic!("측정에서 펼친 표의 단일 문단 소유 구조가 변경됨");
-            };
-            owner = sole_nested_table_in_paragraph(paragraph)
-                .expect("측정에서 펼친 표의 유일한 자식이 유지되어야 함");
-        }
-        owner
-    }
-}
-
 /// 표 하나와 배치 상자가 없는 마커만 있는 문단의 유일한 자식을 반환한다.
 /// 1×1 모양만으로 여러 자식이나 다른 개체의 소유권을 버리지 않는다.
 pub(crate) fn sole_nested_table_in_paragraph(
@@ -113,53 +94,6 @@ pub(crate) fn sole_nested_table_in_paragraph(
         }
     }
     child
-}
-
-/// 저장 줄 없는 단일 TAC 호스트의 기본 글자 줄이 자식 상자와 같은 원점을 소유하는지 확인한다.
-/// 부모 선언 높이가 자식 본체·바깥 여백·부모 안 여백의 합과 정확히 닫히면 별도 빈 줄은 없다.
-/// 누름틀 같은 폭 없는 마커는 이 상자를 늘리지 않는다. 실제 저장 줄·본문·다른 개체나
-/// 독립 세로 정렬 공간이 있으면 기존 줄 점유를 유지한다. 선언 높이로 성장한 내용을 자르지 않는다.
-pub(crate) fn unstored_tac_wrapper_shares_anchor_line(
-    table: &Table,
-    cell: &crate::model::table::Cell,
-) -> bool {
-    let [paragraph] = cell.paragraphs.as_slice() else {
-        return false;
-    };
-    let Some(child) = sole_nested_table_in_paragraph(paragraph) else {
-        return false;
-    };
-    if table.row_count != 1
-        || table.col_count != 1
-        || table.cells.len() != 1
-        || cell.row != 0
-        || cell.col != 0
-        || cell.row_span != 1
-        || cell.col_span != 1
-        || cell.text_direction != 0
-        || cell.vertical_align != crate::model::table::VerticalAlign::Top
-        || !paragraph.text.is_empty()
-        || !crate::renderer::para_has_no_stored_line_segs(paragraph)
-        || paragraph.stored_text_partition_is_dirty()
-        || paragraph.cell_format_vpos_dirty
-        || !child.common.treat_as_char
-        || table.caption.is_some()
-        || child.caption.is_some()
-    {
-        return false;
-    }
-    let padding = cell.effective_padding(&table.padding);
-    let components = [
-        signed_hwpunit(child.common.height),
-        i32::from(child.outer_margin_top),
-        i32::from(child.outer_margin_bottom),
-        i32::from(padding.top),
-        i32::from(padding.bottom),
-    ];
-    components[0] > 0
-        && components.iter().all(|&height| height >= 0)
-        && i64::from(signed_hwpunit(table.common.height))
-            == components.into_iter().map(i64::from).sum::<i64>()
 }
 
 /// 흐름 제한이 없는 문단 기준 표는 셀 안여백·세로 정렬과 독립된 개체다.
@@ -218,7 +152,6 @@ pub(crate) struct TableWrapperVerticalFrame {
     pub(crate) child_top: f64,
     child_bottom: f64,
     minimum: f64,
-    independent_frame_height: Option<f64>,
 }
 
 impl TableWrapperVerticalFrame {
@@ -228,7 +161,6 @@ impl TableWrapperVerticalFrame {
                 child_top: hwpunit_to_px(signed_hwpunit(nested.common.vertical_offset), dpi),
                 child_bottom: 0.0,
                 minimum: height,
-                independent_frame_height: Some(height),
             };
         }
         let cell = &table.cells[0];
@@ -244,38 +176,12 @@ impl TableWrapperVerticalFrame {
             } else {
                 0.0
             },
-            independent_frame_height: None,
         }
-    }
-
-    pub(crate) fn unrestricted(&self) -> bool {
-        self.independent_frame_height.is_some()
     }
 
     pub(crate) fn height(&self, child_height: f64) -> f64 {
         (self.child_top + child_height + self.child_bottom).max(self.minimum)
     }
 
-    pub(crate) fn border_height(&self, child_height: f64) -> f64 {
-        self.independent_frame_height
-            .unwrap_or_else(|| self.height(child_height))
-    }
 }
 
-/// 통째 배치는 측정·분할 후 통째 확정에서도 동일한 외곽 프레임을 소비한다.
-/// 재조판 HWPX는 기존 측정 높이를 쓰며 독립 자식 프레임은 자기 계약을 유지한다.
-pub(crate) fn whole_table_frame_height(
-    table: &Table,
-    measured: f64,
-    dpi: f64,
-    native_hwp5: bool,
-    styles: &ResolvedStyleSet,
-) -> f64 {
-    let independent = super::transparent_table_wrapper_child(table, styles)
-        .is_some_and(|nested| unrestricted_wrapper_frame(table, nested, dpi).is_some());
-    if native_hwp5 || independent {
-        super::unwrapped_table_whole_height(table, measured, dpi, styles)
-    } else {
-        measured
-    }
-}

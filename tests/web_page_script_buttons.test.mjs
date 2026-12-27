@@ -52,6 +52,34 @@ test('단추 글이 단추 안 블록에 든 꼴도 그 글(파일 이름)을 �
   assert.equal(by["fileDown('5')"].name, '5', '그림 단추 옆 다른 칸의 글은 이름으로 잡지 않는다');
 });
 
+// [2026-12-24] 운영 my1l7xlh3e43f3: 정부 누리집(같은 게시판 도구를 쓰는 소방청·인사혁신처)의 단추가 파일 주소와 '횟수' 주소를 함께 넘기는데 횟수 주소만 후보로 주어
+// .hwpx 받기가 세 번 모두 JSON({"status":"success","count":58})으로 실패했다. 페이지 꼴은 그 단추 그대로(주소는 가상)
+test('파일 주소와 횟수 주소를 함께 넘기는 단추는 파일 주소를 후보로 준다', () => {
+  const button = (path, id, name) => `<li class="file"><a href="javascript:Board_boardDownload(' ${path} ;jsessionid=Ab1.node12','/board/ajax/file/downloadCount.do;jsessionid=Ab1.node12?fileId=${id} ','1');" target="_self">
+      <span class="fileOnm">${name}</span>&nbsp;<span id="download1" class="count_download">다운로드\t\t122 회</span></a></li>`;
+  const long = '자율기구(건강안전정책담당관) 2026년 하반기 운영계획.hwpx';
+  const r = links(`<html><body><ul>${button('/board/file/bbs_22/621472/FILE_18950/2023082611093108170', 'FILE_18950', '특별사법경찰 운영계획.hwpx')}${button('/board/file/bbs_22/621473/FILE_18951/2023082611093108171', 'FILE_18951', long)}</ul></body></html>`);
+  assert.deepEqual(r.links, [
+    { name: '특별사법경찰 운영계획.hwpx', url: 'https://example.org/board/file/bbs_22/621472/FILE_18950/2023082611093108170;jsessionid=Ab1.node12' },
+    { name: long, url: 'https://example.org/board/file/bbs_22/621473/FILE_18951/2023082611093108171;jsessionid=Ab1.node12' },
+  ], '횟수 주소는 후보에 없고, 이름은 횟수 글을 뺀 파일 이름');
+  // 횟수 주소가 앞에 와도, 파일 이름에 count·hit 가 들어 있어도 파일 주소다
+  for (const file of ['/files/discount-plan.hwpx', '/files/account.pdf', '/files/white-paper.hwpx', '/files/plan.hwpx']) {
+    const one = links(`<html><body><a href="#" onclick="fileDownload('/ajax/downloadCount.do?fileId=1','${file}')">받기</a></body></html>`);
+    assert.deepEqual(one.links.map((l) => l.url), [`https://example.org${file}`], file);
+  }
+  // 횟수 주소가 짝이 아니거나 인자가 경로 조각 + 파일 번호면 예전처럼(주소를 짐작해 만들지 않는다)
+  const other = links(`<html><body><a href="#" onclick="fn_fileDown('/cmm/fms/','FILE_01','0')">받기</a><a href="#" onclick="goDownload('/board/123','FILE_02')">받기</a></body></html>`);
+  assert.deepEqual(other.links.map((l) => l.url), [undefined, undefined]);
+  assert.equal(other.links[0].script, "fn_fileDown('/cmm/fms/','FILE_01','0')");
+});
+
+test('확장자 없는 down.do 도 내려받기 주소다 — 내려받기 안내 페이지·이름이 비슷한 주소는 아니다', () => {
+  const r = links(`<html><body><strong>중점관리 대상품목 지정 운영계획.hwpx</strong><a href="./down.do?brd_id=rgn0003&amp;seq=45776&amp;file_seq=1" class="bbs_icon_filedown">다운받기</a>
+    <a href="/guide/download/how.do">내려받기 안내</a><a href="/markdown.do">글쓰기 도움말</a><a href="/countdown.php">행사</a></body></html>`);
+  assert.deepEqual(r.links, [{ name: '다운받기', url: 'https://example.org/board/down.do?brd_id=rgn0003&seq=45776&file_seq=1' }]);
+});
+
 test('꼬아 만든 2MB 페이지(긴 이름 사슬·닫히지 않은 호출)도 1초 안에 끝난다', () => {
   const wrap = (inner) => '<html><body>' + Array.from({ length: 500 }, () => `<a href="#" onclick="${inner}">x</a>`).join('') + '</body></html>';
   for (const inner of ['a.'.repeat(2000) + 'a', 'abc'.repeat(1300), "f('".repeat(1300), 'f(' + 'a '.repeat(1900), 'a.'.repeat(1000) + 'b(' + "'x'".repeat(300)]) {

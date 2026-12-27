@@ -5,14 +5,14 @@ use super::facts::*;
 use super::*;
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
-use crate::model::table::Table;
+use crate::model::table::{Cell, Table};
 use crate::model::Padding;
 use crate::renderer::composer::build_line::{
     fill_rows, list_fill_supported, FillFrom, FillOptions, FillStep, RowsEnd,
 };
 use crate::renderer::composer::caption_height_px_in_context;
 use crate::renderer::layout_frame::{FrameLineGrid, LayoutFrame, PhysicalRow};
-use crate::renderer::line_pieces::{empty_anchor_line_stays, AnchorList, CarveRecord};
+use crate::renderer::line_pieces::{record_anchor_line_stays, AnchorList, CarveRecord};
 use crate::renderer::object_alignment::table_box_hu;
 use crate::renderer::page_placement_list::control_common;
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -36,8 +36,9 @@ pub(crate) struct ListCx<'a> {
     pub depth: u8,
 }
 
-/// 안쪽 표 깊이의 한계(바깥 표 = 0) — `lane` 이 정한 것과 같다.
-pub(super) const MAX_DEPTH: u8 = 16;
+/// 안쪽 표 깊이의 한계(바깥 표 = 0). 넘는 표는 빈 틀이다([`stand_in`]). 한/글 2022 는 60겹도 그리지만, wasm 스택(1MB)이 개발 빌드에서 40겹은 견디고 60겹에서
+/// 넘쳐 엔진이 통째로 멈춘다(`sheets/broken/out/deep{40,60}.hwp`). 견본 문서 2,422개에는 16겹을 넘는 표가 없다.
+pub(super) const MAX_DEPTH: u8 = 32;
 
 /// 바깥 여백·캡션을 뺀 A 로 표 조각을 짜고 차지 상자를 낸다. 본문과 칸이 함께 쓴다.
 pub(crate) fn lay_table(
@@ -176,7 +177,7 @@ fn lay_caption(cx: &ListCx<'_>, table: &Table, width: Hu) -> LaidCaption {
     let env = EngineList::new(cx, &caption.paragraphs, host, false);
     // 저장된 틀 폭(`lastWidth`)이 지금 폭과 다르면 캡션 목록의 저장 줄을 통째로 버린다(한/글 2022 실측 `stored7` K05).
     let same = caption.max_width == caption.frame_width_hu(width.max(0) as u32, &margins);
-    match finished_caption((EngineList { stored: same, ..env }).run(host, None)) {
+    match finished_list((EngineList { stored: same, ..env }).run(host, None)) {
         Some(list) => LaidCaption {
             h: list.used,
             list: Some(Arc::new(list)),
@@ -194,17 +195,15 @@ pub(crate) fn caption_list(cx: &ListCx<'_>, table: &Table, spec: &TableSpec) -> 
     lay_caption(cx, table, spec.col_edges.last().copied().unwrap_or(0)).list
 }
 
-/// 끝까지 짠 캡션 목록. 줄 층이 못 짓는 문단이면 조용히 `None` 이고, 고리가 스스로 멈춘 것(`Halt::ALL`)이나 한도가 없는데도 덜 짠 것은 새 길의
+/// 끝까지 짠 목록(캡션·글상자). 줄 층이 못 짓는 문단이면 조용히 `None` 이고, 고리가 스스로 멈춘 것(`Halt::ALL`)이나 한도가 없는데도 덜 짠 것은 새 길의
 /// 잘못이라 0 이어야 하는 셈에 올린다 — 옛 셈의 높이로 덮여도 드러나게.
-pub(super) fn finished_caption(laid: Result<ListOut, Halt>) -> Option<ListPiece> {
+pub(super) fn finished_list(laid: Result<ListOut, Halt>) -> Option<ListPiece> {
     let halt = match laid {
         Ok(ListOut::Done(list)) => return Some(list),
         Ok(ListOut::More(..) | ListOut::Nothing) => Halt::LIST_STALLED,
         Err(halt) => halt,
     };
-    if Halt::ALL.contains(&halt) {
-        tally(halt.0);
-    }
+    halted(halt);
     None
 }
 
@@ -225,6 +224,13 @@ impl CellLayer for EngineCells<'_> {
         let c = self.table.cells.get(cell as usize).ok_or(Halt("grid"))?;
         let pad = cell_padding(c, self.table);
         let pad_v = self.spec.cells[cell as usize].pad_v;
+        // [hwpx-cowork] 2026-12-27 세로쓰기 칸은 행 고리에서 짜지 않는다 — 글이 몇 자든 행 높이에는 첫 줄의 높이만 들고(한/글 2022 기록 7호출 모두 1,100 + 위아래 여백), 글은 행 높이가 정해진 뒤
+        // 그 높이를 줄 폭으로 삼아 앉는다(그리기의 `layout_vertical_cell_text`).
+        if c.text_direction != 0 {
+            let line = c.paragraphs.first().and_then(|para| para.line_segs.first());
+            let content_h = line.map_or(0, |line| line.line_height) + pad_v;
+            return Ok(CellOut { ret: ListRet::Done, content_h, list: None, next: None });
+        }
         let limit = budget.map(|b| (b - pad_v).max(0));
         let fresh = !slot.has(RESUMED);
         let host = ListHost {
@@ -304,6 +310,21 @@ pub(crate) fn layout_paragraphs(
         return Err(Halt("empty_cell"));
     }
     EngineList::new(cx, paragraphs, host, no_soft_wrap).run(host, carry)
+}
+
+/// [hwpx-cowork] 2026-12-26 저장 줄을 받을지를 부르는 쪽이 정하는 [`layout_paragraphs`](글만 든 글상자 — `linked::lay_box_lines`).
+pub(super) fn layout_paragraphs_from(
+    cx: &ListCx<'_>,
+    paragraphs: &[Paragraph],
+    host: ListHost,
+    stored: bool,
+    carry: Option<&ListCarry>,
+) -> Result<ListOut, Halt> {
+    if paragraphs.is_empty() {
+        return Err(Halt("empty_cell"));
+    }
+    let env = EngineList::new(cx, paragraphs, host, false);
+    EngineList { stored, ..env }.run(host, carry)
 }
 
 // ── 문단 목록 ────────────────────────────────
@@ -425,7 +446,9 @@ impl<'a> EngineList<'a> {
             depth: self.cx.depth + 1,
             ..*self.cx
         };
-        lay_table(&cx, table, &table_spec(table, cx.styles)?, carry, a, force)
+        let laid = table_spec(table, cx.styles).and_then(|spec| lay_table(&cx, table, &spec, carry, a, force));
+        // 안쪽 표 하나가 멈췄다고 바깥 표까지 잃지 않는다.
+        Ok(laid.unwrap_or_else(|halt| stand_in(cx, table, halt).1))
     }
 
     /// 줄을 깎고 짓는 틀. 막는 개체의 글 흐름은 기록에 없어 원래 개체에서 읽는다.
@@ -455,12 +478,7 @@ impl<'a> EngineList<'a> {
                 continue;
             };
             let own = (blocker.key.para == para).then_some(usize::from(blocker.key.control));
-            // 앞 문단에서 연 필드를 닫는 부호도 빈 앵커 줄의 허용 묶음 밖이다(공개 문서 `issue8060` 의 칸 셋).
-            let closes_field = !p.orphan_field_ends.is_empty();
-            if line == 0
-                && !closes_field
-                && empty_anchor_line_stays(p, own, cx.styles, anchor_list)
-            {
+            if line == 0 && record_anchor_line_stays(p, own, cx.styles, anchor_list) {
                 frame.empty_anchor_exclusion = Some(frame.blockers.len());
             }
             frame.blockers.push(record);
@@ -740,56 +758,49 @@ impl ListEnv for EngineList<'_> {
 }
 
 // ── 측정 ─────────────────────────────────────────────────────────
-/// 새 길로 가는 표의 측정 — 길, 바뀌지 않는 입력, 한도 없이 짠 기록.
+/// 표 하나의 측정 — 바뀌지 않는 입력과 한도 없이 짠 기록.
 #[derive(Debug)]
 pub(crate) struct Measured {
-    pub route: TableRoute,
     pub spec: Arc<TableSpec>,
     pub whole: Arc<WholeTable>,
 }
 
-/// 구역 측정의 들머리. 길을 정하고, 새 길이면 표 전체를 한도 없이 짜 본다 — 다 짜지면 뒤 단계에서 다시 거절하지 않는다.
-pub(crate) fn measure(
-    cx: &ListCx<'_>,
-    host: &Paragraph,
-    control: usize,
-    table: &Table,
-    scope: RouteScope<'_>,
-) -> Result<Measured, Reason> {
-    let route = decide(host, control, table, scope);
-    if let TableRoute::Legacy(reason) = route {
-        return Err(reason);
-    }
-    // 아직 짜지 못하는 칸. 그 단계의 커밋이 하나씩 뗀다.
-    if let Some(name) = unsupported(table) {
-        return Err(reason(name));
-    }
-    let spec = table_spec(table, cx.styles).map_err(halted)?;
-    let shape = TableShape::of(table);
-    match lay_table(cx, table, &spec, None, None, false).map_err(halted)? {
-        TableOut::Placed { w, h, table, .. } => Ok(Measured {
-            route,
-            spec: Arc::new(spec),
-            whole: Arc::new(WholeTable { table, size: (w, h), shape }),
-        }),
-        TableOut::NoFit => Err(halted(Halt::PIECE_STALLED)),
-    }
+/// 표 하나를 한도 없이 짠다. 어디에 놓이는지는 묻지 않는다.
+pub(crate) fn measure(cx: &ListCx<'_>, table: &Table) -> Measured {
+    let laid = table_spec(table, cx.styles).and_then(|spec| Ok((lay_table(cx, table, &spec, None, None, false)?, spec)));
+    let (spec, out) = match laid {
+        Ok((out @ TableOut::Placed { .. }, spec)) => (spec, out),
+        Ok((TableOut::NoFit, _)) => stand_in(*cx, table, Halt::PIECE_STALLED),
+        Err(halt) => stand_in(*cx, table, halt),
+    };
+    let TableOut::Placed { w, h, table: made, .. } = out else { unreachable!("한도 없이 짠 표") };
+    let whole = WholeTable { table: made, size: (w, h), setup: ListSetup::of(cx), shape: TableShape::of(table) };
+    Measured { spec: Arc::new(spec), whole: Arc::new(whole) }
 }
 
-/// 종류 비트를 모두 켜도 이 고리가 아직 못 짜는 칸의 까닭(안쪽 표와 캡션 안의 표까지): 세로쓰기 칸과 2단 이상 칸.
-pub(super) fn unsupported(table: &Table) -> Option<&'static str> {
-    let cell = table.cells.iter().find_map(|cell| {
-        if cell.text_direction != 0 {
-            return Some("vertical_cell");
+/// 짜다가 스스로 멈춘 표 대신 두는 빈 틀(선언 크기, 빈 칸 하나). 여기 오면 조판의 잘못이라 셈에 남긴다([`halted`]). 문서는 열리고 글은 문서에 그대로 있다.
+fn stand_in(cx: ListCx<'_>, table: &Table, halt: Halt) -> (TableSpec, TableOut) {
+    struct Blank;
+    impl CellLayer for Blank {
+        fn lay(&mut self, _: u32, _: &Slot, _: Option<Hu>, _: Option<&ListCarry>) -> Result<CellOut, Halt> {
+            Ok(CellOut { ret: ListRet::Done, content_h: 0, list: None, next: None })
         }
-        cell.paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .find_map(|control| match control {
-                Control::ColumnDef(def) if def.column_count > 1 => Some("cell_columns"),
-                Control::Table(inner) => unsupported(inner),
-                _ => None,
-            })
-    });
-    cell.or_else(|| super::lane::caption_tables(table).find_map(unsupported))
+    }
+    halted(halt);
+    let one = Table {
+        row_count: 1,
+        col_count: 1,
+        cell_spacing: 0,
+        cells: vec![Cell::new_empty(0, 0, table.common.width, table.common.height, table.border_fill_id)],
+        common: table.common.clone(),
+        border_fill_id: table.border_fill_id,
+        outer_margin_left: table.outer_margin_left,
+        outer_margin_right: table.outer_margin_right,
+        outer_margin_top: table.outer_margin_top,
+        outer_margin_bottom: table.outer_margin_bottom,
+        ..Default::default()
+    };
+    let laid = table_spec(&one, cx.styles).and_then(|spec| Ok((lay_table_with(&cx, &one, &spec, None, None, false, &mut Blank)?, spec)));
+    let (out, spec) = laid.expect("한 칸 빈 표");
+    (spec, out)
 }

@@ -39,6 +39,7 @@
 import crypto from 'node:crypto';
 import { masterTextChanges } from '../engine/master-text.js';
 import { HwpxDoc } from '../engine/doc.js';
+import { TextBatch } from '../engine/text-batch.js';
 import { charOps, merge3, planBody, joinPlan, splitPoints, renewed } from '../engine/diff.js';
 import { ServiceError, remapProposalStyleIds } from './service.js';
 import * as MT from './memotext.js';
@@ -896,9 +897,52 @@ export class LiveEditor {
     this.service = service; this.crs = crs;
     // (2026-11-03) 변경 추적 문서의 큰 지우기·넣기를 엔진 묶음 함수로(구역 한 번 다시 읽기 — 하나씩 한 것과 같은 결과). 시험이 끄고 견준다
     this.batch = true;
+    this.textStats = { batched: 0, single: 0, commits: 0 };   // 2026-12-27 _applyTexts 가 한꺼번에·하나씩 한 문단 수(시험이 본다)
     // (2026-11-04) 창마다 편집기 문서가 가진 메모 id(문서·사람·창 → { loaded, ids, at }) — 밀어 넣은 뒤 편집기 문서 = 보낸 문서라 그 메모로 둔다.
     // 메모리에만(서버를 다시 띄우면 첫 밀어 넣기가 연 판의 기록 파일에서 다시 센다)
     this.memoKnown = new Map();
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-27 여러 문단의 글 적용(문단 수 그대로): items [{ ref, target }] 를 svc.applyLiveText 로 차례로 한 것과 같은 문서로 만든다.
+   * 문단마다 구역을 다시 읽지 않게 engine/text-batch.js 로 모아 한꺼번에 쓴다 — 규칙은 applyLiveText 그대로(문단 하나만 든 작은 문서에서 부른다).
+   * 묶을 수 없는 문단(메모·개체가 든 문단, 남의 변경과 얽힌 문단 등)은 예전처럼 하나씩: 변경이 남지 않는 '고친 글만'은 묶음 뒤에 몰아서,
+   * 변경이 남는 방식은 변경 번호가 같은 차례로 매겨지게 그 자리에서(앞에 모은 것을 먼저 쓴다). 30ms 마다 이벤트 루프에 차례를 내준다.
+   */
+  async _applyTexts(ctx, items, by, tick = () => {}) {
+    const svc = this.service; const { doc, meta } = ctx;
+    const one = async (e) => { svc.applyLiveText(ctx, e.ref, e.target, by); await turn(); };
+    if (!this.batch || items.length < 2) { for (const e of items) { await one(e); tick(); } return; }
+    let last = performance.now();
+    const pause = async () => { if (performance.now() - last < 30) return; await turn(); last = performance.now(); };
+    const final = svc._textMode(meta) === 'final'; const later = [];
+    const boxMeta = { ...meta, proposals: [] }; const late = new Set();
+    let batch = null;
+    const open = () => {
+      // 제안이 기억하는 변경 번호를 지우게 되는 문단은 예전 길로(지우기 전에 제안에 글 자리를 적는다 — service._noteAppliedRanges)
+      const keep = new Set((meta.proposals || []).flatMap((p) => [...(p.changeIds || []), ...(p.split?.changeIds || [])]).map(Number));
+      return new TextBatch(doc, { keep });
+    };
+    const flush = async () => {
+      const b = batch; batch = null;
+      if (!b?.size) return;
+      if (await b.commit(pause)) ctx.dirty = true;
+      if (b.removed.size) svc._syncChangeIds(meta, doc);
+      this.textStats.batched += b.size; this.textStats.commits++;
+    };
+    for (const e of items) {
+      if (batch?.has(e.ref)) await flush();   // 같은 문단이 또 오면 앞의 것을 쓴 뒤에
+      if (late.has(e.ref)) { later.push(e); tick(); continue; }   // 앞 고침이 뒤로 밀린 문단 — 차례를 지킨다
+      batch ??= open();
+      if (!batch.run(e.ref, (box, ref) => svc.applyLiveText({ ...ctx, doc: box, meta: boxMeta, changed: new Set() }, ref, e.target, by))) {
+        if (final) { later.push(e); late.add(e.ref); }
+        else { await flush(); await one(e); this.textStats.single++; }
+      }
+      tick();
+      await pause();
+    }
+    await flush();
+    for (const e of later) { await one(e); this.textStats.single++; }
   }
 
   /**
@@ -1353,18 +1397,16 @@ export class LiveEditor {
 
       // 2) 글 적용(문단 수 그대로) — 작성자 = 친 사람
       // 'touch' = 이 창이 앞서 넣은 문단인데 글이 그대로, 'shadow' = 이 밀어 넣기가 보낸 문단 글(4)에서 pushed 로 적음) — 둘 다 보고하지 않는다
-      recs = [...ownSeen, ...shadows];
-      for (const e of edits) {
-        svc.applyLiveText(ctx, e.ref, e.target, by); recs.push({ ...e });
-        tick();
-        await new Promise((resolve) => setImmediate(resolve));   // 많은 문단을 고친 붙여넣기에도 서버가 멈추지 않게(아래 1차 지우기와 같다)
-      }
+      recs = [...ownSeen, ...shadows, ...edits.map((e) => ({ ...e }))];
+      await this._applyTexts(ctx, edits, by, tick);
       // [hwpx-cowork] 표 셀(/n) 하나가 섞여도 전체 일괄 처리를 끄지 않는다.
       // 각 문단의 자체 태그·run만 바꾸므로 부모와 셀 문단도 함께 준비할 수 있다.
       const formatRef = /^s\d+\/p\d+(?:\/n\d+)*$/;
       const batchFormats = this.batch && formats.length > 1 && formats.every(e => formatRef.test(e.ref) && formatRef.test(e.headRef)) && new Set(formats.map(e => e.ref)).size === formats.length;
+      // [hwpx-cowork] 2026-12-27 서식을 한꺼번에 옮길 때는 글도 먼저 한꺼번에(서식 옮기기는 글을 모두 맞춘 뒤에 한다 — 차례는 예전과 같다)
+      if (batchFormats) await this._applyTexts(ctx, formats.filter((e) => doc.text(e.ref, 'final') !== e.target), by);
       for (const e of formats) {
-        if (doc.text(e.ref, 'final') !== e.target) svc.applyLiveText(ctx, e.ref, e.target, by);
+        if (!batchFormats && doc.text(e.ref, 'final') !== e.target) svc.applyLiveText(ctx, e.ref, e.target, by);
         if (!batchFormats) svc._engine(() => crs._copyFormatting(doc, src, e.headRef, e.ref));
         ctx.dirty = true; ctx.formatting = true; ctx.changed.add(e.ref);
         recs.push({ ref: e.ref, kind: 'changed', hid: e.hid });

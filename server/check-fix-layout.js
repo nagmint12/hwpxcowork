@@ -2,7 +2,7 @@
 // 근거: 기관 서식 작성 기록에서 바로 낼 고침(patch)이 함께 온 알림은 대부분 고쳐졌고 글로만 온 알림(좁은 칸 줄 바뀜·배경 그림 칸)은 대부분 남았다.
 // 하는 일: 모두 반영한 사본(bytes)에서 문제 칸마다 후보를 작은 사본으로 재어 고르고(① 그 글의 장평·자간 ② 같은 표의 칸 너비 옮기기 ③ 배경 그림 칸 조이기),
 // 고른 것을 한데 모아 전체 사본에 넣어 한 번 조판해 확인한다. 안 되는 것이 있으면 빼고 한 번 더. 확인된 것만 돌려준다 — 문서는 고치지 않는다(사본만).
-// 입력 { bytes, wraps:[{ id, ref, row, col, at, condense, widths }], imgs:[{ id, ref, row, col, need, condense }], given:[{ id, table, ops }], before:{ wraps:[지문], pages, heads, sparse, imgs }, budgetMs }
+// 입력 { bytes, wraps:[{ id, ref, row, col, at, condense, widths }], imgs:[{ id, ref, row, col, need, condense }], given:[{ id, table, ops }], before:{ wraps:[지문], pages, sparse, imgs }, budgetMs }
 // 결과 { fixes:[{ ids, table, op:'widths', widths } | { ids, at, op:'tighten', condense?, lineDown?, cell? } | { ids, table, op:'given', ops }], facts:{ id: { fits?, fits90?, why?, lines? } }, after:{ pages, … }, tries, ms }
 const HU_MM = 7200 / 25.4;
 /** 장평·자간 단계(쪽 맞추기 허용 범위 안 — 거의 빈 쪽 안 SPARSE_PLAN_STEPS 와 같은 셋) */
@@ -261,7 +261,7 @@ export async function checkFixJob(m, dep) {
     // (한 쪽보다 긴 글자처럼 표를 쪽에서 나뉘게 하면 쪽이 느는 것이 맞다 — 그때는 쪽 수로 가리지 않는다)
     const splits = fixes.some((f) => f.op === 'given' && !bad.has(f) && f.ops.some((o) => o.treat_as_char === false));
     if (!splits && Number.isFinite(before.pages) && res.pages > before.pages) { const w = fixes.filter((f) => f.op === 'widths' || f.op === 'given'); if (round || !w.length) { for (const f of fixes) for (const id of f.ids) factOf(id).why = 'pages'; fixes = []; break; } for (const f of w) bad.add(f); grew = true; }
-    out.after = { pages: res.pages, heads: (res.heads || []).map((h) => ({ ref: h.ref, page: h.page + 1, text: h.text, style: h.style })), sparse: (res.sparseSig || []).map(([p, s]) => [p + 1, s]), lastFill: res.lastFill };
+    out.after = { pages: res.pages, sparse: (res.sparseSig || []).map(([p, s]) => [p + 1, s]), lastFill: res.lastFill };
     if (!bad.size) break;
     for (const f of bad) for (const id of f.ids) factOf(id).why ??= f.error ? 'error' : 'unconfirmed';
     fixes = fixes.filter((f) => !bad.has(f)); if (round) out.after.partial = true;

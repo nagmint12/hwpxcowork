@@ -132,7 +132,7 @@ mod tests {
             section_index: 0,
             layout,
             column_contents: vec![ColumnContent {
-                paragraph_origins: Default::default(),
+                flow_tops: Default::default(),
                 computed_paragraphs: Default::default(),
                 column_index: 0,
                 start_height: 0.0,
@@ -143,14 +143,11 @@ mod tests {
                 wrap_around_paras: Vec::new(),
                 used_height: 0.0,
                 wrap_anchors: std::collections::HashMap::new(),
-                overlay_continuations: Vec::new(),
-                overlay_cuts: Vec::new(),
                 placement_records: Default::default(),
                 nested_page_owners: Default::default(),
                 inline_placements: Default::default(),
                 inline_flow_plans: Default::default(),
                 stored_paragraph_flow_ends: Default::default(),
-                host_compositions: Default::default(),
                 stored_column_top_spacings: Default::default(),
                 paragraph_float_placements: Default::default(),
                 float_pushed_line_spacings: Default::default(),
@@ -479,6 +476,8 @@ mod tests {
             cell_para.char_offsets = (0..n).collect();
             cell_para.char_count = n + 1;
         }
+        core.recompose_section(0);
+        core.paginate();
         let svg = core.render_page_svg_native(0).unwrap_or_default();
         assert!(!svg.is_empty(), "#1838: SVG 비어있음");
 

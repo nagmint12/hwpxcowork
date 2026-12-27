@@ -6,8 +6,6 @@ use crate::model::{
 };
 use crate::renderer::{
     composer::{
-        project_current_body_box_rows, project_current_marker_height_rows,
-        project_current_source_program_rows, project_stored_soft_wraps,
         projects_current_marker_geometry, ParagraphBox,
     },
     page_layout::PageLayoutInfo,
@@ -137,18 +135,6 @@ fn paragraph_owns_line_spacing(paragraph: &Paragraph) -> bool {
         })
 }
 
-/// 셀 선언보다 긴 정상 저장 줄들도 표 전체의 선언 상자를 정확히 닫을 수 있다.
-/// 온전한 원본 격자의 실제 줄 끝·안 여백으로 닫히는 행은 짧은 셀 선언만으로
-/// 낡은 캐시라고 판정하지 않는다. 쪽 재시작·병합·편집 셀은 이 인증을 갖지 않는다.
-fn stored_closed_table_row_frames(
-    table: &crate::model::table::Table,
-) -> Option<std::collections::HashMap<u16, u32>> {
-    match stored_closed_table_row_frames_with_storage(table, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn stored_closed_table_row_frames_with_storage<S: crate::storage::Storage>(
     table: &crate::model::table::Table,
     storage: &S,
@@ -199,31 +185,6 @@ struct NormalizationPolicy<'a> {
     rows_memo: Option<&'a StoredRowsMemo>,
 }
 
-pub(crate) fn normalize(
-    original: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    page: &PageDef,
-    initial_columns: &ColumnDef,
-    refresh_markers: bool,
-    dpi: f64,
-    previous_margin_styles: Option<&ResolvedStyleSet>,
-) -> Option<Vec<Paragraph>> {
-    match normalize_with_storage(
-        original,
-        styles,
-        page,
-        initial_columns,
-        refresh_markers,
-        dpi,
-        previous_margin_styles,
-        None,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(
     original: &[Paragraph],
     styles: &ResolvedStyleSet,
@@ -255,31 +216,6 @@ pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(
     )
 }
 
-/// 문단의 새 줄 구성과 뒤 문단의 원점은 같은 흐름에서 함께 발행한다.
-/// 본문은 단의 폭을, 셀은 자신의 정수 내용 상자를 소유한다.
-fn normalize_flow(
-    original: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    mut width: Option<f64>,
-    body_page: Option<&PageDef>,
-    refresh_text: bool,
-    policy: NormalizationPolicy<'_>,
-    dpi: f64,
-) -> Option<Vec<Paragraph>> {
-    match normalize_flow_with_storage(
-        original,
-        styles,
-        width,
-        body_page,
-        refresh_text,
-        policy,
-        dpi,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
 // [hwpx-cowork] 본문 상자 탐침과 실제 투영은 같은 원본 순서를 갖는다. 양쪽 모두
 // 다음 입력에 양보하면서 단 폭·이전 세로 원점·누적 이동량을 그대로 이어 간다.
 struct StoredFlowProgress {
@@ -654,10 +590,6 @@ fn normalize_flow_step<S: crate::storage::Storage>(
                 origin_changed |= shift != 0;
             }
             if origin_changed {
-                // 원문 문자 축은 그대로지만 물리 원점은 새 프레임 소유다.
-                // 이전 원점 snapshot을 남겨 같은 파생 줄을 서로 다른 축으로
-                // 판정하지 않는다. 원본 document의 snapshot은 보존된다.
-                paragraph.source_line_seg_vertical_pos = None;
             }
             if let Some(width) = width {
                 if let Some(previous) = previous_margin_styles.filter(|_| body_page.is_some()) {
@@ -781,6 +713,29 @@ fn normalize_flow_step<S: crate::storage::Storage>(
     })
 }
 
+/// [hwpx-cowork] 2026-12-25 줄을 다시 셈한 사본에도 저장된 쪽 원점을 남긴다. 본문 상자에 맞춰 다시 셈한 문단은 줄을 이어 세므로 문단 가운데서 쪽 맨 위(0)로 되감긴 줄이 앞 줄 아래로
+/// 이어지고, 그만큼(쪽 하나)이 다음 되감김까지 뒤 문단 모두에 더해졌다 — 공개 간장 보고서 문단 940 의 여덟째 줄 0 → 70,300, 뒤 일곱 문단 + 70,300. 조판은 거기서 저장된 쪽이
+/// 나뉜 것을 모르고 줄을 각주 위에 하나 더 둔다. 줄 수가 달라진 문단은 어느 줄이 원점인지 몰라 다음 문단부터 맞춘다.
+pub(crate) fn keep_page_origins(source: &[Paragraph], projected: &mut [Paragraph]) {
+    let (mut lifted, mut above, mut lost) = (0i32, None::<i32>, false);
+    for (from, copy) in source.iter().zip(projected) {
+        let same = from.line_segs.len() == copy.line_segs.len();
+        for row in 0..copy.line_segs.len() {
+            if let Some(line) = from.line_segs.get(row).filter(|_| same || row == 0) {
+                if above.is_some_and(|above| line.vertical_pos < above) || std::mem::take(&mut lost) {
+                    lifted = copy.line_segs[row].vertical_pos.saturating_sub(line.vertical_pos);
+                }
+                above = Some(line.vertical_pos);
+            }
+            copy.line_segs[row].vertical_pos = copy.line_segs[row].vertical_pos.saturating_sub(lifted);
+        }
+        if !same {
+            lost = from.line_segs.windows(2).any(|pair| pair[1].vertical_pos < pair[0].vertical_pos);
+            above = from.line_segs.last().map(|line| line.vertical_pos);
+        }
+    }
+}
+
 fn stored_text_exceeds_frame(
     cell: &crate::model::table::Cell,
     frame_height: u32,
@@ -814,4 +769,35 @@ fn stored_text_exceeds_frame(
         }
     }
     !first && end + i64::from(padding.top) + i64::from(padding.bottom) > i64::from(frame_height)
+}
+
+#[cfg(test)]
+mod page_origin_tests {
+    use super::*;
+
+    fn paragraph(tops: &[i32]) -> Paragraph {
+        let line = |&top: &i32| LineSeg { vertical_pos: top, line_height: 1_000, text_height: 1_000, line_spacing: 1_000, ..Default::default() };
+        Paragraph { line_segs: tops.iter().map(line).collect(), ..Paragraph::new_empty() }
+    }
+    fn tops(paragraphs: &[Paragraph]) -> Vec<Vec<i32>> {
+        paragraphs.iter().map(|p| p.line_segs.iter().map(|line| line.vertical_pos).collect()).collect()
+    }
+
+    /// 다시 셈한 줄은 문단 안에서 이어 세어 쪽 원점을 잃고, 그만큼이 다음 되감김까지 뒤 문단에 더해진다(간장 보고서 문단 940~947 의 수). 원점이 돌아오면 뒤 문단도 제자리다.
+    #[test]
+    fn the_page_origin_inside_a_reprojected_paragraph_survives() {
+        let source = [paragraph(&[64_300]), paragraph(&[66_300, 68_300, 0]), paragraph(&[2_000, 4_000]), paragraph(&[67_340, 0]), paragraph(&[2_000])];
+        let mut projected = vec![paragraph(&[64_300]), paragraph(&[66_300, 68_300, 70_300]), paragraph(&[72_300, 74_300]), paragraph(&[137_640, 0]), paragraph(&[2_000])];
+        keep_page_origins(&source, &mut projected);
+        assert_eq!(tops(&projected), tops(&source));
+    }
+
+    /// 앞 줄이 커져 밀린 자리는 다음 되감김까지 그대로 밀려 있다. 줄 수가 달라진 문단은 어느 줄이 원점인지 모르므로 다음 문단부터 맞춘다.
+    #[test]
+    fn a_shift_made_by_taller_lines_is_kept_until_the_next_page_origin() {
+        let source = [paragraph(&[0, 2_000]), paragraph(&[4_000]), paragraph(&[0]), paragraph(&[2_000, 4_000, 0]), paragraph(&[2_000])];
+        let mut projected = vec![paragraph(&[0, 2_300]), paragraph(&[4_600]), paragraph(&[0]), paragraph(&[2_000, 4_000]), paragraph(&[8_000])];
+        keep_page_origins(&source, &mut projected);
+        assert_eq!(tops(&projected), [vec![0, 2_300], vec![4_600], vec![0], vec![2_000, 4_000], vec![2_000]]);
+    }
 }

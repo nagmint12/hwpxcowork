@@ -175,7 +175,7 @@ const FINISH = { id: 'msg_f', type: 'message', role: 'assistant', stop_reason: '
 
 test('어댑터: 새 꼴(스트리밍·큰 응답 한도)을 거절(400)하면 예전 꼴(비스트리밍·16,000)로 한 번 물러나 그 꼴로 이어 간다', async () => {
   const sent = [];
-  // 웹 도구 판(2026-12-09): 첫 요청이 거절되면 웹 도구부터 낮춰 보고(동적판 → 기본판 → 없음), 예전 꼴로 물러날 때는 기본판으로 되살린다
+  // 웹 도구 판(2026-12-09): 첫 요청이 거절되면 웹 도구부터 낮춰 보고(새 동적판 → 동적판 → 기본판 → 없음), 예전 꼴로 물러날 때는 기본판으로 되살린다
   const webOf = (body) => (body.tools || []).filter((t) => !t.input_schema).map((t) => t.type).join(',') || '-';
   const jsonSent = () => sent.filter((x) => x[0] === 'json').length;
   const answer = () => (jsonSent() < 2 ? { ...FINISH, content: [{ type: 'tool_use', id: `toolu_e${sent.length}`, name: 'edit', input: { ops: [] } }] } : FINISH);
@@ -184,8 +184,8 @@ test('어댑터: 새 꼴(스트리밍·큰 응답 한도)을 거절(400)하면 �
     _jsonRequest: async (url, body) => { sent.push(['json', body.max_tokens, webOf(body)]); assert.equal(body.stream, undefined); return answer(); } };
   const { toolContext, executed } = fakeContext();
   const done = await runMessagesAgent(ai, {}, structuredClone(START), { toolContext });
-  const dyn = 'web_search_20260209,web_fetch_20260209', basic = 'web_search_20250305,web_fetch_20250910';
-  assert.deepEqual(sent, [['stream', 64000, dyn], ['stream', 64000, basic], ['stream', 64000, '-'], ['json', 16000, basic], ['json', 16000, basic]]);
+  const lean = 'web_search_20260318,web_fetch_20260318', dyn = 'web_search_20260209,web_fetch_20260209', basic = 'web_search_20250305,web_fetch_20250910';
+  assert.deepEqual(sent, [['stream', 64000, lean], ['stream', 64000, dyn], ['stream', 64000, basic], ['stream', 64000, '-'], ['json', 16000, basic], ['json', 16000, basic]]);
   assert.deepEqual(executed.map((x) => x[0]), ['edit', 'finish']); assert.equal(done.finished.tool, 'finish');
   // 물러나도 400 이면 도구 요청 거절로 알린다(끝없이 되풀이하지 않는다) — 모델 'x'(모르는 모델 → 기본판): 스트리밍(웹·없음) → 예전 꼴(웹·없음)
   let tries = 0;

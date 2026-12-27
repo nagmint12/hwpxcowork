@@ -102,7 +102,7 @@ impl DocumentCore {
             && self.pagination.len() == self.document.sections.len()
             && self.pagination.iter().map(|result| result.pages.len()).sum::<usize>() >= MIN_PAGES
             && self.document.sections.iter().zip(&self.pagination).enumerate().all(|(index, (section, result))| {
-                self.measured_sections.get(index).is_some_and(|m| m.fallback_paragraphs.len() == section.paragraphs.len())
+                self.measured_sections.get(index).is_some_and(|m| m.paragraphs == section.paragraphs.len())
                     && result.endnotes.is_empty()
                     && crate::renderer::typeset::tail_items_fit(&result.pages, 0, &section.paragraphs, &[])
             })
@@ -216,9 +216,7 @@ impl DocumentCore {
             self.recompose_section(section_idx);
             // [hwpx-cowork] 2026-12-24 구역을 다 다시 재도 고친 자리는 안다(`tac_host_row_candidates`).
             if let LayoutChange::Paragraph(para) = change {
-                if self.table_route().0 != 0 {
-                    self.interactive_layout.touched.insert((section_idx, para));
-                }
+                self.interactive_layout.touched.insert((section_idx, para));
             }
         }
         self.layout_after_change();

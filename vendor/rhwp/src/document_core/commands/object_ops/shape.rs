@@ -1032,49 +1032,6 @@ impl DocumentCore {
         super::common::update_changed_polygon_geometry(shape, transform_before);
         caption_changed
     }
-    /// [hwpx-cowork] 문단에서 컨트롤 하나(스트림 8유닛 `[gap_start, gap_start+8)`)를 뺀 뒤 그 뒤의 글자 모양 경계·영역 태그·
-    /// 형광펜 자리를 8 당긴다(그 안에 있던 것은 `gap_start` 로 모은다). `char_offsets`·`char_count` 는 호출자가 옮긴다.
-    /// 종전 도형·그림 지우기는 글자 위치만 당겨 지운 개체 뒤 8글자가 앞 run 의 글자 모양을 받았다(한/글로 저장하면 글꼴이 바뀜).
-    pub(crate) fn release_removed_control_slot(
-        para: &mut crate::model::paragraph::Paragraph,
-        gap_start: u32,
-    ) {
-        let end = gap_start + 8;
-        let adj = |pos: u32| -> u32 {
-            if pos >= end {
-                pos - 8
-            } else if pos > gap_start {
-                gap_start
-            } else {
-                pos
-            }
-        };
-        for cs in &mut para.char_shapes {
-            cs.start_pos = adj(cs.start_pos);
-        }
-        // 같은 자리에 몰린 글자 모양은 뒤 것(그 자리부터 이어지는 글자의 모양)을 남긴다
-        let mut kept: Vec<crate::model::paragraph::CharShapeRef> =
-            Vec::with_capacity(para.char_shapes.len());
-        for cs in para.char_shapes.drain(..) {
-            if let Some(prev) = kept.last_mut() {
-                if prev.start_pos == cs.start_pos {
-                    *prev = cs;
-                    continue;
-                }
-            }
-            kept.push(cs);
-        }
-        para.char_shapes = kept;
-        for rt in &mut para.range_tags {
-            rt.start = adj(rt.start);
-            rt.end = adj(rt.end);
-        }
-        for mark in &mut para.markpen_marks {
-            if let Some(pos) = &mut mark.utf16_pos {
-                *pos = adj(*pos);
-            }
-        }
-    }
 
     /// 글상자(Shape) 삭제 (네이티브).
     ///
@@ -1392,7 +1349,9 @@ impl DocumentCore {
                     margin_bottom: 283,
                     max_width: width,
                     raw_list_header_extra: vec![0u8; 13],
+                    hwpx_link: None,
                     paragraphs: vec![inner_para],
+                    ..Default::default()
                 })
             } else {
                 None
@@ -1643,111 +1602,6 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         // [hwpx-cowork] 2026-11-11 모든 개체(그림·표·수식 …)와 다른 구역·칸 안 개체(sec·path)까지 — h2022_object.rs
         self.h2022_apply_z_order_pairs_native(section_idx, pairs_json)
-    }
-    /// 그룹 자식 개체들을 비례 스케일 (크기/위치/도형좌표 포함)
-    fn scale_group_children(children: &mut [crate::model::shape::ShapeObject], sx: f64, sy: f64) {
-        use crate::model::shape::ShapeObject as SO;
-        fn sp(v: i32, s: f64) -> i32 {
-            (v as f64 * s).round() as i32
-        }
-
-        for child in children.iter_mut() {
-            // CommonObjAttr 스케일
-            let c = child.common_mut();
-            c.horizontal_offset = (c.horizontal_offset as f64 * sx) as u32;
-            c.vertical_offset = (c.vertical_offset as f64 * sy) as u32;
-            c.width = ((c.width as f64 * sx).round().max(1.0)) as u32;
-            c.height = ((c.height as f64 * sy).round().max(1.0)) as u32;
-            let new_horz = c.horizontal_offset;
-            let new_vert = c.vertical_offset;
-            let new_cw = c.width;
-            let new_ch = c.height;
-
-            // 도형별 좌표 스케일
-            match child {
-                SO::Line(ref mut s) => {
-                    s.start.x = sp(s.start.x, sx);
-                    s.start.y = sp(s.start.y, sy);
-                    s.end.x = sp(s.end.x, sx);
-                    s.end.y = sp(s.end.y, sy);
-                }
-                SO::Rectangle(ref mut s) => {
-                    let w = new_cw as i32;
-                    let h = new_ch as i32;
-                    s.x_coords = [0, w, w, 0];
-                    s.y_coords = [0, 0, h, h];
-                }
-                SO::Ellipse(ref mut s) => {
-                    s.center.x = sp(s.center.x, sx);
-                    s.center.y = sp(s.center.y, sy);
-                    s.axis1.x = sp(s.axis1.x, sx);
-                    s.axis1.y = sp(s.axis1.y, sy);
-                    s.axis2.x = sp(s.axis2.x, sx);
-                    s.axis2.y = sp(s.axis2.y, sy);
-                    s.start1.x = sp(s.start1.x, sx);
-                    s.start1.y = sp(s.start1.y, sy);
-                    s.end1.x = sp(s.end1.x, sx);
-                    s.end1.y = sp(s.end1.y, sy);
-                    s.start2.x = sp(s.start2.x, sx);
-                    s.start2.y = sp(s.start2.y, sy);
-                    s.end2.x = sp(s.end2.x, sx);
-                    s.end2.y = sp(s.end2.y, sy);
-                }
-                SO::Arc(ref mut s) => {
-                    s.center.x = sp(s.center.x, sx);
-                    s.center.y = sp(s.center.y, sy);
-                    s.axis1.x = sp(s.axis1.x, sx);
-                    s.axis1.y = sp(s.axis1.y, sy);
-                    s.axis2.x = sp(s.axis2.x, sx);
-                    s.axis2.y = sp(s.axis2.y, sy);
-                }
-                SO::Polygon(ref mut s) => {
-                    for p in &mut s.points {
-                        p.x = sp(p.x, sx);
-                        p.y = sp(p.y, sy);
-                    }
-                }
-                SO::Curve(ref mut s) => {
-                    for p in &mut s.points {
-                        p.x = sp(p.x, sx);
-                        p.y = sp(p.y, sy);
-                    }
-                }
-                SO::Group(ref mut g) => {
-                    g.shape_attr.current_width = new_cw;
-                    g.shape_attr.original_width = new_cw;
-                    g.shape_attr.current_height = new_ch;
-                    g.shape_attr.original_height = new_ch;
-                    Self::scale_group_children(&mut g.children, sx, sy);
-                }
-                SO::Picture(_) => {} // 그림은 크기만 변경
-                SO::Chart(_) => {}   // 차트: 크기만 변경, 내부 좌표 스케일 없음 (Task #195 단계 2)
-                SO::Ole(_) => {}     // OLE: 크기만 변경
-            }
-
-            // shape_attr 동기화
-            let sa = match child {
-                SO::Line(s) => &mut s.drawing.shape_attr,
-                SO::Rectangle(s) => &mut s.drawing.shape_attr,
-                SO::Ellipse(s) => &mut s.drawing.shape_attr,
-                SO::Arc(s) => &mut s.drawing.shape_attr,
-                SO::Polygon(s) => &mut s.drawing.shape_attr,
-                SO::Curve(s) => &mut s.drawing.shape_attr,
-                SO::Group(g) => &mut g.shape_attr,
-                SO::Picture(p) => &mut p.shape_attr,
-                SO::Chart(c) => &mut c.drawing.shape_attr,
-                SO::Ole(o) => &mut o.drawing.shape_attr,
-            };
-            sa.offset_x = new_horz as i32;
-            sa.offset_y = new_vert as i32;
-            sa.current_width = new_cw;
-            sa.original_width = new_cw;
-            sa.current_height = new_ch;
-            sa.original_height = new_ch;
-            sa.render_tx = new_horz as f64;
-            sa.render_ty = new_vert as f64;
-            sa.raw_rendering = Vec::new();
-        }
     }
     /// 구역 내 모든 Shape의 z_order 최대값을 반환 (새 Shape 생성 시 사용)
     fn max_shape_z_order_in_section(&self, section_idx: usize) -> i32 {

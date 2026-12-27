@@ -9,7 +9,7 @@ const FILE_EXT = /\.(hwpx?|hwt|hwtx|pdf|docx?|dotx?|xlsx?|xlsm|csv|pptx?|potx|od
 const IMAGE_EXT = /\.(png|jpe?g|gif|bmp|svg|webp|ico|avif|tiff?)$/i;
 // 국내 게시판·CMS 의 내려받기 주소 꼴(확장자 없는 것) — md=down·download.do·fileDown·atchFileId·fileidx 따위.
 // 주소에 'download' 낱말만 있는 것(내려받기 안내 페이지 등)은 넣지 않는다 — 스크립트 확장자가 붙은 내려받기 처리기·파일 열쇠 매개변수만
-const DOWNLOAD_HINT = /(?:[?&](?:md|mode|act|action|cmd|func)=(?:down|download|filedown|file_down)(?:&|$)|\/(?:file_?)?download(?:file)?\.(?:do|php|jsp|aspx?|action|cgi)\b|filedown|file_down|filedownload|downloadfile|atchfileid|[?&](?:attach_?(?:no|id|file)|fileidx|file_?id|file_?no|fno|fsn|downfile)=)/i;
+const DOWNLOAD_HINT = /(?:[?&](?:md|mode|act|action|cmd|func)=(?:down|download|filedown|file_down)(?:&|$)|\/(?:file_?)?down(?:load)?(?:_?file)?\.(?:do|php|jsp|aspx?|action|cgi)\b|filedown|file_down|filedownload|downloadfile|atchfileid|[?&](?:attach_?(?:no|id|file)|fileidx|file_?id|file_?no|fno|fsn|downfile)=)/i;
 const SCAN = { bytes: 2 * 1048576, anchors: 10000, text: 2048, attrs: 4096 };
 // [hwpx-cowork] 2026-12-11 오류 자리 — 내려받기 단추가 주소 없이 스크립트를 부르는 페이지(<a href="#" onclick="file_download('….hwpx', …)">)와 미리보기 화면.
 // 실측(12-11): 정부 누리집 공지의 링크 후보가 미리보기 화면(…/viewer/skin/doc.html?fn=…) 하나뿐이라 모델이 주소를 14번 짐작했다(404·500·HTML 오류 페이지를 .hwpx 로 올림).
@@ -18,6 +18,11 @@ const PREVIEW = /(?:^|[/_.-])(?:viewer|preview|docviewer|synap\w*|streamdocs)(?:
 // 파일 이름 인자 없이 내려받기 함수만 부르는 꼴(fn_egov_downFile('FILE_0001','0') 따위) — 함수 이름 끝이 down·download·downFile·fileDown
 const DOWN_FN = /(?:down(?:load)?(?:_?file)?|file_?down(?:load)?)$/i;
 const VIEW_FN = /(?:pre)?view/i;
+// [hwpx-cowork] 2026-12-24 내려받은 횟수를 세는 주소(받으면 {"status":"success","count":58} 같은 글) — 한 단추가 파일 주소와 함께 넘기면 파일 주소를 후보로 준다.
+// 운영 my1l7xlh3e43f3: Jnit_boardDownload('/board/file/…/2023…170','/board/ajax/file/downloadCount.do?fileId=…','1') 에서 둘째 인자만 후보가 되어 .hwpx 받기가 3번 실패했다
+const COUNTER = /(?:count|cnt|hits?)[^/]*$/i;
+// 단추 글 앞머리의 파일 이름('운영계획.hwpx 다운로드 122 회' → '운영계획.hwpx')
+const LABEL_FILE = /^(.{0,200}?\.(?:hwpx?|hwt|hwtx|pdf|docx?|dotx?|xlsx?|xlsm|csv|pptx?|potx|odt|ods|odp|rtf|zip|7z|alz|egg|tar|tgz|gz))(?=$|[\s(\[])/i;
 // 함수가 페이지 안에 없을 때 살펴볼 같은 출처 스크립트 — 흔한 라이브러리는 빼고, 이름이 공용·파일·게시판 꼴인 것을 앞에
 const LIB_JS = /(?:jquery|bootstrap|swiper|slick|gsap|lodash|moment|polyfill|analytics|gtag|\bga\.js|kakao|naver|facebook|swfobject|modernizr|html5shiv|respond)/i;
 const HINT_JS = /(?:common|func|util|file|down|board|bbs|cmm|attach)/i;
@@ -62,7 +67,7 @@ function pctDecode(v) {
 }
 
 /** [2026-12-11] 스크립트 속 주소(location.href='…'·window.open('…') 따위의 인자) → 파일·내려받기 꼴·미리보기 주소면 링크 하나 */
-function scriptUrl(raw, pageBase, label) {
+function scriptUrl(raw, pageBase, label, { file = false } = {}) {   // file = 내려받기 함수의 파일 주소 인자(확장자·꼴이 없어도 후보)
   if (!/^(?:https?:\/\/|\/|\.\.?\/)|\?/i.test(raw)) return null;
   let u; try { u = new URL(rawHref(raw), pageBase); u.hash = ''; webFileUrl(u.href); } catch { return null; }
   if (IMAGE_EXT.test(u.pathname)) return null;
@@ -70,7 +75,7 @@ function scriptUrl(raw, pageBase, label) {
   const fileArg = [...u.searchParams.values()].map((v) => v.split(/[\\/]/).pop()).find((v) => FILE_EXT.test(v)) || '';
   if (PREVIEW.test(u.pathname)) return { kind: 'preview', link: { name: clip(fileArg || label || fromUrl || u.pathname.split('/').pop(), 80), url: u.href, preview: true } };
   if (fromUrl) return { kind: 'ext', link: { name: clip(fromUrl, 80), url: u.href } };
-  if (DOWNLOAD_HINT.test(u.pathname + u.search)) return { kind: fileArg ? 'ext' : 'hint', link: { name: clip(fileArg || label || u.pathname.split('/').pop() || u.host, 80), url: u.href } };
+  if (file || DOWNLOAD_HINT.test(u.pathname + u.search)) return { kind: fileArg || (file && FILE_EXT.test(label)) ? 'ext' : 'hint', link: { name: clip(fileArg || label || u.pathname.split('/').pop() || u.host, 80), url: u.href } };
   return null;
 }
 
@@ -85,8 +90,8 @@ function scriptButtons(s, text, pageBase, seenUrl) {
   const nextQ = { '"': -1, "'": -1 }; let gt = -1; let n = 0;
   // 함수 이름은 낱말 경계에서만 시작하고 길이를 묶는다(a.a.a… 처럼 이름만 긴 글에서 자리마다 끝까지 훑어 제곱 시간이 걸렸다 — 2MB 8초)
   const call = /(?<![\w$.])([A-Za-z_$][\w$]{0,60}(?:\.[A-Za-z_$][\w$]{0,60}){0,6})\s*\(((?:[^()'"]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")*)\)/g;
-  const addUrl = (raw, label) => {
-    const hit = scriptUrl(raw, pageBase, label);
+  const addUrl = (raw, label, opts) => {
+    const hit = scriptUrl(raw, pageBase, label, opts);
     if (!hit || seenUrl.has(hit.link.url)) return !!hit;
     seenUrl.add(hit.link.url); urls[hit.kind].push(hit.link); return true;
   };
@@ -111,7 +116,7 @@ function scriptButtons(s, text, pageBase, seenUrl) {
         if (close > 0 && (stop < 0 || close < stop)) label = plain(text(wide.slice(0, close)));
       }
     }
-    const fileLabel = FILE_EXT.test(label) ? clip(label, 80) : '';   // 단추 글이 파일 이름이면 후보 이름으로(30자로 자르지 않는다)
+    const fileLabel = clip(LABEL_FILE.exec(label)?.[1] || '', 80);   // 단추 글이(앞머리가) 파일 이름이면 후보 이름으로(30자로 자르지 않는다)
     label = fileLabel || clip(label, 30);
     for (const a of value.matchAll(/\blocation(?:\.href)?\s*=\s*(?:'([^']{1,600})'|"([^"]{1,600})")/g)) addUrl(a[1] ?? a[2], label);
     call.lastIndex = 0;
@@ -120,6 +125,11 @@ function scriptButtons(s, text, pageBase, seenUrl) {
       if (/^(?:if|for|while|return|void|alert|confirm|function)$/.test(last)) continue;
       const args = [...c[2].matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g)].map((a) => (a[1] ?? a[2]).replace(/\\(.)/g, '$1'));
       if (!args.length) continue;
+      // [hwpx-cowork] 2026-12-24 내려받기 함수가 파일 주소와 횟수 주소를 함께 받으면 파일 주소만 — 인자가 모두 주소·짧은 번호일 때만(경로 조각 + 파일 번호 꼴은 아래 script 후보 그대로)
+      const paths = DOWN_FN.test(last) ? args.map((a) => a.trim().replace(/\s+(?=;jsessionid=)/i, '')) : [];
+      const isPath = (a) => /^(?:https?:\/\/[^/]+)?\/[^?#]*[^/?#](?:[?#].*)?$/i.test(a); const counts = (a) => { const q = a.replace(/[;?#].*$/, ''); return COUNTER.test(q) && !FILE_EXT.test(q); };   // discount-plan.hwpx·account.pdf 는 파일이다
+      const files0 = paths.filter((a) => isPath(a) && !counts(a));
+      if (files0.length === 1 && paths.some((a) => isPath(a) && counts(a)) && paths.every((a) => isPath(a) || /^\d{0,4}$/.test(a)) && addUrl(files0[0], label, { file: true })) continue;
       if (args.some((a) => addUrl(a, label))) continue;   // 인자가 주소면 그 주소가 후보(보통 링크)
       const files = args.map((a) => pctDecode(a).trim()).filter((a) => a.length <= 300 && FILE_EXT.test(a)).map((a) => a.split(/[\\/]/).pop());
       if (!files.length && !DOWN_FN.test(last)) continue;

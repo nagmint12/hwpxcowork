@@ -105,11 +105,7 @@ pub(crate) fn compute_line_spacing_hwp(
 /// spacing/좌표로 i32 가 넘치지 않게 한다 (release wasm 은 overflow-check 가
 /// 없어 무음 랩 → 전 문단 오판으로 이어진다).
 pub(crate) fn line_advance(ls: &LineSeg) -> i32 {
-    let height = if ls.line_height > ls.text_height && ls.text_height > 0 {
-        ls.text_height
-    } else {
-        ls.line_height
-    };
+    let height = if ls.line_height > ls.text_height && ls.text_height > 0 { ls.text_height } else { ls.standing_height() };
     height.saturating_add(ls.line_spacing)
 }
 
@@ -154,4 +150,15 @@ pub(crate) fn advance(
     line: crate::renderer::typeset::paragraph::grid::LineGridLine,
 ) -> crate::renderer::typeset::paragraph::grid::LineCell {
     crate::renderer::typeset::paragraph::grid::line_cell(rule, line)
+}
+
+/// [hwpx-cowork] 2026-12-26 저장된 줄 `row` 가 제 글로 차지하는 높이. 한/글은 글자처럼 표·그림이 안 들어가 뒤 줄로 넘어간 줄에도 그 개체의 높이를 `vertsize` 로 적는다(글 높이는 `textheight`, 다음 줄은 `textheight` 만큼만
+/// 내려간다 — 한/글 2022 시험지 `p1_cross`: 63,360 · 4,600 · 1,100 다음 줄 0 · 4,600 · 4,600). 그 사이에 같은 꼴의 줄이 더 있을 수 있다.
+pub(crate) fn own_row_height(lines: &[LineSeg], row: usize) -> i32 {
+    let Some(line) = lines.get(row) else { return 0 };
+    if line.text_height <= 0 || line.line_height <= line.text_height {
+        return line.line_height;
+    }
+    let owner = lines[row + 1..].iter().find(|next| next.text_height != line.text_height || next.line_height != line.line_height);
+    if owner.is_some_and(|next| next.text_height == line.line_height) { line.text_height } else { line.line_height }
 }

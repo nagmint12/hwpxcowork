@@ -6,6 +6,7 @@
 
 ## 1. 기본 원칙
 
+- **모든 시험은 `node scripts/test-run.mjs` 로 돌리고 결과는 `node scripts/test-db.mjs`(표 화면 `test-lab/index.html`)에서 본다(2026-12-27 사용자 지시).** 이 문서에 남은 `node --test tests/x` 는 `node scripts/test-run.mjs tests/x` 로, 다른 시험 명령은 `node scripts/test-run.mjs -- <명령>` 으로 읽는다. 규칙은 `.claude/rules/testing.md` 맨 위.
 - `data/` 는 실제 문서, `config.json` 은 실제 토큰 — 시험에서 쓰지도 고치지도 않는다. 운영 문서로 확인하려면 `data/docs/<id>/current.hwpx`(또는
   `versions/<n>.hwpx`)를 scratch 폴더로 **복사**해서 쓴다. 시험 서버는 `tests/helpers/server.mjs`(임시 data·config·빈 포트).
 - 개발을 마친 뒤 검증은 `verifier` 에이전트(effort medium). 바뀐 파일·확인할 점·돌릴 시험을 좁혀 넘기고, 메인이 이미 돌린 시험은 다시 시키지 않는다.

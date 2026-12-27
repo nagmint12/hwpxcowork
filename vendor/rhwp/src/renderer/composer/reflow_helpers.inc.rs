@@ -44,111 +44,6 @@ fn regenerated_half_space_width(style: &TextStyle) -> f64 {
     width
 }
 
-/// [#2146] 저장 LINE_SEG 이 전혀 없고(NO_LS) 모든 문단이 1줄이며 각 줄이 셀
-/// 폭을 여유 있게 쓰는 코너-라벨 셀 중, 선언 셀높이를 신뢰할 수 있는 두 경우:
-///
-/// - (a) **사선(대각선) 셀** — 셀 BF 또는 cellzone BF(#1623)에 사선. 한글은
-///   사선 셀 문단("|직렬" 등)을 일반 텍스트 흐름으로 배치하지 않고 코너
-///   라벨로 그리므로 행높이가 저장 선언 그대로다 (21761835 r0 c0).
-/// - (b) [hwpx-cowork] 2026-12-20 지움 — '고정(Fixed) 줄간격 합 > 선언 내부높이면
-///   선언 유지'는 한/글 규칙이 아니었다(아래 본문 주석).
-///
-/// 재합성 줄높이가 선언을 초과해도 선언높이를 신뢰한다 (#1763/#2097 계열).
-///
-/// 그 밖의 **사선 없는** 일반 라벨 셀은 제외한다 — 한글이 fresh 레이아웃으로
-/// 선언 이상 키우는 문서(#1891 76076 규제영향분석서: 구분/장점/할인율 등
-/// 클램프 시 82→79쪽 회귀 관측)가 존재하여 선언 신뢰가 성립하지 않는다.
-/// 보조 가드:
-/// - 폭 여유(85%): 한글 폰트 메트릭이 본 환경보다 넓어 한글에서만 2줄로
-///   래핑되는 셀 배제.
-/// - 선언 내부높이 ≥ 문단별 em 합: 한 줄 em 도 못 담는 스테일(생성기 기록)
-///   선언높이 배제 — 한글은 최소 em 으로 행을 키운다 (#1842 em 원칙).
-pub(crate) fn no_ls_short_label_cell(
-    cell: &crate::model::table::Cell,
-    table: &crate::model::table::Table,
-    cell_inner_width: f64,
-    cell_inner_height: f64,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> bool {
-    if cell.paragraphs.is_empty() || cell_inner_width <= 0.0 || cell_inner_height <= 0.0 {
-        return false;
-    }
-    let bf_has_diagonal = |bf_id: u16| {
-        bf_id != 0
-            && styles
-                .border_styles
-                .get((bf_id as usize).saturating_sub(1))
-                .is_some_and(crate::renderer::layout::border_style_has_diagonal)
-    };
-    // 사선은 셀 자체 BF 또는 셀을 덮는 cellzone BF(#1623)에 지정될 수 있다.
-    let cell_has_diagonal = bf_has_diagonal(cell.border_fill_id)
-        || table.zones.iter().any(|z| {
-            z.start_row <= cell.row
-                && cell.row <= z.end_row
-                && z.start_col <= cell.col
-                && cell.col <= z.end_col
-                && bf_has_diagonal(z.border_fill_id)
-        });
-    // [hwpx-cowork] 2026-12-20 E-box: 종전 (b) '전 문단 고정(Fixed) 줄간격 합이 선언 내부높이를 넘으면
-    // 선언 행높이 유지'를 지웠다. 한/글 2022 실측으로 그런 규칙은 없다:
-    // - 합성 시험지(저장 줄 없는 1×1 칸, 한 줄 문단 8개, 글꼴 돋움·함초롬바탕·한양중고딕 × 10·12·16pt,
-    //   선언 높이 = 필요 − 60HU — `artifacts/conduct-20261219/E-box/probe-sets/ebox.mjs`)에서 한/글은
-    //   줄 간격 종류와 상관없이 행을 키운다. 고정 줄간격도 '앞 줄들 = 고정값, 끝 줄 = 글자 크기 + 위아래
-    //   안 여백'(10pt·고정 16pt: 7×1600 + 1000 + 282 = 12482)까지 — 이 규칙은 고정값 합(1600×8 = 12800)이
-    //   안 높이를 넘는 칸만 선언에 묶어 글이 아래 테두리를 넘게 했다.
-    // - 근거였던 21761835 r0 c1 "계급|직류" 의 '37.76px×2 > 48.6px' 는 HWP5 고정값을 반감하지 않던
-    //   때의 값이다(#2070 이 `style_resolver.rs` 에서 /2 — 지금은 18.88px). 한/글 재저장 그 칸:
-    //   FIXED 1416 · 줄 vpos 0/1416 · 칸 높이 3928 그대로 — 모순이 없고 보통 측정(1416 + 1000 + 282
-    //   ≤ 3928)이 같은 높이를 낸다.
-    if !cell_has_diagonal {
-        return false;
-    }
-    if !cell.paragraphs.iter().all(|p| p.line_segs.is_empty()) {
-        return false;
-    }
-    let mut em_sum = 0.0f64;
-    for p in &cell.paragraphs {
-        let mut comp = compose_paragraph_in_context(p, styles);
-        recompose_cell_lines_in_frame(
-            &mut comp,
-            p,
-            // [#7422] 칸 내용 상자도 본문과 **같은** 문단 여백 계약을 쓴다. `#7410` 이
-            // 편집 경로에서 통일한 계약이 이 재조합 경로에는 닿지 않아, 같은 문단이 어느
-            // 경로로 왔느냐로 다른 상자를 받았다 — 칸 31 에서 프레임 폭이 한/글의 39208
-            // 대신 40808 이 되어 줄마다 두 글자를 더 먹었다.
-            ParagraphBox::content_for_style(
-                cell_inner_width,
-                styles.para_styles.get(p.para_shape_id as usize),
-                dpi,
-            ),
-            styles,
-            dpi,
-            false,
-        );
-        if comp.lines.len() > 1 {
-            return false;
-        }
-        if let Some(l) = comp.lines.first() {
-            if estimate_composed_line_width(l, styles) > cell_inner_width * 0.85 {
-                return false;
-            }
-            em_sum += l
-                .runs
-                .iter()
-                .map(|r| {
-                    styles
-                        .char_styles
-                        .get(r.char_style_id as usize)
-                        .map(|cs| cs.font_size)
-                        .unwrap_or(0.0)
-                })
-                .fold(0.0f64, f64::max);
-        }
-    }
-    cell_inner_height >= em_sum
-}
-
 /// [#2291/#2287] 부실 저장 예외 — 기계생성 문서는 다줄 문단에도 저장 lineseg 를
 /// 1개만 남기는 관례가 있어(연결맵 s5 244×10 r183 c8: 76자 문단 ls 1개 → 1줄
 /// 렌더 + "…실천 계획 세" 절단), 셀 재래핑의 "저장 lineseg 신뢰" 가드가 이런
@@ -221,7 +116,7 @@ pub(crate) fn recompose_stored_single_line_if_overflowing_cached_with_storage<
             && para
                 .line_segs
                 .iter()
-                .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+                .all(|seg| !seg.is_built());
         if authentic_stored && para.line_segs.len() >= 2 {
             let note_bullet = matches!(para.text.trim_start().chars().next(), Some('※' | '☞'));
             let short_note_cell = note_bullet
@@ -583,40 +478,6 @@ pub(crate) fn reflow_cell_line_ignoring_stored_segs_with_storage<S: crate::stora
     Ok(())
 }
 
-/// 가로쓰기 셀의 렌더/측정 공통 재구성 경로.
-///
-/// `recompose_cell_lines_in_frame`만 적용하면 저장 다줄 문단이 실제로는 셀 폭을
-/// 넘쳐 fresh 재래핑되는 경우(#5952)를 높이 계산이 놓칠 수 있다. 호출자는
-/// 세로쓰기 셀을 이미 제외해야 한다.
-pub(crate) fn recompose_horizontal_cell_lines_for_width(
-    composed: &mut ComposedParagraph,
-    para: &Paragraph,
-    cell_inner_width_px: f64,
-    // [hwpx-cowork] 셀 '한 줄로 입력'(cell.line_wrap == 1). fork 호출부와 같은 자리(4번째).
-    cell_line_wrap: u8,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    stored_geometry_policy: impl Into<crate::model::provenance::StoredGeometryPolicy>,
-    repair_stored_overflow: bool,
-    overflow_cache: &SingleLineOverflowCache,
-) {
-    match recompose_horizontal_cell_lines_for_width_with_storage(
-        composed,
-        para,
-        cell_inner_width_px,
-        styles,
-        dpi,
-        stored_geometry_policy,
-        repair_stored_overflow,
-        overflow_cache,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-    apply_cell_line_wrap_squeeze(composed, para, cell_inner_width_px, cell_line_wrap, styles, dpi);
-}
-
 /// [hwpx-cowork] A cell's one-line policy must be applied AFTER width
 /// composition in both height measurement and paint. Keep explicit breaks
 /// and width-bearing controls intact; no font or glyph geometry changes.
@@ -783,7 +644,7 @@ pub(crate) fn stored_rows_are_stale_with_storage<S: crate::storage::Storage>(
             && para
                 .line_segs
                 .iter()
-                .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+                .all(|seg| !seg.is_built());
         if !stored
             || composed.lines.is_empty()
             || inner_width_px <= 0.0
@@ -1054,43 +915,6 @@ pub(crate) fn stored_rows_underfill_inside_token_with_storage<S: crate::storage:
         }
         false
     })
-}
-
-/// [hwpx-cowork] 2026-12-09 lane S: 개체 없는 본문 문단의 저장 줄이 지금 본문 틀의 가로 깎기와 다른가 —
-/// 한/글이 그 문단을 다시 짓는 조건(한/글 2022 실측, `artifacts/firstline-ref-20261208/:
-/// 줄마다 시작·폭이 틀과 같으면 글 넘침·줄 수와 무관하게 받고(실측 line_build 줄 짓기 0회), 다르면 다시 짓는다 —
-/// fl_stored st-lane-narrow34000 은 저장 4줄 → 한/글 3줄). 열쇠는 프레임의 저장 줄 받기(`try_admit_stored_rows`)와 같다.
-/// 어울림 개체가 있는 쪽은 본문 틀에 배제가 없어 이 판정이 맞지 않으므로 부르는 쪽이 거른다.
-pub(crate) fn stored_body_rows_rebuilt_by_frame(
-    para: &Paragraph,
-    column_width_px: f64,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> bool {
-    // [hwpx-cowork] 2026-12-22: 구역·단 정의만 품은 문단(구역 첫 문단)도 개체 없는 글 문단이다 — 한/글 2022 issue3751: 저장 폭 42520 인 줄을 본문 폭
-    // 48188 로 다시 지어 첫 문단부터 1600 간격(종전 둘째 문단이 저장 2400).
-    if para.controls.iter().any(|control| !matches!(control,
-            crate::model::control::Control::SectionDef(_) | crate::model::control::Control::ColumnDef(_)))
-        || para.line_segs.is_empty()
-        || para.layout_float_band
-        || para.layout_cell_grid.is_some()
-        || para.stored_text_partition_is_dirty()
-        || column_width_px <= 0.0
-        || para
-            .line_segs
-            .iter()
-            .any(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
-    {
-        return false;
-    }
-    let paragraph_box =
-        ParagraphBox::body_for_style(column_width_px, styles.para_styles.get(para.para_shape_id as usize), dpi)
-            .for_stored_body_rows(para);
-    if !paragraph_box.is_usable() {
-        return false;
-    }
-    let mut frame = paragraph_box.frame(para.line_segs[0].vertical_pos);
-    !line_breaking::stored_rows_reproduce_frame_expectation(para, &mut frame, styles, dpi)
 }
 
 /// Resolve a paragraph's rows through the physical frame its own geometry

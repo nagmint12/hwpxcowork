@@ -1,7 +1,7 @@
 //! [#8310] 원본 HWPX 의 저장 줄 계약을 지닌 HWP 변환본의 줄 캐시를 HWPX 와 같게 쓴다.
 //!
 //! HWPX 로드는 저장 줄 없는 문단을 합성(`LineSeg::TAG_IMPLEMENTATION_PROPERTY`)하고
-//! 구역 vpos 를 다시 계산한 뒤, 원본 파일 좌표를 `source_line_seg_vertical_pos` 로 남긴다
+//! 구역 vpos 를 다시 계산한 뒤, 원본 파일 좌표를 `file_vertical_pos` 로 남긴다
 //! (#5847). 재계산 좌표와 합성 줄은 렌더 전용이다. 이 변환본
 //! (`Document::hwpx_origin_keeps_source_lines`)은 다시 열 때 HWPX 와 같은 XML import
 //! 규칙으로 줄을 재구성하므로, 파일에는 HWPX 저장기와 같은 줄 캐시 — 원본 좌표와

@@ -167,20 +167,9 @@ pub struct Paragraph {
     /// 파일에 실리는 값이 아니라 IR 안에서만 의미가 있다. `line_segs` 를 통째로 다시
     /// 계산하는 경로(reflow)는 이 값을 0 으로 되돌린다.
     pub layout_only_fill_lines: usize,
-    /// [#5847] 원본 파일이 싣고 있던 `line_segs[*].vertical_pos` 스냅샷 (쪽-상대
-    /// 좌표). 구역 안에 캐시 없는 문단이 하나라도 있으면 reflow 의 구역 단위 vpos
-    /// 재계산이 **원본 캐시 보유 문단까지** 문서 누적 좌표로 덮어쓰는데, 그 내부
-    /// 좌표가 HWPX 로 그대로 나가면 한글 2022 가 캐시를 신뢰해 조판이 무너진다
-    /// (08818: 81쪽 → 5쪽). 렌더러는 재계산 좌표를 계속 쓰고, HWPX 직렬화기만
-    /// 이 스냅샷으로 원본 좌표를 되돌린다. 합성(reflow) 문단·합성 lineseg 보유
-    /// 문단은 None. 파일에 실리는 값이 아니라 IR 안에서만 의미가 있다.
-    /// (`serde(skip)` — IR dump/ir-sweep 축의 필드 집합을 바꾸지 않는다.)
+    /// [hwpx-cowork] 2026-12-27 파일에 적혀 있던 줄의 세로 자리. **저장할 때만 읽는다** — 한/글은 이 칸을 읽지 않으므로 조판도 읽지 않는다(`file_seats`). 줄을 새로 지으면 버린다.
     #[serde(skip_serializing)]
-    pub source_line_seg_vertical_pos: Option<Vec<i32>>,
-    /// 단 정의 부재로 본문 세로 축을 재구성했는지 나타내는 조판 전용 출처다.
-    /// 문자 분할의 유효성과 별개이며 원본 파일이나 IR로 직렬화하지 않는다.
-    #[serde(skip_serializing)]
-    pub layout_rebased_body_axis: bool,
+    pub file_vertical_pos: Option<Vec<i32>>,
     /// [hwpx-cowork] 합성 표시(`TAG_IMPLEMENTATION_PROPERTY`)가 붙었지만 줄 나눔(textpos)은 원본
     /// 파일(한/글)이 정한 것이다 — 저장 줄 없는 문단을 끼운 뒤의 '복원 구간'처럼 낡은 것은 세로
     /// 좌표뿐인 줄. 조판은 세로 좌표를 근거로 쓰지 않되(합성 표시의 뜻) 줄 나눔은 버리지 않는다.
@@ -275,14 +264,10 @@ pub struct Paragraph {
     /// splitting starts a continuation, and width reflow discards the old frames.
     #[serde(skip_serializing)]
     pub cell_vpos_reset: Option<bool>,
-    /// 글자처럼 취급 표의 높이 변화로 편집이 옮긴 저장 줄 흐름. 저장할 때 이 문단이 새 쪽
-    /// 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다. 직렬화하지 않는다.
+    /// [hwpx-cowork] 2026-12-25 문서를 연 때의 본문 문단(`renderer::opened_seat`) — 지금 값과 견줘 이 세션에서 고친 자리를 안다. 여는 단계가 끝난 뒤 적고, 그 뒤에 생긴 문단은
+    /// `None`. 직렬화하지 않는다.
     #[serde(skip_serializing)]
-    pub stored_flow_shifted: bool,
-    /// [hwpx-cowork] 2026-12-24 그렇게 옮긴 만큼의 합(HWPUNIT). 새 표 조판을 켠 문서에서 표를 키웠다 도로 줄여 합이 0 이 되면 저장 줄이 파일의
-    /// 자리로 돌아온 것이므로 `stored_flow_shifted` 도 끈다. 직렬화하지 않는다.
-    #[serde(skip_serializing)]
-    pub stored_flow_moved: i32,
+    pub opened_seat: Option<OpenedSeat>,
     /// [#7436] 번호·개요 문단의 번호 문자열(본문과의 거리 공백 포함).
     ///
     /// 번호는 문서 순서의 계수기에서 정해지는데, 줄 나눔은 문단 하나만 보고 줄을 채운다.
@@ -292,6 +277,18 @@ pub struct Paragraph {
     /// 파일에 실리는 값이 아니라 IR 안에서만 의미가 있다.
     #[serde(skip_serializing)]
     pub numbering_marker: NumberingMarker,
+}
+
+/// [hwpx-cowork] 2026-12-25 연 그대로의 본문 문단이 구역에서 차지하던 것([`Paragraph::opened_seat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenedSeat {
+    /// 구역 안 차례.
+    pub index: u32,
+    /// 첫 줄 위에서 끝 줄 아래까지(HU).
+    pub height: i32,
+    pub shape: u16,
+    /// 개체의 크기·놓임과 각주 글의 지문.
+    pub objects: u64,
 }
 
 /// [`Paragraph::numbering_marker`] 의 상태.
@@ -496,6 +493,8 @@ impl LineSeg {
     pub const TAG_AUTO_HYPHENATION: u32 = 1 << 19;
     pub const TAG_INDENTATION: u32 = 1 << 20;
     pub const TAG_PARAGRAPH_HEAD: u32 = 1 << 21;
+    /// [hwpx-cowork] 2026-12-27 줄 나눔·높이·기준선·간격은 파일(한/글)의 것이고 세로 자리만 우리가 센 줄(`file_seats`). 늘 [`Self::TAG_IMPLEMENTATION_PROPERTY`] 와 함께 서고 파일에 적지 않는다.
+    pub(crate) const TAG_FILE_LINE: u32 = 1 << 30;
     pub const TAG_IMPLEMENTATION_PROPERTY: u32 = 1 << 31;
 
     /// 한 줄이 하나의 세그먼트로만 구성될 때 사용하는 HWP5 tag 조합.
@@ -539,6 +538,40 @@ impl LineSeg {
     /// - 모두 거짓: full width 정상 줄
     pub fn is_in_wrap_zone(&self, col_w_hu: i32) -> bool {
         self.column_start > 0 || (self.segment_width > 0 && self.segment_width < col_w_hu)
+    }
+
+    /// [hwpx-cowork] 2026-12-27 우리가 지은 줄인가 — 줄 나눔이나 높이를 새로 짤 수 있는 줄이다. 세로 자리를 믿을 수 있는지는 이것으로 묻지 않는다.
+    pub(crate) fn is_built(&self) -> bool {
+        self.tag & Self::TAG_IMPLEMENTATION_PROPERTY != 0 && self.tag & Self::TAG_FILE_LINE == 0
+    }
+
+    /// [hwpx-cowork] 2026-12-27 새로 지은 줄이 문단의 다른 줄과 같은 종류로 읽히게 한다 — 한/글은 글자처럼 개체가 든 줄부터만 새로 짓고 앞줄은 파일의 것을 둔다. 종류가 섞이면
+    /// 문단째 새로 지은 것으로 보여 앞줄의 나눔까지 바뀐다(공개 문서 `child_policy_top_caption_charts`: 34줄).
+    pub(crate) fn keep_kind_of(&mut self, other: &Self) {
+        const KIND: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY | LineSeg::TAG_FILE_LINE;
+        self.tag = self.tag & !KIND | other.tag & KIND;
+    }
+
+    /// [hwpx-cowork] 2026-12-27 줄 나눔·높이는 파일의 것이고 세로 자리만 우리가 센 줄인가.
+    pub(crate) fn is_file_line(&self) -> bool {
+        self.tag & Self::TAG_FILE_LINE != 0
+    }
+
+    /// [hwpx-cowork] 2026-12-27 줄이 나아가는 높이. 파일의 줄은 줄 상자(`vertsize`)가 아니라 글 높이(`textheight`)로 나아가고 쪽 끝에 드는지도 그것으로 본다 — 글이 상자보다
+    /// 낮든(한 문단의 다음 줄 255곳) 높든(12곳, 공개 문서 `mel-001`·`exam_social`) 같다. SetPos 실측도 같다(시험지 `short-lines` 의 `textheight` 90,000 은 한 쪽을 채운다).
+    pub(crate) fn standing_height(&self) -> i32 {
+        if !self.is_built() && self.text_height > 0 { self.text_height } else { self.line_height }
+    }
+
+    /// 받은 파일 줄을 그 높이로 세운 것. 저장된 상자의 높이는 깎을 때 쓴 값이라, 폭이 모자라 다음 줄로 간 개체의 높이까지 들어 있다(한/글 2022 시험지 `z3_cross`
+    /// l-six-24: 줄 상자 3,880 · 글 높이 1,100 인 줄이 단 끝 2,402 앞에 선다).
+    pub(crate) fn standing(&self) -> Self {
+        Self { line_height: self.standing_height(), ..self.clone() }
+    }
+
+    /// [hwpx-cowork] 2026-12-27 파일에 적을 깃발. 조판이 단 표지는 뗀다.
+    pub(crate) fn tag_to_write(&self) -> u32 {
+        if self.is_file_line() { self.tag & !(Self::TAG_FILE_LINE | Self::TAG_IMPLEMENTATION_PROPERTY) } else { self.tag }
     }
 
     /// 컬럼의 첫 줄인지 여부
@@ -660,20 +693,39 @@ impl Paragraph {
         self.line_segs.iter().all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
     }
 
-    /// 재구성된 본문 축에서 단일 표가 저장 줄의 물리 상자 전체를 소유한다.
-    pub(crate) fn rebased_single_table_row(&self) -> bool {
-        self.layout_rebased_body_axis
-            && self.text.is_empty()
-            && matches!(
-                (self.line_segs.as_slice(), self.controls.as_slice()),
-                ([line], [Control::Table(table)])
-                    if table.common.treat_as_char
-                        && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                        && i64::from(line.line_height)
-                            == i64::from(table.common.height)
-                                + i64::from(table.outer_margin_top)
-                                + i64::from(table.outer_margin_bottom)
-            )
+    /// [hwpx-cowork] 2026-12-27 이 문단이 여는 띠의 단 정의. 한/글은 문단 첫머리의 단 정의만 읽는다 — 글이나 다른 부호 뒤에 든 것은 띠를 새로 열되 그 띠는 단 하나다
+    /// (한/글 2022 시험지 `b11_midcol`: 글 가운데·글 끝·책갈피 뒤·도형 뒤·둘째 줄, 두 단 안에서도 26가지 모두). 구역 정의가 든 문단은 재지 않아 자리를 가리지 않는다.
+    pub(crate) fn band_definition(&self) -> Option<&crate::model::page::ColumnDef> {
+        static SINGLE: std::sync::LazyLock<crate::model::page::ColumnDef> = std::sync::LazyLock::new(Default::default);
+        let (at, definition) = self.controls.iter().enumerate().find_map(|(at, control)| match control {
+            Control::ColumnDef(definition) => Some((at, definition)),
+            _ => None,
+        })?;
+        let opens_section = self.controls.iter().any(|control| matches!(control, Control::SectionDef(_)));
+        // 부호가 글 사이에 제 칸(8유닛)을 가질 때만 글 뒤다. HWP3 를 읽는 쪽이 문단 머리에 끼워 넣은 정의는 칸이 없다.
+        let after_text = |position: usize| {
+            let last = position.checked_sub(1).and_then(|last| Some(self.char_offsets.get(last)? + Self::char_stream_len(self.text.chars().nth(last)?)));
+            let next = self.char_offsets.get(position).copied().unwrap_or(self.char_count.saturating_sub(1));
+            last.is_some_and(|end| next >= end + 8)
+        };
+        let head = opens_section || at == 0 && !self.control_text_positions().first().is_some_and(|position| after_text(*position));
+        Some(if head { definition } else { &SINGLE })
+    }
+
+    /// [hwpx-cowork] 2026-12-27 줄이 없거나 모두 우리가 지은 문단인가([`LineSeg::is_built`]).
+    pub(crate) fn lines_are_built(&self) -> bool {
+        self.line_segs.iter().all(LineSeg::is_built)
+    }
+
+    /// 시험: 파일에 적힌 줄 자리(없으면 지금 값).
+    #[cfg(test)]
+    pub(crate) fn tops_in_file(&self) -> Vec<i32> {
+        self.file_vertical_pos.clone().unwrap_or_else(|| self.line_segs.iter().map(|line| line.vertical_pos).collect())
+    }
+
+    /// [hwpx-cowork] 2026-12-27 줄 나눔·높이·기준선·간격은 파일(한/글)의 것이고 세로 자리만 우리가 센 문단.
+    pub(crate) fn keeps_file_lines(&self) -> bool {
+        !self.line_segs.is_empty() && self.line_segs.iter().all(LineSeg::is_file_line)
     }
 
     /// 묶음 빈칸의 원본 표기를 확인한다. 개별 출처가 없는 기존 입력은 종전의
@@ -906,6 +958,10 @@ pub struct OrphanFieldEnd {
     /// distinct 8-unit memo end marker whose sixth unit is this number; 0 means
     /// the field is not a memo.
     pub memo_index: u32,
+    /// [hwpx-cowork] 2026-12-27 파일에서 이 끝 앞에 있던 조판 부호의 수. 글이 없는 문단에서는 글자 자리만으로 끝과 개체의 차례를 알 수 없다 — 끝을 앞에 두면 단보다 넓은
+    /// 글자처럼 표가 빈 줄 하나 뒤로 밀린다(공개 문서 `sender_box_page_overlay_stamp`: [표][필드 끝][표], 한/글 2022 는 첫 줄이 표다). `None` = 모름(편집이 만든 끝).
+    #[serde(default, skip)]
+    pub controls_before: Option<usize>,
 }
 
 impl Paragraph {
@@ -1323,6 +1379,15 @@ impl Paragraph {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-27 파일에 적을 세로 자리. 저장과 구조 편집만 쓴다.
+    pub(crate) fn positions_to_save(&self) -> Option<&Vec<i32>> {
+        self.file_vertical_pos.as_ref()
+    }
+
+    pub(crate) fn positions_to_save_mut(&mut self) -> Option<&mut Vec<i32>> {
+        self.file_vertical_pos.as_mut()
+    }
+
     #[inline]
     pub fn stored_text_partition_is_dirty(&self) -> bool {
         self.stored_text_partition_dirty
@@ -1330,6 +1395,7 @@ impl Paragraph {
 
     /// Replace stored rows and their validity state at one owner boundary.
     pub(crate) fn replace_line_segs(&mut self, line_segs: Vec<LineSeg>) {
+        let same_starts = line_segs.len() == self.line_segs.len() && line_segs.iter().zip(&self.line_segs).all(|(new, had)| new.text_start == had.text_start);
         self.file_rows = Some(self.file_rows_kept_by(&line_segs));
         self.line_segs = line_segs;
         self.hwp3_saved_space_corrections.clear();
@@ -1339,8 +1405,8 @@ impl Paragraph {
         // A fresh vector has no renderer-appended suffix and cannot reuse a
         // source-position snapshot owned by the replaced rows.
         self.layout_only_fill_lines = 0;
-        self.source_line_seg_vertical_pos = None;
-        self.layout_rebased_body_axis = false;
+        // [hwpx-cowork] 2026-12-27 줄 나눔이 그대로면 파일에 적을 자리도 그대로다(여는 단계가 표 줄의 높이만 고쳐 적는다: 공개 문서 `issue10235` 문단 1480).
+        self.file_vertical_pos = self.file_vertical_pos.take().filter(|_| same_starts);
         // [hwpx-cowork] 새 줄 벡터는 원본 줄 나눔이 아니다.
         self.layout_source_text_partition = false;
         self.layout_original_body_line = None;
@@ -2675,7 +2741,7 @@ impl Paragraph {
                 .then_some(CodeSlot { control_idx, char_pos: s, placeholder: false });
         }
         // [hwpx-cowork] 2026-12-15 읽기 전용 필드(문서 정보·날짜 코드·문서 날짜·파일 경로 — `FieldType::hangul_read_only`) — 한/글 2022 실측
-        // (`artifacts/caret-codes-20261215/save-cmp/out/h-all.json` p12, `out/h-fields.json` p33·p35·p37): 시작·끝 표지를 Backspace/Delete 로
+        // ( p12, `out/h-fields.json` p33·p35·p37): 시작·끝 표지를 Backspace/Delete 로
         // 지우면 필드만 없어지고 안의 글은 그대로 남는다(메모 빼기와 같은 길). 2026-12-15 하이퍼링크·상호 참조·계산식·책갈피 필드·사용자 정보·메일 머지·
         // 개인 정보도 같다(`FieldType::hangul_unwraps_at_marker` — h-fields p25~p45 표지 옆 Backspace·Delete = '가나마바다라')
         if matches!(self.controls.get(control_idx), Some(Control::Field(f)) if f.field_type.hangul_unwraps_at_marker()) {
@@ -2884,7 +2950,7 @@ impl Paragraph {
             self.shift_position_metadata_for_stream_insertion(at, CTRL_CHAR_CODE_UNITS);
         }
         self.char_count += CTRL_CHAR_CODE_UNITS;
-        self.orphan_field_ends.push(OrphanFieldEnd { char_idx: p, ..end });
+        self.orphan_field_ends.push(OrphanFieldEnd { char_idx: p, controls_before: None, ..end });
         self.orphan_field_ends.sort_by_key(|o| o.char_idx);
         self.has_para_text = true;
     }
@@ -3012,7 +3078,7 @@ impl Paragraph {
     }
 
     /// [hwpx-cowork] 같은 문단에서 닫히는 필드 `controls[control_idx]` 의 시작·끝 표지 칸을 뺀다(글은 남긴다) — 메모 빼기와 같은 길.
-    /// 선택 지우기가 누름틀 부호를 지울 때 쓴다(한/글 2022 실측 2026-12-14 `artifacts/delete-all-20261214/hangul-fixture2.json`:
+    /// 선택 지우기가 누름틀 부호를 지울 때 쓴다(한/글 2022 실측 2026-12-14:
     /// 누름틀 시작이나 끝 부호가 고른 범위 안이면 누름틀이 없어지고 안의 남은 글은 그대로 남는다).
     pub fn remove_field_markers(&mut self, control_idx: usize) -> bool {
         let Some(k) = self.field_ranges.iter().position(|r| r.control_idx == control_idx) else {
@@ -3073,7 +3139,7 @@ impl Paragraph {
     ///
     /// [hwpx-cowork] 2026-12-03 사용자 규칙 — 메모는 사용자가 메모 조판 부호를 지울 때만 지운다. 붙은 글을 모두 지워도, 빈 범위
     /// (빈칸만 감싼·글 없는) 메모여도, 문단·구역을 합쳐도 남는다. 종전에는 '붙은 글이 모두 범위 안'이면 부호가 범위 경계(밖)에 있어도
-    /// 메모를 뺐다(메모 글만 꼭 맞게 골라 지우면 메모가 사라짐 — artifacts/memo-loss-20261203/README.md 사례.
+    /// 메모를 뺐다(메모 글만 꼭 맞게 골라 지우면 메모가 사라지던 사례).
     /// 시작·끝 두 부호가 모두 범위 안일 때(메모를 통째로 고른 선택)만 뺀다. 한쪽만 걸친 선택은 붙은 글만 줄고 메모는 남는다(종전과 같음).
     pub fn memos_in_deleted_range(&self, from: usize, to: usize, lead: bool, trail: bool) -> Vec<usize> {
         let inside = |p: usize| (p > from || (lead && p == from)) && (p < to || (trail && p == to));
@@ -3157,7 +3223,7 @@ impl Paragraph {
         // 일반 이동형 컨트롤로 분류하면 split의 논리 offset 계산에 Field가 더해져
         // ClickHere 복사/붙여넣기 경계가 한 글자씩 어긋난다.
         // [hwpx-cowork] 2026-12-15 Enter(`split_paragraph_at_code_gap_native`)는 캐럿 자리로 가른다 — 한/글 2022 실측
-        // (`artifacts/caret-codes-20261215/save-cmp`, 조판 부호 23종 × 멈출 자리마다 Enter): 캐럿 뒤의 부호·개체는 모두 새 문단,
+        // (조판 부호 23종 × 멈출 자리마다 Enter): 캐럿 뒤의 부호·개체는 모두 새 문단,
         // 캐럿 앞(나누는 틈에서 캐럿 앞 부호 `keep` 개)은 앞 문단에 남는다. [감추기]·[새 번호]·[책갈피]·[머리말]·[꼬리말]·
         // [쪽 번호 위치] 도 글처럼 옮는다(예전에는 늘 앞 문단 끝에 남아 '가나[감추기]다라' 를 '가|나' 에서 가르면 '가[감추기]' / '나다라'),
         // 캐럿 앞 틈의 선·표·그림(떠 있는 개체)은 앞 문단에 남는다(예전에는 늘 새 문단 — '[선]|가나다라' 의 Enter 가 빈 문단을 앞에 만들었다).
@@ -3323,7 +3389,7 @@ impl Paragraph {
             .orphan_field_ends
             .iter()
             .filter(|o| o.char_idx > split_pos)
-            .map(|o| OrphanFieldEnd { char_idx: o.char_idx - split_pos, ..o.clone() })
+            .map(|o| OrphanFieldEnd { char_idx: o.char_idx - split_pos, controls_before: None, ..o.clone() })
             .collect();
         self.orphan_field_ends.retain(|o| o.char_idx <= split_pos);
         let new_markpen_marks: Vec<MarkpenMark> = self
@@ -3488,6 +3554,7 @@ impl Paragraph {
                             field_id: fr.end_field_id,
                             begin_ctrl_id: field.ctrl_id,
                             memo_index: if field.field_type == FieldType::Memo { field.memo_index_from_command() } else { 0 },
+                            controls_before: None,
                         });
                     }
                     continue;
@@ -3636,18 +3703,15 @@ impl Paragraph {
             layout_field_values: Vec::new(),
             // 분리된 문단의 줄은 새로 계산된 것이라 조판 전용 보강 줄이 없다 (#4677).
             layout_only_fill_lines: 0,
-            // 편집으로 갈라진 문단의 원본 vertpos 스냅샷은 무효다 (#5847).
-            source_line_seg_vertical_pos: None,
+            file_vertical_pos: None,
             // 새 줄은 본문 축을 이어 붙인 저장 줄이 아니다.
-            layout_rebased_body_axis: false,
             // [hwpx-cowork] 갈라진 문단의 줄 나눔은 원본 것이 아니다.
             layout_source_text_partition: false,
             layout_original_body_line: None,
             file_lines: None,
             unread_objects: new_unread_objects,
             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
-            stored_flow_shifted: false,
-            stored_flow_moved: 0,
+            opened_seat: None,
             layout_cell_grid: None,
             // 새로 계산된 줄은 `char_offsets` 와 같은 HWP5 축에서 나오므로 보정이 없다 (#5961).
             hwpx_axis_shift: 0,
@@ -3711,7 +3775,7 @@ impl Paragraph {
             // [hwpx-cowork] 빈 문단의 다단락 필드 끝(차례 마지막 빈 줄)은 이어 받는다 — 버리면 차례 필드가 닫히지 않는다
             let at = self.text.chars().count();
             for o in &other.orphan_field_ends {
-                self.orphan_field_ends.push(OrphanFieldEnd { char_idx: at, ..o.clone() });
+                self.orphan_field_ends.push(OrphanFieldEnd { char_idx: at, controls_before: None, ..o.clone() });
                 self.char_count += CTRL_CHAR_CODE_UNITS;
             }
             let end = self.char_count.saturating_sub(1);
@@ -3906,7 +3970,7 @@ impl Paragraph {
         }
         // [hwpx-cowork] 다단락 필드 끝(차례 필드 끝)도 이어 받는다 — 차례 마지막 줄에서 Backspace 해도 차례가 닫힌 채로 남는다
         for o in &other.orphan_field_ends {
-            self.orphan_field_ends.push(OrphanFieldEnd { char_idx: o.char_idx + self_text_len, ..o.clone() });
+            self.orphan_field_ends.push(OrphanFieldEnd { char_idx: o.char_idx + self_text_len, controls_before: None, ..o.clone() });
         }
 
         // 5-2. controls / ctrl_data_records / control_mask 병합 (#1323)

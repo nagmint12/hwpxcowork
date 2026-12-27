@@ -4,11 +4,11 @@
 // 두 갈래:
 //   grid  — 줄 수가 바뀌는 자료 표(예산·일정 표): 머리행·본문·합계 줄 × 열마다 한 모양. 본문 모양은 예시 본문 줄들의 최빈값(줄 맞춤용 손질은 버림)
 //   fixed — 모양이 정해진 장식 표(장 머리 띠·제목 상자·요약 상자·참고 상자): 칸마다 그대로, 병합 그대로, 크기가 같아야 한다
-// 열 수가 꼴과 다르면(grid): 첫 열 = 꼴 첫 열, 끝 열 = 꼴 끝 열, 가운데 열 = 꼴 가운데 열(가까운 것) — 너비는 첫·끝 열 그대로, 나머지를 가운데 열들이 나눈다.
+// 열 수가 꼴과 다르면(grid): 첫 열 = 꼴 첫 열, 끝 열 = 꼴 끝 열, 가운데 열 = 꼴 가운데 열(가까운 것) — 선·배경·글 모양의 대응이고, 너비는 꼴의 것을 옮기지 않고 새 표의 글 길이로 정한다(표 폭은 꼴 그대로 — 12-25).
 import { EngineError, quote, someOf } from '../errors.js';
 import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalogReadOnly, forcedPageBreak, styleDefinitions, charShapeProps, charFontSpace } from '../formatting.js';
 import { tableGeometry, readBorderFill, lineSpec } from '../table-edit.js';
-import { sectionTextHeight } from '../table.js';
+import { sectionTextHeight, columnWidths, tableLines, withoutSpans } from '../table.js';
 import { captionPlacement } from '../caption-place.js';
 
 const MM = 7200 / 25.4;
@@ -386,7 +386,7 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
     if (!m) fail('TABLE_LOOK', `표 꼴의 병합 범위를 읽을 수 없습니다(받은 ${quote(String(s))} — 'r0c0:r1c1' 꼴)`);
     return m.slice(1).map(Number);
   };
-  let grid; let merges = []; let widthsMm; const heights = [];
+  let grid; let merges = []; let widthsMm; let fitMm = null; const heights = [];
   if (look.kind === 'fixed') {
     if (look.rows !== nRows || look.cols !== nCols) fail('TABLE_LOOK', `이 꼴은 ${look.rows}×${look.cols} 고정 모양입니다 — rows 를 ${look.rows}줄 × ${look.cols}칸으로 주세요(지금 ${nRows}×${nCols}). 덮이는 칸·빈 칸은 '' 로`);
     if (look.cells?.length !== nRows || look.cells.some(row => row?.length !== nCols) || (look.row_heights_mm && look.row_heights_mm.length !== nRows)) {
@@ -446,17 +446,9 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
     }
     const w = sameShape ? look.col_widths_mm || [] : [];
     if (w.length === nCols) widthsMm = w;
-    else if (w.length) {
-      const width = look.width_mm || w.reduce((s, v) => s + v, 0);
-      if (nCols === 1 || w.length === 1) widthsMm = Array(nCols).fill(width / nCols);
-      else if (w.length > 2 && nCols > 2) widthsMm = [w[0], ...Array(nCols - 2).fill((width - w[0] - w.at(-1)) / (nCols - 2)), w.at(-1)];
-      else {
-        // 가운데 열이 사라지거나 새로 생기면 표 전체 폭을 지키면서 첫·끝 열의 비율로 나눈다.
-        const weights = [w[0], ...Array(nCols - 2).fill((w[0] + w.at(-1)) / 2), w.at(-1)];
-        const sum = weights.reduce((s, v) => s + v, 0);
-        widthsMm = weights.map((v) => width * v / sum);
-      }
-    }
+    // [hwpx-cowork] 2026-12-25(9) 열 수가 다르면 꼴의 열 너비를 옮기지 않는다 — 예시 표의 열 구성·글 양에서 나온 값이라 긴 글 열이 14.7mm, 짧은 끝 열이 112mm 가 됐다(6차 운영 실험 E1 —
+    // 그런 표 17개 중 14개를 AI 가 손으로 고쳤고, 고치지 않은 표 하나는 한 쪽을 넘겼다). 표 폭(fitMm)만 꼴대로 두고 열 너비는 새 표의 글 길이로(applyTableLook — engine/table.js columnWidths)
+    else if (w.length) fitMm = look.width_mm || w.reduce((s, v) => s + v, 0);
   }
   if (widthsMm && (widthsMm.length !== nCols || widthsMm.some((w) => !Number.isFinite(w) || w <= 0))) fail('TABLE_LOOK', `새 표에 맞는 양수 열 너비가 필요합니다(새 표 ${nCols}열 — 꼴의 열 너비 ${widthsMm.length}개 ${quote(JSON.stringify(widthsMm), 60)})`);
   const requested = (given || []).map(rangeOf);
@@ -532,7 +524,7 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
       fmt.get(k).cells.push([r, c]);
     }
   }
-  return { widthsMm: widthsMm?.length === nCols ? widthsMm : null, totalMm: widthsMm ? r3(widthsMm.reduce((s, v) => s + v, 0)) : null, heights, cells, formats: [...fmt.values()], merges, pageBreakBefore: !!look.page_break_before, align: look.align || null };
+  return { widthsMm: widthsMm?.length === nCols ? widthsMm : null, totalMm: widthsMm ? r3(widthsMm.reduce((s, v) => s + v, 0)) : null, fitMm: fitMm == null ? null : r3(fitMm), heights, cells, formats: [...fmt.values()], merges, pageBreakBefore: !!look.page_break_before, align: look.align || null };
 }
 
 /**
@@ -561,6 +553,29 @@ function tableBoxOp(look) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-25(9) 자료 표 꼴(grid)로 만드는 새 표의 열 너비 → { widthsMm, by:'look'|'text', lines?, was? } | null(꼴에 너비가 없다).
+ *  · 열 수가 같으면 꼴의 너비(기관 서식이 저장한 값) 그대로 — 다만 그 너비로 두면 줄 합이 글 길이로 나눈 것의 MISFIT 배를 넘고 두 줄 이상 길 때는 글 길이로(예시와 글의 짜임이 다른 표:
+ *    '구분' 10mm·'비고' 76mm 에 긴 구분·짧은 비고를 넣어 38줄이 된 것 등 — 운영 실험의 그런 표 34개 중 5개, AI 가 다섯 모두 손으로 고쳤다. 나머지 29개는 이 문턱 아래)
+ *  · 열 수가 다르면 꼴의 표 폭 안에서 글 길이로(예시의 열 너비는 다른 열 구성의 것이다)
+ * rows = 칸 글(줄 바꿈 포함), merges = 'r0c0:r0c2' 꼴들(여러 열에 걸친 칸의 글은 세지 않는다), ownEm = 꼴에 글자 크기가 없을 때의 칸 글자 크기(HWPUNIT). 본문이 모두 빈 열(손으로 쓸 칸)은 꼴의 너비를 지킨다
+ */
+const MISFIT = 1.5;
+export function lookWidths(look, rows, { headerRows = null, merges = [], ownEm = 1000 } = {}) {
+  const w = look?.kind === 'grid' ? look.col_widths_mm : null; if (!w?.length || !rows.length) return null;
+  const n = Math.max(...rows.map((r) => r.length)); const grid = withoutSpans(rows.map((r) => Array.from({ length: n }, (_, c) => String(r[c] ?? ''))), merges);
+  const cells = look.body?.cells || []; const ch = cells.map((x) => x?.char).find((x) => x?.sizePt); const m = cells.map((x) => x?.padding_mm).find(Boolean) || look.table_box?.in_margin_mm;
+  const opt = { em: ch ? ch.sizePt * 100 * ((ch.ratioPct ?? 100) / 100) * (1 + (ch.spacingPct ?? 0) / 100) : ownEm, pad: m ? ((m.left ?? 1.8) + (m.right ?? 1.8)) * MM : 1000 };
+  const total = (look.width_mm || w.reduce((s, v) => s + v, 0)) * MM; const out = (list) => list.map((x) => r3(x / MM));
+  if (w.length !== n) return { widthsMm: out(columnWidths(grid, Math.round(total), opt)), by: 'text' };
+  const hr = Math.max(0, Math.min(grid.length, headerRows ?? look.header_rows ?? 1)); const own = w.map((x) => x * MM);
+  const keep = own.map((_, c) => grid.length > hr && grid.slice(hr).every((r) => !r[c].trim())); const open = own.map((_, c) => c).filter((c) => !keep[c]);
+  if (open.length < 2) return { widthsMm: w, by: 'look' };
+  const part = columnWidths(grid.map((r) => open.map((c) => r[c])), Math.round(open.reduce((s, c) => s + own[c], 0)), opt); const fit = own.slice(); open.forEach((c, i) => { fit[c] = part[i]; });
+  const was = tableLines(grid, own, opt); const lines = tableLines(grid, fit, opt);
+  return was > lines * MISFIT && was - lines >= 2 ? { widthsMm: out(fit), by: 'text', was, lines } : { widthsMm: w, by: 'look' };
+}
+
+/**
  * 문서의 표(key)에 꼴을 입힌다 — 표를 만든 직후(서버 반영 — 변경 추적 없이, 넣은 표와 함께 되돌린다). 칸 글 모양은 스타일(문서에 있으면) + 글자·문단 모양 그대로.
  * opts = { headerRows, merges(사람·AI 가 준 병합 — 주면 꼴 병합 대신), skipPageBreak } → { labels }
  */
@@ -572,6 +587,11 @@ export function applyTableLook(doc, key, look, { headerRows = null, merges = nul
   if (keepGrid) merges = tableGeometry(sec.xml.slice(t.start, t.end)).cells.filter((c) => c.rowSpan > 1 || c.colSpan > 1).map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`);
   const plan = planTableLook(look, t.rows, t.cols, { headerRows, merges, totalRow, keepGrid, lastLabel: lastLabel ?? (last && doc.text(last.ref, 'final')) });
   const ops = [];
+  if (!keepGrid && look.kind === 'grid') {
+    const rows = Array.from({ length: t.rows }, () => Array(t.cols).fill('')); for (const c of t.cells) if ((c.colSpan || 1) === 1) rows[c.row][c.col] = c.paras.map((p) => doc.text(p.ref, 'final')).join('\n');
+    const p0 = t.cells.find((c) => c.row === t.rows - 1)?.paras[0]; const got = lookWidths(look, rows, { headerRows, merges: plan.merges, ownEm: doc.header.charHeight(p0?.runs?.find((r) => r.charPr != null)?.charPr ?? '0') });
+    if (got) { plan.widthsMm = got.widthsMm; plan.totalMm ??= plan.fitMm; }
+  }
   for (const s of plan.merges) {
     const [row_from, col_from, row_to, col_to] = s.match(/\d+/g).map(Number);
     ops.push({ op: 'merge', range: { row_from, col_from, row_to, col_to } });

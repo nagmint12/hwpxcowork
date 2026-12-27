@@ -7,6 +7,18 @@ const NAME_START = /[A-Za-z_:]/;
 /** @typedef {{type:'open'|'close'|'selfclose'|'text'|'other', name?:string, start:number, end:number, attrStart?:number, attrEnd?:number}} Token */
 
 // 태그 이름 글자 [A-Za-z0-9_:.\-] (글자 코드)
+// [hwpx-cowork] 2026-12-27 잘라 낸 글이 원문 전체를 붙잡지 않게 떼어 낸 사본. V8 은 13자 이상을 자르면 사본을 만들지 않고 원문을 가리킨다 — 구역을 부분만
+// 다시 읽을 때마다 새로 읽은 문단의 태그 이름('hp:insertBegin')·속성 값이 그 판의 구역 글(수 MB)을 하나씩 붙잡아, 메모가 든 문단 500개를 '변경 추적으로'
+// 고친 문서가 저장 뒤에도 힙 1.6GB 를 쥐었다. 값은 같다. 태그·속성 이름은 몇백 가지뿐이라 이름마다 사본 하나를 함께 쓴다
+const detach = (x) => (x !== undefined && x.length > 12 ? (' ' + x).slice(1) : x);
+const NAMES = new Map();
+const nameOf = (x) => {
+  if (x.length < 13) return x;
+  let v = NAMES.get(x);
+  if (v === undefined) { v = detach(x); if (NAMES.size < 4000) NAMES.set(v, v); }
+  return v;
+};
+
 const nameChar = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 58 || c === 46 || c === 45;
 
 // [hwpx-cowork] 2026-12-11 읽기만 하는 곳의 같은 글 다시 훑기 덜기: 같은 header.xml·묶음 목록을 한 제안 반영 안에서 여러 번 훑었다
@@ -77,7 +89,7 @@ function walk(xml, stop) {
     let k = isClose ? lt + 2 : lt + 1;
     const nameStart = k;
     while (k < end && nameChar(xml.charCodeAt(k))) k++;
-    const name = xml.slice(nameStart, k);
+    const name = nameOf(xml.slice(nameStart, k));
     const selfclose = !isClose && xml[end - 2] === '/';
     const t = {
       type: isClose ? 'close' : (selfclose ? 'selfclose' : 'open'),
@@ -97,7 +109,7 @@ export function attrs(xml, tok) {
   const s = xml.slice(tok.attrStart, tok.attrEnd);
   const re = /([A-Za-z_:][\w:.\-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
-  while ((m = re.exec(s))) map.set(m[1], decodeEntities(m[2] != null ? m[2] : m[3]));
+  while ((m = re.exec(s))) map.set(nameOf(m[1]), detach(decodeEntities(m[2] != null ? m[2] : m[3])));
   return map;
 }
 
@@ -112,7 +124,7 @@ export function attr(xml, tok, name) {
     if (ATTR_RES.size < 2000) ATTR_RES.set(name, re);
   }
   const m = re.exec(s);
-  return m ? decodeEntities(m[1] != null ? m[1] : m[2]) : undefined;
+  return m ? detach(decodeEntities(m[1] != null ? m[1] : m[2])) : undefined;
 }
 
 const ENT = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };

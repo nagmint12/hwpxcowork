@@ -73,25 +73,6 @@ fn discard(paragraphs: &mut [Paragraph], implicit_char_table: bool) {
     .expect("읽기 전용 렌더 사본의 캐시 폐기에는 실패 작업이 없다");
 }
 
-pub(crate) fn normalize(
-    original: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    implicit_char_table: bool,
-    cell_relative_frames: bool,
-) -> Option<Vec<Paragraph>> {
-    match normalize_with_storage(
-        original,
-        styles,
-        dpi,
-        implicit_char_table,
-        cell_relative_frames,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
 pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(
     original: &[Paragraph],
     styles: &ResolvedStyleSet,

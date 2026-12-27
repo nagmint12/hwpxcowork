@@ -2,46 +2,6 @@
 
 use crate::model::{control::Control, paragraph::Paragraph};
 
-/// 현재 단에 전체 계획이 들어가지 않으면 기존 행 분할 소유자가 처리한다.
-pub(crate) fn standalone_table_fragment_owner(para: &Paragraph) -> bool {
-    match standalone_table_fragment_owner_with_storage(para, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
-pub(crate) fn standalone_table_fragment_owner_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    storage: &S,
-) -> Result<bool, S::Error> {
-    let flow_objects = para
-        .controls
-        .iter()
-        .filter(|c| matches!(c, Control::Table(_)))
-        .count();
-    let has_text =
-        super::super::composer::expand_pua_display_text_with_storage(&para.text, storage)?
-            .chars()
-            .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace());
-    Ok(flow_objects == 1
-        && !has_text
-        && para.controls.iter().any(|control| {
-            matches!(control, Control::Table(table)
-                if table.common.treat_as_char
-                && table.row_count > 1
-                && table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak)
-        }))
-}
-
-/// Reflowed TAC rows also own the text preceding, separating and following
-/// their objects. Stored rows and controls with other owners retain that path.
-pub(crate) fn supports_table_text_rows(para: &Paragraph) -> bool {
-    match supports_table_text_rows_with_storage(para, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn supports_table_text_rows_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     storage: &S,
@@ -73,23 +33,15 @@ pub(crate) fn supports_table_text_rows_with_storage<S: crate::storage::Storage>(
     // 넘긴 표는 빈 필드 줄 + 표 줄의 두 줄이 되며, 그 줄 구성도 이 계획이 다시 나누지 않는다.
     // 작성 개행·공백만 있는 문단은 여러 줄이어도 기존처럼 이 계획이 줄을 소유한다.
     let single_composed_row = para.line_segs.len() == 1
-        && para.line_segs[0].tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-            != 0
         && para.controls.iter().enumerate().any(|(control, _)| {
             super::super::composer::owned_rowbreak_tac_height(para, control).is_some()
         });
     let has_composed_object_row = flow_objects == 1
         && !has_text
         && (single_composed_row || super::super::para_has_composed_object_rows(para));
-    // 본문 축만 새로 만든 경우 텍스트가 없는 문단의 저장 줄은 여전히
-    // 유효한 개체 높이를 소유한다. 줄 하나가 단일 TAC 표의 외곽 상자를
-    // 정확히 담을 때만 재구성된 축에서 같은 물리 줄 계획을 사용한다.
-    let rebased_single_table_row = para.rebased_single_table_row();
     // 저장 글줄이 남아 있어도 문자 분할이 무효화됐으면 원래 줄 소속을
     // 재사용할 수 없다. 표와 텍스트를 같은 물리 줄 계획에서 다시 구성한다.
-    Ok((super::super::para_has_no_stored_line_segs(para)
-        || para.stored_text_partition_is_dirty()
-        || rebased_single_table_row)
+    Ok((para.lines_are_built() || para.stored_text_partition_is_dirty())
         && !has_composed_object_row
         && !para.text.contains('\t')
         && para
@@ -98,17 +50,7 @@ pub(crate) fn supports_table_text_rows_with_storage<S: crate::storage::Storage>(
             .any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
         && para.controls.iter().all(|c| match c {
             Control::Table(t) => {
-                // Captions and cell notes have their own placement/reservation owner.
-                // [hwpx-cowork] 2026-11-25 글자처럼 표의 캡션은 이 계획이 표의 차지 상자로 함께 소유한다
-                // (`tac_table_caption_in_row` — 줄 폭·높이, 그리기는 `layout_table` 이 캡션째 그린다).
-                (t.caption.is_none() || tac_table_caption_in_row(t))
-                    && !t.cells.iter().any(|cell| {
-                        cell.paragraphs.iter().any(|p| {
-                            p.controls
-                                .iter()
-                                .any(|c| matches!(c, Control::Footnote(_) | Control::Table(_)))
-                        })
-                    })
+                owns_table_in_row(t)
                     && (t.common.treat_as_char
                         || (matches!(
                             t.common.text_wrap,
@@ -132,6 +74,19 @@ pub(crate) fn supports_table_text_rows_with_storage<S: crate::storage::Storage>(
             Control::Header(_) | Control::Footer(_) => true,
             c => super::super::composer::control_is_width_neutral_marker(c),
         }))
+}
+
+/// 이 계획이 줄의 상자로 지을 수 있는 표인가. Captions and cell notes have their own placement/reservation owner.
+/// [hwpx-cowork] 2026-11-25 글자처럼 표의 캡션은 이 계획이 표의 차지 상자로 함께 소유한다(`tac_table_caption_in_row` — 줄 폭·높이, 그리기는 `layout_table` 이 캡션째 그린다).
+pub(crate) fn owns_table_in_row(t: &crate::model::table::Table) -> bool {
+    (t.caption.is_none() || tac_table_caption_in_row(t))
+        && !t.cells.iter().any(|cell| {
+            cell.paragraphs.iter().any(|p| {
+                p.controls
+                    .iter()
+                    .any(|c| matches!(c, Control::Footnote(_) | Control::Table(_)))
+            })
+        })
 }
 
 /// [hwpx-cowork] 2026-11-25 글자처럼 취급 표의 캡션(위·아래·왼·오른)을 공통 물리 줄 계획이 표와 함께 소유하는가.
@@ -191,6 +146,17 @@ pub(crate) fn supports_page_square_table_rows(para: &Paragraph) -> bool {
             }
             c => super::super::composer::control_is_width_neutral_marker(c),
         })
+}
+
+
+#[cfg(test)]
+/// Reflowed TAC rows also own the text preceding, separating and following
+/// their objects. Stored rows and controls with other owners retain that path.
+pub(crate) fn supports_table_text_rows(para: &Paragraph) -> bool {
+    match supports_table_text_rows_with_storage(para, &crate::storage::Unbounded) {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
 }
 
 #[cfg(test)]

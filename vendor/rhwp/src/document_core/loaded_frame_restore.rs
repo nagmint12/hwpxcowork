@@ -3,7 +3,7 @@
 use super::{DocumentCore, TableTextReflowKey};
 use crate::model::control::Control;
 use crate::model::document::{Document, Section};
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{FileLines, Paragraph};
 use crate::model::raw_provenance::{
     bytes_digest, doc_info_model_digest, record_digest, section_model_digest,
 };
@@ -19,6 +19,32 @@ struct LoadedSection {
     text_delta: [u8; 32],
     source_stream: Option<(Vec<u8>, [u8; 32])>,
     restore_pending: bool,
+    /// [hwpx-cowork] 2026-12-25 여는 단계가 줄을 새로 지은 칸 문단(차례, 파일 줄의 사본, 남은 파일 줄 수). 나머지는 모두 파일의 줄 그대로다.
+    rebuilt: Vec<(usize, Option<Box<FileLines>>, Option<u32>)>,
+}
+
+/// 본문 표(칸·캡션, 안쪽 표까지)의 문단을 차례로 본다.
+fn each_cell_paragraph<E>(paragraphs: &[Paragraph], visit: &mut dyn FnMut(&Paragraph) -> Result<(), E>) -> Result<(), E> {
+    for control in paragraphs.iter().flat_map(|p| &p.controls) {
+        let Control::Table(table) = control else { continue };
+        let caption = table.caption.as_ref().map(|caption| &caption.paragraphs);
+        for list in table.cells.iter().map(|cell| &cell.paragraphs).chain(caption) {
+            list.iter().try_for_each(&mut *visit)?;
+            each_cell_paragraph(list, visit)?;
+        }
+    }
+    Ok(())
+}
+/// 위와 같은 차례.
+fn each_cell_paragraph_mut(paragraphs: &mut [Paragraph], visit: &mut dyn FnMut(&mut Paragraph)) {
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let Control::Table(table) = control else { continue };
+        let caption = table.caption.as_mut().map(|caption| &mut caption.paragraphs);
+        for list in table.cells.iter_mut().map(|cell| &mut cell.paragraphs).chain(caption) {
+            list.iter_mut().for_each(&mut *visit);
+            each_cell_paragraph_mut(list, visit);
+        }
+    }
 }
 
 pub(crate) struct LoadedFrames {
@@ -51,7 +77,7 @@ impl<'a> PersistenceInputs<'a> {
                 (
                     paragraph.stored_text_partition_dirty,
                     paragraph.cell_format_vpos_dirty,
-                    paragraph.source_line_seg_vertical_pos.as_deref(),
+                    paragraph.positions_to_save().map(Vec::as_slice),
                 ),
             )?;
             self.characters += paragraph.text.chars().count();
@@ -159,6 +185,19 @@ impl<'a> PersistenceInputs<'a> {
     }
 }
 
+impl LoadedSection {
+    /// 연 그대로인 구역의 칸 문단에 '파일에서 온 줄' 표지를 되돌린다.
+    fn restore_file_lines(&self, paragraphs: &mut [Paragraph]) {
+        let mut rebuilt = self.rebuilt.iter().peekable();
+        let mut at = 0;
+        each_cell_paragraph_mut(paragraphs, &mut |p| {
+            let had = rebuilt.next_if(|(index, _, _)| *index == at);
+            (p.file_lines, p.file_rows) = had.map_or((None, None), |(_, lines, rows)| (lines.clone(), *rows));
+            at += 1;
+        });
+    }
+}
+
 impl LoadedFrames {
     fn capture(document: &Document) -> Self {
         match Self::capture_with_storage(document, &crate::storage::Unbounded) {
@@ -174,7 +213,16 @@ impl LoadedFrames {
             doc_info: doc_info_model_digest(&document.doc_info, &document.doc_properties),
             sections: storage.try_collect(document.sections.iter().map(|section| {
                 let inputs = PersistenceInputs::section_with_storage(section, storage)?;
+                let (mut rebuilt, mut at) = (Vec::new(), 0usize);
+                each_cell_paragraph(&section.paragraphs, &mut |p| {
+                    if p.file_lines.is_some() || p.file_rows.is_some() {
+                        storage.push(&mut rebuilt, (at, p.file_lines.clone(), p.file_rows))?;
+                    }
+                    at += 1;
+                    Ok(())
+                })?;
                 Ok(LoadedSection {
+                    rebuilt,
                     model: section_model_digest(section),
                     persistence: record_digest(&inputs.paragraphs),
                     characters: inputs.characters,
@@ -289,6 +337,9 @@ impl DocumentCore {
             return false;
         }
         frames.sections[section].restore_pending = true;
+        // [hwpx-cowork] 2026-12-25 글·모양·줄이 모두 연 그대로다. 줄마다의 '파일에서 온 줄' 표지도 되돌린다 — 넣었다 지운 칸이 고친 칸으로 남으면 새 길은 파일의
+        // 줄을 다시 짓고, 저장본에 그 칸의 줄과 화면의 표 높이를 적었다(`issue2063` 0/4/0: 44,042 → 49,323). 1종만 켠 판은 그대로 둔다.
+        frames.sections[section].restore_file_lines(&mut self.document.sections[section].paragraphs);
         // 구역 전체가 원래 모델·스타일·저장 캐시 계약으로 돌아왔다. 다른 구역과
         // 아직 실제 변경이 남은 모델은 이 판정으로 해제하지 않는다.
         let mut changed = false;
@@ -305,6 +356,24 @@ impl DocumentCore {
         // raw 캐시 복원은 렌더 경로의 변경이다. 줄 프레임·유닛 점유가 그대로인
         // 편집까지 cellFlowChanged로 승격해 owner 전체를 재구성하지 않는다.
         changed
+    }
+
+    /// [hwpx-cowork] 2026-12-25 칸 문단을 합쳐(Enter 되돌리기) 구역이 연 그대로 돌아왔으면 칸 글을 지웠을 때와 같이 '파일에서 온 줄'·다시 조판한 표 표지를 되돌린다.
+    /// 떠 있는 표를 새 길로 놓을 때만 본다. 글자 수와 글의 지문이 처음과 같을 때만 모델 전체를 견준다.
+    pub(crate) fn restore_loaded_marks_after_cell_merge(&mut self, section: usize) {
+        let Some(frames) = &self.render_normalization.loaded_frames else { return };
+        let (Some(source), Some(current)) = (frames.sections.get(section), self.document.sections.get(section)) else { return };
+        let inputs = PersistenceInputs::section(current);
+        let same = inputs.characters == source.characters && inputs.text_fingerprint == source.text_fingerprint;
+        if !same || !frames.matches(&self.document, section) {
+            return;
+        }
+        source.restore_file_lines(&mut self.document.sections[section].paragraphs);
+        for control in self.document.sections[section].paragraphs.iter().flat_map(|p| &p.controls) {
+            if let Control::Table(table) = control {
+                self.render_normalization.text_reflowed_tables.restore_cell_text(&TableTextReflowKey::from_table(table));
+            }
+        }
     }
 
     /// 개체 편집도 원본 모델·스타일·저장 프레임이 모두 복원됐을 때만 로드 캐시를 돌린다.

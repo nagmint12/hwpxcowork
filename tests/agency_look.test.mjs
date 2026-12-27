@@ -40,13 +40,13 @@ test('자료 표 꼴: 머리행·본문·합계 줄 — 줄 수가 달라도 머
   assert.deepEqual(row(b, 4).map((x) => x.bf), row(a, dataT.rows - 1).map((x) => x.bf), '합계 줄 = 예시 끝 줄 꼴');
 });
 
-test('자료 표 꼴: 열 수가 다르면 첫 열·끝 열 꼴은 그대로, 가운데 열은 꼴의 가운데 열', () => {
+test('자료 표 꼴: 열 수가 다르면 첫 열·끝 열 꼴은 그대로, 가운데 열은 꼴의 가운데 열 · 열 너비는 옮기지 않고 표 폭만', () => {
   const ex = loadDoc(makeAgency('A').bytes);
   const [, dataT] = ex.tables();
   const look = extractTableLook(ex, dataT.key, { header_rows: 1, total_row: false });
   const plan = planTableLook(look, 3, 5, { headerRows: 1 });
-  assert.equal(plan.widthsMm.length, 5);
-  assert.equal(plan.widthsMm[0], look.col_widths_mm[0]); assert.equal(plan.widthsMm[4], look.col_widths_mm.at(-1));
+  // [2026-12-25(9)] 예전에는 첫·끝 열 너비를 예시대로 두고 가운데를 고르게 나눴다 — 이제 열 너비는 새 표의 글 길이로 정한다(applyTableLook, tests/table_widths_by_text.test.mjs)
+  assert.equal(plan.widthsMm, null); assert.ok(Math.abs(plan.fitMm - (look.width_mm || look.col_widths_mm.reduce((a, b) => a + b, 0))) < 0.004, '표 폭은 꼴 그대로');
   const hdr = plan.cells.filter((c) => c.row === 0);
   const lk0 = look.header[0].cells;
   assert.deepEqual(hdr[0].sides.left, parseLine(lk0[0].lines.left), '첫 열 왼쪽 선 = 꼴 첫 열');
@@ -89,14 +89,11 @@ test('합친 두 줄 머리, 한 줄 본문, 합계의 유무와 명시적 선�
   assert.equal(planTableLook(look, 4, 3, { lastLabel: '누계', totalRow: true }).merges.length, 2);
   for (const cols of [1,2,3,5]) {
     const plan = planTableLook(look, 3, cols);
-    assert.ok(plan.widthsMm.every(w => w > 0));
-    assert.ok(Math.abs(plan.widthsMm.reduce((a,b) => a+b,0) - look.width_mm) < 0.004);
+    if (cols === 3) { assert.ok(plan.widthsMm.every(w => w > 0)); assert.ok(Math.abs(plan.widthsMm.reduce((a,b) => a+b,0) - look.width_mm) < 0.004); }
+    else { assert.equal(plan.widthsMm, null); assert.ok(Math.abs(plan.fitMm - look.width_mm) < 0.004); }   // [2026-12-25(9)] 열 수가 다르면 폭만
   }
   const smaller = { kind: 'grid', col_widths_mm: [10,30], body: { cells: [{},{}] } };
-  const wider = planTableLook(smaller, 1, 3).widthsMm;
-  assert.ok(Math.abs(wider.reduce((a,b) => a+b) - 40) < 0.001);
-  assert.ok(wider.every(w => w > 0));
-  assert.equal(wider[2] / wider[0], 3);
+  const wider = planTableLook(smaller, 1, 3); assert.equal(wider.widthsMm, null); assert.equal(wider.fitMm, 40);
   assert.deepEqual(planTableLook(look, 3, 3, { merges: ['r0c1:r1c1'] }).merges, []);
 });
 

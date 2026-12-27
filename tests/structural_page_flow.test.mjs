@@ -178,22 +178,20 @@ test('긴 표에서 쪽 경계를 넘긴 줄은 즉시 보이고 연속 Enter와
     };
 
     assert.ok(visible(reference, 4).some(run => run.cellIdx === 88 && run.text === 'R0045'));
-    const tablePaints = doc => JSON.parse(doc.typesetResumeStats()).tablePaints;
-    const paintsBefore = tablePaints(candidate);
+    // 그린 표의 셈: 길이 하나인 엔진은 `tableLayoutStats`, 그 앞 엔진은 옛 길(`tablePaints`)과 새 길(`tableRouteStats`)이 따로 센다.
+    const tablePaints = doc => (typeof doc.tableLayoutStats === 'function'
+      ? JSON.parse(doc.tableLayoutStats()).painted
+      : (JSON.parse(doc.typesetResumeStats()).tablePaints ?? 0) + (typeof doc.tableRouteStats === 'function' ? JSON.parse(doc.tableRouteStats()).painted : 0));
     edit(89, 4, 1);
     matchWindow(4, 89, 5, 5);
-    if (typeof paintsBefore === 'number') {
-      const painted = tablePaints(candidate) - paintsBefore;
-      assert.ok(painted > 0, '현재 두 쪽의 실제 부분 그리기');
-      t.diagnostic(`현재/다음 쪽 부분 그리기 ${painted}회`);
-    }
+    assert.ok(tablePaints(candidate) > 0, '현재 두 쪽의 실제 부분 그리기');
     assert.ok(visible(candidate, 5).some(run => run.cellIdx === 89 && run.cellParaIdx === 5 && run.text === '기'));
     if (candidate.typesetTailPending()) assertSuccess(candidate.stepTypesetTail(0));
     edit(89, 5, 0);
     matchWindow(4, 89, 6, 5);
 
     // 우선 처리한 칸의 뒤쪽 조판이 진행 중인 상태에서 앞의 다른 행을 편집한다.
-    if (typeof paintsBefore === 'number') t.diagnostic(`앞 행 편집 직전 뒤쪽 조판 대기 ${candidate.typesetTailPending()}`);
+    t.diagnostic(`앞 행 편집 직전 뒤쪽 조판 대기 ${candidate.typesetTailPending()}`);
     assert.ok(visible(reference, 2).some(run => run.cellIdx === 44 && run.text === 'R0023'));
     edit(45, 0, 1);
     matchWindow(2, 45, 1, 2);

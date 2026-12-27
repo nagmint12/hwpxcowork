@@ -15,13 +15,6 @@ pub(crate) struct FrameGeometry {
 }
 
 impl ComposedParagraph {
-    /// 여러 인라인 표의 같은 줄/다른 줄 소속을 현재 프레임이 발행했는지 본다.
-    pub(crate) fn frame_owns_multiple_inline_tables(&self) -> bool {
-        self.frame_geometry
-            .as_ref()
-            .is_some_and(|frame| !frame.stored_partition && frame.inline_table_heights.len() > 1)
-    }
-
     /// 저장 줄과 현재 프레임은 같은 원시 제어문 슬롯 축을 소비한다.
     pub(crate) fn control_line_indices(&self, para: &Paragraph) -> Option<Vec<usize>> {
         if let Some(frame) = self
@@ -38,7 +31,7 @@ impl ComposedParagraph {
                     )
                 })
                 .collect()
-        } else if crate::renderer::para_has_no_stored_line_segs(para) {
+        } else if para.lines_are_built() {
             // 합성 줄은 저장 캐시로 수용하지 않는다. 대신 조합기가 이미 발행한
             // 개체의 실제 줄 소속을 사용해 측정과 전체·부분 배치가 공유한다.
             (0..para.controls.len())
@@ -53,15 +46,6 @@ impl ComposedParagraph {
         } else {
             crate::renderer::float_placement::stored_control_line_indices(para)
         }
-    }
-
-    /// 원본 표의 식별자는 유지하고 앵커 계산에는 현재 프레임의 본체 높이를 쓴다.
-    pub(crate) fn inline_table_height_hu(&self, index: usize) -> Option<u32> {
-        self.frame_geometry
-            .as_ref()?
-            .inline_table_heights
-            .iter()
-            .find_map(|&(owner, height)| (owner == index).then_some(height))
     }
 
     /// 실제 프레임 줄의 점유 높이에 포함해 발행한 인라인 표인지 조회한다.
@@ -100,7 +84,6 @@ impl ComposedParagraph {
                     if frame.stored_partition {
                         paragraph.line_segs = lines;
                         paragraph.layout_space_metrics = spaces;
-                        paragraph.source_line_seg_vertical_pos = None;
                     } else {
                         paragraph.replace_line_segs_with_space_metrics(lines, spaces);
                     }

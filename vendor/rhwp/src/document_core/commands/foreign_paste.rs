@@ -176,7 +176,7 @@ impl crate::document_core::DocumentCore {
     ) -> Result<String, HwpError> {
         // [hwpx-cowork] 2026-11-23 빈 문서에 붙일 때는 Hwp Native·HWPX 조각과 같이 원본 구역 정의·서식표를
         // 통째로 받는다(한/글 2022 도 빈 문서에 붙이면 클립보드의 구역 정의를 쓴다 — 실측
-        // `artifacts/clipboard-pure-20261123/ref/hh-all.hwpx` 쪽 여백 = 원본). 종전에는 이 갈래가 없어
+        // 한/글 쪽 여백 = 원본). 종전에는 이 갈래가 없어
         // 문서모델로 붙인 문서만 받는 문서의 쪽 여백(8504)으로 조판돼 쪽 수가 달라졌다.
         if self.can_adopt_document_fragment_native(section_idx, para_idx, path, char_offset) {
             let bytes = Self::hwp_json_to_hwpx_native(json)?;
@@ -288,8 +288,9 @@ impl crate::document_core::DocumentCore {
 
     pub(crate) fn paste_fragment_document(
         &mut self, section_idx: usize, para_idx: usize,
-        path: &[(usize, usize, usize)], char_offset: usize, foreign: Document,
+        path: &[(usize, usize, usize)], char_offset: usize, mut foreign: Document,
     ) -> Result<String, HwpError> {
+        super::sound_input::settle(&mut foreign.sections)?;
         self.finish_range_source(); // [hwpx-cowork] 원본 문단 순서를 재편하는 작업 경계
         self.resolve_control_para(section_idx, para_idx, path)?;
         let mut paragraphs: Vec<_> = foreign.sections.iter()

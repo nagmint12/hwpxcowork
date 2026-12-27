@@ -7,49 +7,11 @@
 //! 1. HeightMeasurer로 모든 콘텐츠의 실제 렌더링 높이를 측정
 //! 2. 측정된 높이를 기반으로 정확한 페이지 분할 수행
 
-use super::composer::ComposedParagraph;
-use super::height_measurer::{HeightMeasurer, MeasuredSection};
 use super::page_layout::PageLayoutInfo;
-use super::style_resolver::ResolvedStyleSet;
 use crate::model::control::Control;
 use crate::model::footnote::{Endnote, Footnote, FootnoteShape};
 use crate::model::header_footer::HeaderFooterApply;
-use crate::model::page::{ColumnDef, PageDef};
 use crate::model::paragraph::Paragraph;
-
-/// 쪽 시작의 숨김 표식은 본문 점유가 아니다. 빈 컨트롤 호스트는 제외한다.
-pub(crate) fn page_starts_with_hidden_empty_lines(
-    para: &Paragraph,
-    items: &[PageItem],
-    hidden: &std::collections::HashSet<usize>,
-) -> bool {
-    // 저장 줄이 없는 빈 문단은 실제 줄 상자를 소유할 수 있다. 저장 쪽의
-    // 숨김 표식으로 추정하지 않고 기존 빈 문단 배치에 맡긴다.
-    !para.line_segs.is_empty()
-        // 명시 쪽·구역 나누기를 소유한 문단은 사용자가 만든 줄 상자를
-        // 유지한다. 저장 조판에서 추정한 자동 경계만 숨김 대상이 될 수 있다.
-        && (!matches!(
-            para.column_type,
-            crate::model::paragraph::ColumnBreakType::Page
-                | crate::model::paragraph::ColumnBreakType::Section
-        ) || para.page_break_synthesized)
-        && para.controls.is_empty()
-        && para
-            .text
-            .chars()
-            .all(|c| c.is_control() || c.is_whitespace())
-        && page_has_only_hidden_empty_lines(items, hidden)
-}
-
-pub(crate) fn page_has_only_hidden_empty_lines(
-    items: &[PageItem],
-    hidden: &std::collections::HashSet<usize>,
-) -> bool {
-    items.iter().all(|item| match item {
-        PageItem::FullParagraph { para_index } => hidden.contains(para_index),
-        _ => false,
-    })
-}
 
 /// 쪽 첫 빈 줄을 감춰 공간이 바뀌면 이전 조판의 자동 경계는 fit으로 재판정한다.
 /// 명시적 쪽 나누기와 개체를 소유한 문단은 저장된 경계를 유지한다.
@@ -104,45 +66,6 @@ pub fn footnote_separator_overhead_px(shape: &FootnoteShape, dpi: f64) -> f64 {
 
 pub fn footnote_between_notes_margin_px(shape: &FootnoteShape, dpi: f64) -> f64 {
     super::hwpunit_to_px(shape.between_notes_margin_hu() as i32, dpi)
-}
-
-/// 저장 줄이 없는 문단의 기존 inline field reset 경계를 두 엔진이 공유한다.
-/// HWP3 계보는 field reset 인코딩의 근거가 아니므로 경계를 합성하지 않는다.
-/// 해당 문단은 실제 구성 줄과 가용 공간에 따른 일반 fit/분할을 소비한다.
-pub(crate) fn missing_lineseg_fragment_boundary(
-    para: &Paragraph,
-    line_count: usize,
-    current_height: f64,
-    available: f64,
-    _trailing_line_spacing: f64,
-    source_uses_inline_field_reset: bool,
-    hwp3_converted_missing_lineseg: bool,
-) -> Option<usize> {
-    // 줄 부재와 채움 비율로 HWP5 문단의 절반을 다른 쪽 소유로 바꾸지 않는다.
-    if hwp3_converted_missing_lineseg {
-        return None;
-    }
-    let minimum_fill_ratio = 0.75;
-    let fill_height = current_height;
-    let has_visible_text = para
-        .text
-        .chars()
-        .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}');
-    let controls_are_inline_text_metadata = para
-        .controls
-        .iter()
-        .all(|control| matches!(control, Control::Field(_) | Control::Hyperlink(_)));
-    if !para.line_segs.is_empty()
-        || line_count < 4
-        || fill_height < available * minimum_fill_ratio
-        || !has_visible_text
-        || !source_uses_inline_field_reset
-        || !controls_are_inline_text_metadata
-    {
-        return None;
-    }
-
-    Some(line_count - 1)
 }
 
 /// 미주 참조
@@ -348,24 +271,8 @@ pub struct EndnoteParaSource {
     pub cell_path: Vec<TableFootnotePathEntry>,
     /// Endnote 내부 문단 인덱스
     pub note_para_index: usize,
-    /// 줄의 물리 합집합을 재발행하면서 같은 전진 안에서 이미 소비한 후행 간격.
-    /// 원본 파일 속성이 아니라 fit과 배치가 공유하는 미주 끝줄의 투영 결과다.
-    pub tail_leading_consumed_hu: i32,
-    // [hwpx-cowork] 원본 미주가 편집될 때 직전 쪽의 표시 투영을 같은 입력으로 갱신한다.
-    pub render_offset: i32,
-    pub compact_spacing: bool,
 }
-crate::storage::clone_fields!(EndnoteParaSource, {section_index, para_index, control_index, cell_path, note_para_index, tail_leading_consumed_hu, render_offset, compact_spacing});
-
-impl EndnoteParaSource {
-    /// 같은 미주 컨트롤에서 나온 문단인가(내부 문단 번호는 보지 않는다).
-    pub fn same_note(&self, other: &EndnoteParaSource) -> bool {
-        self.section_index == other.section_index
-            && self.para_index == other.para_index
-            && self.control_index == other.control_index
-            && same_cell_path(&self.cell_path, &other.cell_path)
-    }
-}
+crate::storage::clone_fields!(EndnoteParaSource, {section_index, para_index, control_index, cell_path, note_para_index});
 
 /// 페이지 분할 결과: 페이지별 콘텐츠 참조
 #[derive(Debug, Clone)] // [hwpx-cowork] 동일 원문 스냅샷의 완료된 쪽 배치를 복원한다.
@@ -834,6 +741,8 @@ pub enum FootnoteSource {
     ShapeTextBox {
         para_index: usize,
         shape_control_index: usize,
+        /// [hwpx-cowork] 2026-12-27 묶음 안 몇째 글상자인가(`ShapeObject::textbox_shape_at` 의 번호). 독립 도형은 0.
+        tb_index: usize,
         tb_para_index: usize,
         tb_control_index: usize,
     },
@@ -876,11 +785,13 @@ impl crate::storage::CloneWithStorage for FootnoteSource {
             Self::ShapeTextBox {
                 para_index,
                 shape_control_index,
+                tb_index,
                 tb_para_index,
                 tb_control_index,
             } => Ok(Self::ShapeTextBox {
                 para_index: crate::storage::try_clone(para_index, storage)?,
                 shape_control_index: crate::storage::try_clone(shape_control_index, storage)?,
+                tb_index: crate::storage::try_clone(tb_index, storage)?,
                 tb_para_index: crate::storage::try_clone(tb_para_index, storage)?,
                 tb_control_index: crate::storage::try_clone(tb_control_index, storage)?,
             }),
@@ -1068,29 +979,30 @@ pub struct FootnoteRef {
 }
 crate::storage::clone_fields!(FootnoteRef, {column_index, number, source, fragment});
 
-/// 다음 원본 저장 줄이 확인한 재조판 문단의 실제 소비와 단 원점.
-#[derive(Debug, Clone, Copy)]
-#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
-pub struct ParagraphOrigin {
-    pub paragraph_index: usize,
-    pub spacing_before: f64,
-    pub source_vpos_base: i32,
-    pub flow_start: f64,
-    pub flow_end: f64,
+/// [hwpx-cowork] 2026-12-27 단에 놓은 것을 가리키는 이름 — 문단의 줄 묶음은 그 첫 줄, 개체는 제 조판 부호.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize)] // 조판 묶음
+pub enum FlowPart {
+    Lines(usize),
+    Object(usize),
+    /// 본문과 미주 사이의 구분선.
+    NoteRule,
 }
-crate::storage::clone_copy!(ParagraphOrigin);
+crate::storage::clone_copy!(FlowPart);
+
+/// 앞에서 문단이 늘거나 줄어 번호가 `offset` 만큼 밀릴 때 `page_band_flow_starts` 의 한 항목.
+fn shifted_flow_start(para: usize, start: f64, offset: i64) -> (usize, f64) {
+    ((para as i64 + offset).max(0) as usize, start)
+}
 
 /// 한 단(Column)에 배치될 콘텐츠
 #[derive(Debug, Clone)]
 #[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ColumnContent {
-    /// 측정이 확정한 문단 원점/간격. paint는 원본 줄 부재를 다시 추정하지 않는다.
-    pub paragraph_origins: std::collections::HashMap<usize, ParagraphOrigin>,
+    /// [hwpx-cowork] 2026-12-27 쪽 나눔이 줄과 개체를 놓을 때의 흐름(단 위끝에서 px, 문단 앞 간격을 더하기 앞). 그리기는 이 자리에서 그린다.
+    pub flow_tops: std::collections::HashMap<(usize, FlowPart), f64>,
     /// 실제 fit에 사용한 일반 본문 구성. 전체/부분 배치가 같은 줄을 소비한다.
     pub computed_paragraphs: std::collections::HashMap<usize, super::composer::ComposedParagraph>,
-    /// 부분 문단의 줄 범위는 이 수용된 구성의 문자 컷을 참조한다.
-    pub host_compositions:
-        std::collections::HashMap<usize, std::sync::Arc<super::composer::ComposedParagraph>>,
     /// 저장 사다리의 기준을 수용할 때 확정한 문단 끝(단 상대 좌표).
     /// 배치는 이후의 cursor 기준으로 같은 사다리를 다시 투영하지 않는다.
     pub stored_paragraph_flow_ends: std::collections::HashMap<usize, f64>,
@@ -1144,20 +1056,7 @@ pub struct ColumnContent {
     /// layout 시점까지 보존. layout 이 본 메타데이터로 wrap zone 판정 + LineSeg cs/sw
     /// 정합 렌더 (PR #589 wrap_precomputed 메커니즘 대체).
     pub wrap_anchors: std::collections::HashMap<usize, WrapAnchorRef>,
-    /// [#4568] 앞 쪽에서 쪽 하단에 잘린 overlay 표의 **잔여 행**을 이 단 최상단에
-    /// 이어 그리기 위한 목록.
-    ///
-    /// `items` 에 섞지 않는 이유는 소유 의미가 다르기 때문이다 — 잔여 행은 흐름을
-    /// 소비하지 않는 z-layer 장식이고 이 단이 그 문단을 소유하지도 않는다. 항목으로
-    /// 넣으면 이 조각이 단의 **첫 항목**이 되어 `items.first()` 를 보는 휴리스틱들이
-    /// 조각을 본문으로 읽는다(실측: `overflow_cell_baseline` 래칫 62 → 63줄).
-    pub overlay_continuations: Vec<OverlayContinuation>,
-    /// [#4568] 이 단에서 잔여 행을 다음 쪽에 넘긴 overlay 표의 **앵커 쪽 컷**.
-    /// `(para_index, control_index, cut)` — 앵커는 cut의 행·셀 유닛만 그린다.
-    /// 넘긴 행을 앵커 쪽에서도 전부 그리면(bleed) 시각적으로는 클립돼 안 보이지만
-    /// render tree 에 쪽 밖 줄이 남아 `overflow_cell_baseline` 래칫에 계상된다.
-    pub overlay_cuts: Vec<(usize, usize, OverlayCut)>,
-    /// [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔이 이 단의 개체에 쓴 배치 기록(도형 배치 기록 —
+    /// [hwpx-cowork] 2026-11-26: 쪽 나눔이 이 단의 개체에 쓴 배치 기록(
     /// x·y·차지·층·zOrder, 쪽 배치 목록의 기록). 그리기는 다시 계산한 자리가 기록과 다르면 기록을 읽는다
     /// (`page_placement_list::record_check`). 키 = (문단, 조판 부호).
     pub placement_records: ColumnPlacements,
@@ -1166,9 +1065,9 @@ pub struct ColumnContent {
     /// 기록을 판정한 쪽에 남기고(앵커가 다시 조판에서 뒤 쪽으로 밀려도 개체는 그 쪽), 그리기는 그 쪽의 조각에서 그린다.
     pub nested_page_owners: Vec<(usize, usize, usize, bool)>,
 }
-crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts, placement_records, nested_page_owners});
+crate::storage::clone_fields!(ColumnContent, {flow_tops, computed_paragraphs, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, placement_records, nested_page_owners});
 
-type ColumnPlacements = std::collections::HashMap<(usize, usize), PlacementRecord>;
+pub(crate) type ColumnPlacements = std::collections::HashMap<(usize, usize), PlacementRecord>;
 
 /// [hwpx-cowork] 2026-12-23 새 길로 짠 표 조각들이 앞 조판(`old`)의 같은 단과 같은 자리에서 이어지는가. 쪽 항목은 행 범위만 견주므로 칸
 /// 안에서 이어질 자리가 다른 조각을 가려내지 못한다. 옛 길 표만 든 단은 늘 참이다.
@@ -1224,24 +1123,60 @@ crate::storage::clone_fields!(PlacementRecord, {horizontal, vertical, layer, z_o
 /// 다음 조각이 이것만 읽는다.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlacedPiece {
-    /// 표 틀 왼쪽 위, 쪽 절대 HU.
+    /// 표 틀 왼쪽 위, 이 단의 왼쪽 위 기준 HU. 쪽 절대로 두지 않는다 — 쪽 번호가 정해지면 홀짝 쪽 여백이 단을 옮기고(`apply_page_number_margins`), 이어
+    /// 조판은 뒤 쪽을 다른 번호로 다시 쓴다.
     pub frame: (i32, i32),
-    /// 이 조각이 그리는 캡션 상자(x, y, 폭, 높이).
+    /// 차지 상자(바깥 여백·캡션 포함)의 왼쪽 위, `frame` 과 같은 축. 미룬 편집이 같은 자리에 지금 표를 다시 앉힐 때 읽는다.
+    pub corner: (i32, i32),
+    /// 이 조각이 그리는 캡션 상자(x, y, 폭, 높이), `frame` 과 같은 축.
     pub caption: Option<[i32; 4]>,
     /// 그 상자에 그릴 글줄(`NestedTable::caption_list`).
     pub(crate) caption_list: Option<std::sync::Arc<super::list_layout::ListPiece>>,
     /// 이 조각 뒤 본문 흐름 y, 단 위끝 기준.
     pub flow_after: i32,
+    /// [hwpx-cowork] 2026-12-25 제 표에 밀리지 않고 남은 빈 앵커 줄의 위끝, 단 위끝 기준. 첫 조각에만 있다.
+    pub anchor_line: Option<i32>,
+    /// [hwpx-cowork] 2026-12-25 각주가 이 조각의 아래로 내려가야 하면 그 아래끝, 단 위끝 기준. 뒤 글이 옆에 서는 표는 `flow_after` 가 아래끝이 아니라서 따로 적는다.
+    #[serde(default)]
+    pub note_floor: Option<i32>,
     /// 받은 높이 한도. `None` = 나눌 수 없는 표. 판정 도구가 표보다 먼저 견준다.
     pub budget: Option<i32>,
+    /// 짤 때의 표 모양(`WholeTable::shape` 와 같은 값). 읽는 자리는 모두 [`Self::fits`] 로 지금 표와 견준다.
+    pub(crate) shape: super::list_layout::TableShape,
     pub(crate) record: super::list_layout::TablePieceRecord,
 }
 
 impl PlacedPiece {
-    /// 이 조각이 표의 끝까지 담았는가. 새 길이면 기록이 답하고(끝 행까지 담고도 이어지는 조각이 흔하다), 옛 길이면 부르는
-    /// 자리가 쓰던 조건을 그대로 쓴다.
-    pub(crate) fn ends_table(piece: Option<&Self>, legacy: impl FnOnce() -> bool) -> bool {
-        piece.map_or_else(legacy, |piece| !piece.record.piece.more)
+    /// 짠 조각을 차지 상자의 왼쪽 위(`corner`)에 놓은 기록. `next` = 다음 조각의 입력.
+    pub(crate) fn seated(
+        made: super::list_layout::NestedTable,
+        next: Option<super::list_layout::TableCarry>,
+        corner: (i32, i32),
+        flow_after: i32,
+        budget: Option<i32>,
+        shape: super::list_layout::TableShape,
+    ) -> Self {
+        let super::list_layout::NestedTable { frame, caption, record, caption_list } = made;
+        let mut record = std::sync::Arc::unwrap_or_clone(record);
+        record.next = next.map(Box::new);
+        Self {
+            frame: (corner.0 + frame.0, corner.1 + frame.1),
+            corner,
+            caption: caption.map(|[x, y, w, h]| [corner.0 + x, corner.1 + y, w, h]),
+            caption_list,
+            flow_after,
+            anchor_line: None,
+            note_floor: None,
+            budget,
+            shape,
+            record,
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-24 이 조각이 **지금** 표의 것인가 — `WholeTable::fits` 와 같은 물음이다. 쪽 나눔을 미룬 동안 표를 고치면 뒤쪽 조각이 앞 표의
+    /// 것으로 남을 수 있고, 그 기록의 칸 번호로 지금 표를 읽으면 엔진이 멈춘다.
+    pub(crate) fn fits(&self, table: &crate::model::table::Table) -> bool {
+        self.shape == super::list_layout::TableShape::of(table)
     }
 }
 
@@ -1279,51 +1214,7 @@ impl super::list_layout::TableCarry {
     }
 }
 
-pub use crate::renderer::typeset::table_piece::records::{CellPieceRecord, RowRecord, TableFragmentRecord}; // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 표 조각 기록 꼴은 생산자 파일
-
-/// 장식 표의 앵커 쪽 내용 소유와 마지막 행의 물리 높이.
-#[derive(Debug, Clone)]
-#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
-pub struct OverlayCut {
-    pub end_row: usize,
-    pub end_cut: Vec<usize>,
-    pub end_row_height: Option<f64>,
-    /// 내용 컷 밖의 물리 띠까지 인증한 원본 프레임의 정렬 소유.
-    pub owns_stored_frame: bool,
-}
-crate::storage::clone_fields!(OverlayCut, {end_row, end_cut, end_row_height, owns_stored_frame});
-
-/// 한 행의 앞/뒤 조각은 동일한 셀 유닛 컷과 점유 높이를 소비한다.
-#[derive(Debug, Clone)]
-pub struct OverlayRowFragment {
-    pub end_cut: Vec<usize>,
-    pub opening_height: f64,
-    pub remaining_height: f64,
-    pub owns_stored_frame: bool,
-}
-crate::storage::clone_fields!(OverlayRowFragment, {end_cut, opening_height, remaining_height, owns_stored_frame});
-
-/// [#4568] 쪽을 넘긴 overlay 표의 잔여 행 조각.
-#[derive(Debug, Clone)]
-#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
-pub struct OverlayContinuation {
-    /// 표 컨트롤이 있는 원본 문단 인덱스
-    pub para_index: usize,
-    /// 문단 내 컨트롤 인덱스
-    pub control_index: usize,
-    /// 이 단에서 그릴 첫 행 (inclusive). 부분 행이면 start_cut 이후만 소유한다.
-    pub start_row: usize,
-    /// 앞 쪽이 소비한 셀 유닛. 비어 있으면 온전한 행에서 시작한다.
-    pub start_cut: Vec<usize>,
-    /// 부분 첫 행의 물리 높이. 전체 행의 선언 높이를 다시 계상하지 않는다.
-    pub start_row_height: Option<f64>,
-    /// [#5792] 이 단 최상단에 잔여 행이 차지하는 높이(px). 0 이면 예약하지 않는다.
-    ///
-    /// 뒤따르는 흐름이 잔여 행의 자리를 스스로 만드는 형상(#4514 필러 문단)에서는
-    /// 0 이어야 이중 계상이 없다. 판정은 typeset 한 곳에서만 한다.
-    pub reserve_px: f64,
-}
-crate::storage::clone_fields!(OverlayContinuation, {para_index, control_index, start_row, start_cut, start_row_height, reserve_px});
+pub use crate::renderer::typeset::table_piece::records::TableFragmentRecord; // [hwpx-cowork] 2026-11-28 N5 K10a-2: 표 조각 기록 꼴은 생산자 파일
 
 /// 어울림 배치 표 옆에 배치되는 빈 리턴 문단 정보
 #[derive(Debug, Clone)]
@@ -1387,17 +1278,6 @@ pub struct StraddleCellCarry {
     pub fragment_cut: Option<(usize, usize)>,
 }
 crate::storage::clone_fields!(StraddleCellCarry, {cell_index, physical_height, owns_blank_band, accepted_physical_height, accepted_before_fragment, next_unit, fragment_cut});
-
-impl StraddleCellCarry {
-    /// 수용 후 snapshot도 현재 조각 직전의 물리 prefix를 제공한다.
-    pub(crate) fn accepted_prefix_physical_height(&self) -> Option<f64> {
-        if self.fragment_cut.is_some() {
-            self.accepted_before_fragment
-        } else {
-            self.accepted_physical_height
-        }
-    }
-}
 
 /// 페이지에 배치되는 개별 항목
 #[derive(Debug, Clone)]
@@ -1495,8 +1375,6 @@ pub enum PageItem {
     },
     /// 미주 영역 시작 구분선
     EndnoteSeparator {
-        /// 확정된 미주 시작 흐름 원점(px, 단 본문 상단 기준). None은 기존 저장 경로.
-        flow_origin: Option<f64>,
         /// 구분선 길이 (HWP 단위). 한컴 전폭 sentinel(14692344)이 i16을 넘으므로 i32.
         separator_length: i32,
         /// 구분선 위 여백 (HWP 단위)
@@ -1590,7 +1468,6 @@ impl crate::storage::CloneWithStorage for PageItem {
                 control_index: crate::storage::try_clone(control_index, storage)?,
             }),
             Self::EndnoteSeparator {
-                flow_origin,
                 separator_length,
                 margin_above,
                 margin_below,
@@ -1598,7 +1475,6 @@ impl crate::storage::CloneWithStorage for PageItem {
                 line_width,
                 color,
             } => Ok(Self::EndnoteSeparator {
-                flow_origin: crate::storage::try_clone(flow_origin, storage)?,
                 separator_length: crate::storage::try_clone(separator_length, storage)?,
                 margin_above: crate::storage::try_clone(margin_above, storage)?,
                 margin_below: crate::storage::try_clone(margin_below, storage)?,
@@ -1784,14 +1660,14 @@ impl PageItem {
         }
     }
 
-    /// [hwpx-cowork] 2026-12-23 이 항목이 표의 끝까지 담았는가(`rows` = 표의 행 수). 새 길이면 조각 기록이 답한다.
-    pub(crate) fn ends_table(&self, rows: usize, piece: Option<&PlacedPiece>) -> bool {
+    /// [hwpx-cowork] 2026-12-27 `ColumnContent::flow_tops` 의 열쇠. 표와 미주 구분선은 제 자리를 따로 적는다.
+    pub(crate) fn flow_key(&self) -> Option<(usize, FlowPart)> {
         match self {
-            PageItem::Table { .. } => PlacedPiece::ends_table(piece, || true),
-            PageItem::PartialTable { end_row, end_cut, .. } => {
-                PlacedPiece::ends_table(piece, || *end_row >= rows && end_cut.is_empty())
-            }
-            _ => false,
+            PageItem::FullParagraph { para_index } => Some((*para_index, FlowPart::Lines(0))),
+            PageItem::PartialParagraph { para_index, start_line, .. } => Some((*para_index, FlowPart::Lines(*start_line))),
+            PageItem::Shape { para_index, control_index } => Some((*para_index, FlowPart::Object(*control_index))),
+            PageItem::EndnoteSeparator { .. } => Some((0, FlowPart::NoteRule)),
+            PageItem::Table { .. } | PageItem::PartialTable { .. } => None,
         }
     }
 
@@ -1863,7 +1739,6 @@ impl PageItem {
                 control_index: *control_index,
             },
             PageItem::EndnoteSeparator {
-                flow_origin,
                 separator_length,
                 margin_above,
                 margin_below,
@@ -1871,7 +1746,6 @@ impl PageItem {
                 line_width,
                 color,
             } => PageItem::EndnoteSeparator {
-                flow_origin: *flow_origin,
                 separator_length: *separator_length,
                 margin_above: *margin_above,
                 margin_below: *margin_below,
@@ -1941,7 +1815,6 @@ impl PageItem {
             ) => *a == adj(*b) && c1 == c2,
             (
                 PageItem::EndnoteSeparator {
-                    flow_origin: a,
                     separator_length: al,
                     margin_above: aa,
                     margin_below: ab,
@@ -1950,7 +1823,6 @@ impl PageItem {
                     color: ac,
                 },
                 PageItem::EndnoteSeparator {
-                    flow_origin: b,
                     separator_length: bl,
                     margin_above: ba,
                     margin_below: bb,
@@ -1958,7 +1830,7 @@ impl PageItem {
                     line_width: bw,
                     color: bc,
                 },
-            ) => a == b && al == bl && aa == ba && ab == bb && at == bt && aw == bw && ac == bc,
+            ) => al == bl && aa == ba && ab == bb && at == bt && aw == bw && ac == bc,
             _ => false,
         }
     }
@@ -2032,246 +1904,6 @@ impl PaginationResult {
         None
     }
 
-    /// 수렴 이후 페이지를 이전 결과에서 복사한다 (para_index offset 적용).
-    pub fn copy_converged_pages(
-        &mut self,
-        old: &PaginationResult,
-        converge_page: usize,
-        offset: i32,
-    ) {
-        // 수렴 페이지 이후를 이전 결과에서 복사
-        self.pages.truncate(converge_page);
-        for old_page in &old.pages[converge_page..] {
-            let new_page = PageContent {
-                page_index: old_page.page_index,
-                page_number: old_page.page_number,
-                page_number_restarted: old_page.page_number_restarted,
-                page_starts_on_bump: old_page.page_starts_on_bump,
-                section_index: old_page.section_index,
-                layout: old_page.layout.clone(),
-                column_contents: old_page
-                    .column_contents
-                    .iter()
-                    .map(|cc| ColumnContent {
-                        computed_paragraphs: cc
-                            .computed_paragraphs
-                            .iter()
-                            .map(|(&owner, comp)| {
-                                ((owner as i64 + offset as i64).max(0) as usize, comp.clone())
-                            })
-                            .collect(),
-                        paragraph_origins: cc
-                            .paragraph_origins
-                            .iter()
-                            .map(|(&owner, &origin)| {
-                                let shifted = (owner as i64 + offset as i64).max(0) as usize;
-                                (
-                                    shifted,
-                                    ParagraphOrigin {
-                                        paragraph_index: shifted,
-                                        ..origin
-                                    },
-                                )
-                            })
-                            .collect(),
-                        column_index: cc.column_index,
-                        start_height: cc.start_height,
-                        endnote_flow: cc.endnote_flow,
-                        items: cc.items.iter().map(|it| it.with_offset(offset)).collect(),
-                        overlay_continuations: cc.overlay_continuations.clone(),
-                        overlay_cuts: cc.overlay_cuts.clone(),
-                        // [hwpx-cowork] 2026-11-26 R5A: 배치 기록 열쇠(문단)도 옮긴다.
-                        placement_records: cc
-                            .placement_records
-                            .iter()
-                            .map(|(&(pi, ci), record)| {
-                                (((pi as i64 + offset as i64).max(0) as usize, ci), record.clone())
-                            })
-                            .collect(),
-                        // [hwpx-cowork] 2026-11-26 R6A: 그릇 안 기록 열쇠(문단)도 옮긴다.
-                        nested_page_owners: cc
-                            .nested_page_owners
-                            .iter()
-                            .map(|&(pi, ci, n, here)| ((pi as i64 + offset as i64).max(0) as usize, ci, n, here))
-                            .collect(),
-                        inline_placements: cc
-                            .inline_placements
-                            .iter()
-                            .map(|(&(pi, ci), &placement)| {
-                                (((pi as i64 + offset as i64).max(0) as usize, ci), placement)
-                            })
-                            .collect(),
-                        inline_flow_plans: cc
-                            .inline_flow_plans
-                            .iter()
-                            .map(|(&pi, plan)| {
-                                ((pi as i64 + offset as i64).max(0) as usize, plan.clone())
-                            })
-                            .collect(),
-                        stored_paragraph_flow_ends: cc
-                            .stored_paragraph_flow_ends
-                            .iter()
-                            .map(|(&pi, &end)| ((pi as i64 + offset as i64).max(0) as usize, end))
-                            .collect(),
-                        host_compositions: cc
-                            .host_compositions
-                            .iter()
-                            .map(|(&pi, comp)| {
-                                ((pi as i64 + offset as i64).max(0) as usize, comp.clone())
-                            })
-                            .collect(),
-                        stored_column_top_spacings: cc
-                            .stored_column_top_spacings
-                            .iter()
-                            .map(|(&pi, &end)| ((pi as i64 + offset as i64).max(0) as usize, end))
-                            .collect(),
-                        paragraph_float_placements: cc
-                            .paragraph_float_placements
-                            .iter()
-                            .map(|(&(pi, ci), &placement)| {
-                                (((pi as i64 + offset as i64).max(0) as usize, ci), placement)
-                            })
-                            .collect(),
-                        float_pushed_line_spacings: cc
-                            .float_pushed_line_spacings
-                            .iter()
-                            .map(|(&pi, &spacing)| {
-                                ((pi as i64 + offset as i64).max(0) as usize, spacing)
-                            })
-                            .collect(),
-                        page_band_flow_starts: cc
-                            .page_band_flow_starts
-                            .iter()
-                            .map(|(&pi, &start)| {
-                                ((pi as i64 + offset as i64).max(0) as usize, start)
-                            })
-                            .collect(),
-                        zone_layout: cc.zone_layout.clone(),
-                        zone_y_offset: cc.zone_y_offset,
-                        wrap_around_paras: cc
-                            .wrap_around_paras
-                            .iter()
-                            .map(|w| WrapAroundPara {
-                                para_index: (w.para_index as i64 + offset as i64).max(0) as usize,
-                                table_para_index: (w.table_para_index as i64 + offset as i64).max(0)
-                                    as usize,
-                                has_text: w.has_text,
-                                start_line: w.start_line,
-                                end_line: w.end_line,
-                            })
-                            .collect(),
-                        used_height: cc.used_height,
-                        wrap_anchors: cc
-                            .wrap_anchors
-                            .iter()
-                            .map(|(k, v)| {
-                                (
-                                    (*k as i64 + offset as i64).max(0) as usize,
-                                    WrapAnchorRef {
-                                        anchor_para_index: (v.anchor_para_index as i64
-                                            + offset as i64)
-                                            .max(0)
-                                            as usize,
-                                        anchor_cs: v.anchor_cs,
-                                        anchor_sw: v.anchor_sw,
-                                        anchor_image_margin_right: v.anchor_image_margin_right,
-                                        band_y_range: v.band_y_range,
-                                    },
-                                )
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-                active_header: old_page.active_header.clone(),
-                active_footer: old_page.active_footer.clone(),
-                page_number_pos: old_page.page_number_pos.clone(),
-                page_hide: old_page.page_hide.clone(),
-                footnotes: old_page
-                    .footnotes
-                    .iter()
-                    .map(|f| {
-                        let source = match &f.source {
-                            FootnoteSource::Body {
-                                para_index,
-                                control_index,
-                            } => FootnoteSource::Body {
-                                para_index: (*para_index as i64 + offset as i64).max(0) as usize,
-                                control_index: *control_index,
-                            },
-                            FootnoteSource::TableCell {
-                                para_index,
-                                table_control_index,
-                                cell_index,
-                                cell_para_index,
-                                cell_control_index,
-                            } => FootnoteSource::TableCell {
-                                para_index: (*para_index as i64 + offset as i64).max(0) as usize,
-                                table_control_index: *table_control_index,
-                                cell_index: *cell_index,
-                                cell_para_index: *cell_para_index,
-                                cell_control_index: *cell_control_index,
-                            },
-                            FootnoteSource::ShapeTextBox {
-                                para_index,
-                                shape_control_index,
-                                tb_para_index,
-                                tb_control_index,
-                            } => FootnoteSource::ShapeTextBox {
-                                para_index: (*para_index as i64 + offset as i64).max(0) as usize,
-                                shape_control_index: *shape_control_index,
-                                tb_para_index: *tb_para_index,
-                                tb_control_index: *tb_control_index,
-                            },
-                            FootnoteSource::NestedTableCell {
-                                para_index,
-                                table_control_index,
-                                cell_path,
-                            } => FootnoteSource::NestedTableCell {
-                                para_index: (*para_index as i64 + offset as i64).max(0) as usize,
-                                table_control_index: *table_control_index,
-                                cell_path: cell_path.clone(),
-                            },
-                        };
-                        FootnoteRef {
-                            column_index: f.column_index,
-                            number: f.number,
-                            source,
-                            fragment: f.fragment,
-                        }
-                    })
-                    .collect(),
-                active_master_page: old_page.active_master_page.clone(),
-                extra_master_pages: old_page.extra_master_pages.clone(),
-                ladder_band_tables: old_page.ladder_band_tables.clone(),
-            };
-            // hidden_empty_paras는 별도 처리
-            self.pages.push(new_page);
-        }
-        // wrap_around_paras도 복사
-        for w in &old.wrap_around_paras {
-            let shifted_pi = (w.para_index as i64 + offset as i64).max(0) as usize;
-            let shifted_tpi = (w.table_para_index as i64 + offset as i64).max(0) as usize;
-            if !self
-                .wrap_around_paras
-                .iter()
-                .any(|e| e.para_index == shifted_pi)
-            {
-                self.wrap_around_paras.push(WrapAroundPara {
-                    para_index: shifted_pi,
-                    table_para_index: shifted_tpi,
-                    has_text: w.has_text,
-                    start_line: w.start_line,
-                    end_line: w.end_line,
-                });
-            }
-        }
-        // hidden_empty_paras offset
-        let mut new_hidden = std::collections::HashSet::new();
-        for &pi in &old.hidden_empty_paras {
-            new_hidden.insert((pi as i64 + offset as i64).max(0) as usize);
-        }
-        self.hidden_empty_paras = new_hidden;
-    }
 }
 
 impl PageContent {
@@ -2305,9 +1937,8 @@ impl PageContent {
             .into_iter()
             .map(|column| {
                 let ColumnContent {
-                    paragraph_origins,
+                    flow_tops,
                     computed_paragraphs,
-                    host_compositions,
                     stored_paragraph_flow_ends,
                     stored_column_top_spacings,
                     paragraph_float_placements,
@@ -2324,8 +1955,6 @@ impl PageContent {
                     wrap_around_paras,
                     used_height,
                     wrap_anchors,
-                    overlay_continuations,
-                    overlay_cuts,
                     placement_records,
                     nested_page_owners,
                 } = column;
@@ -2340,17 +1969,8 @@ impl PageContent {
                         .into_iter()
                         .map(|((pi, ci), record)| ((shift(pi), ci), record))
                         .collect(),
-                    paragraph_origins: paragraph_origins
-                        .into_iter()
-                        .map(|(owner, origin)| {
-                            (shift(owner), ParagraphOrigin { paragraph_index: shift(origin.paragraph_index), ..origin })
-                        })
-                        .collect(),
+                    flow_tops: flow_tops.into_iter().map(|((pi, part), top)| ((if part == FlowPart::NoteRule { pi } else { shift(pi) }, part), top)).collect(),
                     computed_paragraphs: computed_paragraphs
-                        .into_iter()
-                        .map(|(owner, comp)| (shift(owner), comp))
-                        .collect(),
-                    host_compositions: host_compositions
                         .into_iter()
                         .map(|(owner, comp)| (shift(owner), comp))
                         .collect(),
@@ -2372,7 +1992,7 @@ impl PageContent {
                         .collect(),
                     page_band_flow_starts: page_band_flow_starts
                         .into_iter()
-                        .map(|(pi, start)| (shift(pi), start))
+                        .map(|(pi, start)| shifted_flow_start(pi, start, offset as i64))
                         .collect(),
                     inline_flow_plans: inline_flow_plans
                         .into_iter()
@@ -2403,14 +2023,6 @@ impl PageContent {
                             (shift(pi), WrapAnchorRef { anchor_para_index: shift(anchor.anchor_para_index), ..anchor })
                         })
                         .collect(),
-                    overlay_continuations: overlay_continuations
-                        .into_iter()
-                        .map(|c| OverlayContinuation { para_index: shift(c.para_index), ..c })
-                        .collect(),
-                    overlay_cuts: overlay_cuts
-                        .into_iter()
-                        .map(|(pi, ci, cut)| (shift(pi), ci, cut))
-                        .collect(),
                 }
             })
             .collect();
@@ -2437,10 +2049,11 @@ impl PageContent {
                     FootnoteSource::NestedTableCell { para_index, table_control_index, cell_path } => {
                         FootnoteSource::NestedTableCell { para_index: shift(para_index), table_control_index, cell_path }
                     }
-                    FootnoteSource::ShapeTextBox { para_index, shape_control_index, tb_para_index, tb_control_index } => {
+                    FootnoteSource::ShapeTextBox { para_index, shape_control_index, tb_index, tb_para_index, tb_control_index } => {
                         FootnoteSource::ShapeTextBox {
                             para_index: shift(para_index),
                             shape_control_index,
+                            tb_index,
                             tb_para_index,
                             tb_control_index,
                         }
@@ -2493,132 +2106,7 @@ impl PaginationResult {
     }
 }
 
-/// 페이지 분할 옵션
-#[derive(Debug, Clone, Default)]
-pub struct PaginationOpts {
-    /// 빈 줄 숨김 (SectionDef.hide_empty_line)
-    pub hide_empty_line: bool,
-    /// LINE_SEG vpos-reset (vertical_pos==0, line>0) 위치를 강제 단/페이지 경계로 처리
-    pub respect_vpos_reset: bool,
-    /// [Task #1007] HWP3 → HWP5 변환본 (한컴 변환 산출물).
-    /// 변환본의 cross-paragraph vpos reset (이전 paragraph 의 last_line vpos 가
-    /// 페이지 절반 이상 + 현재 paragraph 의 first_line vpos 가 페이지 1/4 이내)
-    /// 시 강제 page break — 한컴 변환 시 인코딩한 page break 시그널 인식.
-    pub is_hwp3_variant: bool,
-    /// 현재 구역의 각주 모양. 각주 예약 영역을 렌더 영역과 같은 metric으로 계산한다.
-    pub footnote_shape: Option<FootnoteShape>,
-}
-crate::storage::clone_fields!(PaginationOpts, {hide_empty_line, respect_vpos_reset, is_hwp3_variant, footnote_shape});
 
-#[derive(Debug, Clone, Copy, Default)]
-struct PaginationSourceContext {
-    source_uses_inline_field_reset: bool,
-    hwp3_converted_missing_lineseg: bool,
-    stored_geometry_policy: crate::model::provenance::StoredGeometryPolicy,
-}
-crate::storage::clone_copy!(PaginationSourceContext);
-
-impl PaginationSourceContext {
-    fn from_profile(profile: crate::model::provenance::LayoutCompatibilityProfile) -> Self {
-        let hwp3_converted_missing_lineseg =
-            profile.hwp3_layout() && !profile.hwp3_native_layout() && !profile.hwpx_container();
-        Self {
-            source_uses_inline_field_reset: profile.hwpx_stored_layout()
-                || hwp3_converted_missing_lineseg,
-            hwp3_converted_missing_lineseg,
-            stored_geometry_policy: profile.stored_geometry_policy(),
-        }
-    }
-
-    fn from_public_variant(is_hwp3_variant: bool) -> Self {
-        Self {
-            source_uses_inline_field_reset: is_hwp3_variant,
-            hwp3_converted_missing_lineseg: is_hwp3_variant,
-            stored_geometry_policy: is_hwp3_variant.into(),
-        }
-    }
-}
-
-/// 페이지 분할 엔진
-pub struct Paginator {
-    /// DPI
-    dpi: f64,
-}
-
-impl Paginator {
-    pub fn new(dpi: f64) -> Self {
-        Self { dpi }
-    }
-
-    /// 기본 DPI(96)로 생성
-    pub fn with_default_dpi() -> Self {
-        Self::new(super::DEFAULT_DPI)
-    }
-
-    /// 문단 내 단 경계를 감지한다.
-    /// HWP에서 같은 너비 다단 레이아웃의 문단은 한 문단이 여러 단에 걸칠 수 있다.
-    /// LineSeg의 vertical_pos가 급격히 감소(이전 줄의 vpos보다 작아짐)하면 단이 변경된 것.
-    /// 반환: 각 단의 시작 줄 인덱스 목록 (첫 번째는 항상 0)
-    fn detect_column_breaks_in_paragraph(para: &Paragraph) -> Vec<usize> {
-        let mut breaks = vec![0usize];
-        if para.line_segs.len() <= 1 {
-            return breaks;
-        }
-        for i in 1..para.line_segs.len() {
-            let prev_vpos = para.line_segs[i - 1].vertical_pos;
-            let curr_vpos = para.line_segs[i].vertical_pos;
-            // vpos가 이전보다 작아지면 단 경계
-            if curr_vpos < prev_vpos {
-                breaks.push(i);
-            }
-        }
-        breaks
-    }
-
-    /// 구역의 문단 목록을 페이지로 분할한다.
-    ///
-    /// 2-패스 페이지네이션:
-    /// 1. HeightMeasurer로 모든 콘텐츠의 실제 렌더링 높이를 사전 측정
-    /// 2. 측정된 높이를 기반으로 정확한 페이지 분할 수행
-    ///
-    /// - 본문 영역 높이를 초과하면 새 페이지 시작
-    /// - ColumnBreakType::Page이면 강제 페이지 넘김
-    pub fn paginate(
-        &self,
-        paragraphs: &[Paragraph],
-        composed: &[ComposedParagraph],
-        styles: &ResolvedStyleSet,
-        page_def: &PageDef,
-        column_def: &ColumnDef,
-        section_index: usize,
-    ) -> (PaginationResult, MeasuredSection) {
-        // === 1-패스: 높이 사전 측정 ===
-        let measurer = HeightMeasurer::new(self.dpi);
-        let layout = crate::renderer::page_layout::PageLayoutInfo::from_page_def(
-            page_def, column_def, self.dpi,
-        );
-        let col_w = layout
-            .column_areas
-            .first()
-            .map(|a| a.width)
-            .unwrap_or(layout.body_area.width);
-        let measured = measurer.measure_section(paragraphs, composed, styles, Some(col_w));
-
-        // === 2-패스: 측정된 높이로 페이지 분할 ===
-        let result = self.paginate_with_measured(
-            paragraphs,
-            &measured,
-            page_def,
-            column_def,
-            section_index,
-            &styles.para_styles,
-        );
-        (result, measured)
-    }
-}
-
-mod engine;
-mod state;
 
 #[cfg(test)]
 mod tests;
@@ -2650,7 +2138,7 @@ mod piece_tests {
             next: next.map(Box::new),
             header: None,
         };
-        Arc::new(PlacedPiece { frame: (0, 0), caption: None, caption_list: None, flow_after: 0, budget: Some(1000), record })
+        Arc::new(PlacedPiece { frame: (0, 0), corner: (0, 0), caption: None, caption_list: None, flow_after: 0, anchor_line: None, note_floor: None, budget: Some(1000), shape: Default::default(), record })
     }
     fn item(para_index: usize, end_row: usize, end_cut: Vec<usize>) -> PageItem {
         PageItem::PartialTable {
@@ -2685,22 +2173,6 @@ mod piece_tests {
             piece,
         };
         [((para, 0), placement)].into_iter().collect()
-    }
-
-    #[test]
-    fn the_record_answers_whether_the_table_ended() {
-        let more = placed(Some(carry(1, slot(0, 100), 8, Vec::new())));
-        let done = placed(None);
-        // 옛 길: 끝 행까지 담고 칸 컷이 비었을 때만.
-        assert!(item(0, 2, vec![]).ends_table(2, None));
-        assert!(!item(0, 2, vec![1]).ends_table(2, None));
-        assert!(!item(0, 1, vec![]).ends_table(2, None));
-        // 새 길: 끝 행까지 담고도 이어지는 조각.
-        assert!(!item(0, 2, vec![1]).ends_table(2, Some(&more)));
-        assert!(!item(0, 2, vec![]).ends_table(2, Some(&more)));
-        assert!(item(0, 2, vec![]).ends_table(2, Some(&done)));
-        assert!(PageItem::Table { para_index: 0, control_index: 0 }.ends_table(2, None));
-        assert!(!PageItem::FullParagraph { para_index: 0 }.ends_table(0, None));
     }
 
     #[test]

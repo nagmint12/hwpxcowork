@@ -639,10 +639,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         raw_break_type,
         // 합성 쪽나눔 표식 — 파일에 실리지 않는 파서 조판 힌트라 IR 비교 대상 아님.
         page_break_synthesized: _,
-        // [#5847] reflow 이전 원본 vertpos 스냅샷 — IR 전용 부수 채널, 비교 대상 아님.
-        source_line_seg_vertical_pos: _,
-        // 로드 후 재구성된 본문 축의 조판 전용 출처는 원본 IR 비교 대상이 아니다.
-        layout_rebased_body_axis: _,
+        file_vertical_pos: _,
         // [hwpx-cowork] 원본 줄 나눔 보존 표식 — 조판 전용 출처, 비교 대상 아님.
         layout_source_text_partition: _,
         layout_original_body_line: _,
@@ -678,8 +675,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         layout_only_fill_lines: _,
         cell_format_vpos_dirty: _,
         cell_vpos_reset: _,
-        stored_flow_shifted: _,
-        stored_flow_moved: _,
+        opened_seat: _,
         // 행 메트릭의 출처와 계산한 번호는 직렬화 원문에 없는 파생값이다.
         layout_space_metrics: _,
         hwp3_saved_space_corrections: _,

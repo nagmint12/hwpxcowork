@@ -85,39 +85,52 @@ fn projection_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    let mut origins = storage
-        .filled(usize::from(t.row_count), false)
-        .map_err(budget_error)?;
+    row_boundaries(t, storage).map_err(budget_error)?.map_err(|_| {
+        "HWPX 표의 빈 논리 행을 내용·경계 손실 없이 표현할 수 없습니다".to_string()
+    })
+}
+
+/// 칸이 겹치거나 빈 자리가 있어 빈 행을 뺄 수 없는 표.
+struct Unprojectable;
+
+/// 칸이 시작하지 않는 행을 뺀 행 경계. 뺄 행이 없으면 `None`.
+fn row_boundaries<S: crate::storage::Storage>(
+    t: &Table,
+    storage: &S,
+) -> Result<Result<Option<Vec<u16>>, Unprojectable>, S::Error> {
+    let mut origins = storage.filled(usize::from(t.row_count), false)?;
     for c in &t.cells {
         if let Some(row) = origins.get_mut(usize::from(c.row)) {
             *row = true;
         }
     }
     if origins.iter().all(|v| *v) {
-        return Ok(None);
+        return Ok(Ok(None));
     }
-    let error = || "HWPX 표의 빈 논리 행을 내용·경계 손실 없이 표현할 수 없습니다".to_string();
     let slots = usize::from(t.row_count) * usize::from(t.col_count);
     if slots == 0 || slots > MAX_TABLE_GRID_CELLS {
-        return Err(error());
+        return Ok(Err(Unprojectable));
     }
     // Prove complete, nonoverlapping ownership from actual cells, not a cached
     // grid or the absence of visible border ink. A physical gap is not removable.
-    let mut covered = storage.filled(slots, false).map_err(budget_error)?;
+    let mut covered = storage.filled(slots, false)?;
     let mut boundaries = BTreeSet::new();
     for value in [0, t.row_count] {
-        storage.tree_entry::<u16, ()>().map_err(budget_error)?;
+        storage.tree_entry::<u16, ()>()?;
         boundaries.insert(value);
     }
     for c in &t.cells {
-        let end_row = c.row.checked_add(c.row_span).ok_or_else(error)?;
-        let end_col = c.col.checked_add(c.col_span).ok_or_else(error)?;
+        let (Some(end_row), Some(end_col)) =
+            (c.row.checked_add(c.row_span), c.col.checked_add(c.col_span))
+        else {
+            return Ok(Err(Unprojectable));
+        };
         if c.row_span == 0 || c.col_span == 0 || end_row > t.row_count || end_col > t.col_count {
-            return Err(error());
+            return Ok(Err(Unprojectable));
         }
         for value in [c.row, end_row] {
             if !boundaries.contains(&value) {
-                storage.tree_entry::<u16, ()>().map_err(budget_error)?;
+                storage.tree_entry::<u16, ()>()?;
                 boundaries.insert(value);
             }
         }
@@ -125,35 +138,55 @@ where
             for col in c.col..end_col {
                 let index = usize::from(row) * usize::from(t.col_count) + usize::from(col);
                 if std::mem::replace(&mut covered[index], true) {
-                    return Err(error());
+                    return Ok(Err(Unprojectable));
                 }
             }
         }
     }
     if covered.iter().any(|v| !v) {
-        return Err(error());
+        return Ok(Err(Unprojectable));
     }
-    // Zone boundaries carry meaning even when no cell starts there.
-    for z in &t.zones {
-        let end = z.end_row.checked_add(1).ok_or_else(error)?;
-        if z.start_row >= end || end > t.row_count {
-            return Err(error());
-        }
-        for value in [z.start_row, end] {
-            if !boundaries.contains(&value) {
-                storage.tree_entry::<u16, ()>().map_err(budget_error)?;
-                boundaries.insert(value);
-            }
-        }
-    }
-    let boundaries: Vec<_> = storage.collect(boundaries).map_err(budget_error)?;
+    // [hwpx-cowork] 2026-12-26 셀 영역(cellzone)의 시작과 끝은 격자 자리가 아니라 칸 주소다(#6619). 칸이 시작하는 행은 늘 남으므로 영역은 경계를
+    // 더하지 않는다. 종전에는 끝 행 + 1 까지 경계로 요구해, 영역이 있는 표의 행들을 합치면 문서 저장이 통째로 거절됐다(공개 문서 `36388711` 0/2/0).
+    let boundaries: Vec<_> = storage.collect(boundaries)?;
     if boundaries[..boundaries.len() - 1]
         .iter()
         .any(|r| !origins[usize::from(*r)])
     {
-        return Err(error());
+        return Ok(Err(Unprojectable));
     }
-    Ok(Some(boundaries))
+    Ok(Ok(Some(boundaries)))
+}
+
+/// 칸이 시작하지 않는 행을 뺀 표. `boundaries` = [`row_boundaries`].
+fn drop_empty_rows<S: crate::storage::Storage>(
+    t: &Table,
+    boundaries: &[u16],
+    storage: &S,
+) -> Result<Table, S::Error> {
+    let index = |row| boundaries.binary_search(&row).expect("proven row boundary") as u16;
+    let mut projected = storage.clone_table(t)?;
+    projected.row_count = (boundaries.len() - 1) as u16;
+    // [hwpx-cowork] 2026-12-26 영역은 시작 칸과, 끝 자리를 덮는 칸의 주소로 옮긴다. 한/글 2022 는 시작이나 끝 주소에 칸이 없는 영역을 열 때 버린다
+    // (시험지 `z01_zone`: 행을 지워 끝이 표 밖인 것, 시작 칸이 합쳐져 없어진 것) — 그런 영역은 여기서 뺀다. 저장을 막지 않는다.
+    projected.zones.retain_mut(|z| {
+        let holds = |start: u16, span: u16, at: u16| start <= at && at - start < span;
+        let starts = t.cells.iter().any(|c| (c.row, c.col) == (z.start_row, z.start_col));
+        let last = t.cells.iter().find(|c| holds(c.row, c.row_span, z.end_row) && holds(c.col, c.col_span, z.end_col));
+        let Some(last) = last.filter(|c| starts && c.row >= z.start_row && c.col >= z.start_col) else {
+            return false;
+        };
+        (z.start_row, z.end_row, z.end_col) = (index(z.start_row), index(last.row), last.col);
+        true
+    });
+    for c in &mut projected.cells {
+        let end = index(c.row + c.row_span);
+        c.row = index(c.row);
+        c.row_span = end - c.row;
+    }
+    projected.rebuild_row_sizes_with_storage(storage)?;
+    projected.rebuild_grid_with_storage(storage)?;
+    Ok(projected)
 }
 
 #[derive(Debug, Default)]
@@ -251,25 +284,8 @@ impl Writer {
             .checked_add(boundaries.len() * 6 + 512)
             .filter(|bytes| *bytes <= MAX_BYTES)
             .ok_or("HWPX 표 격자 보존 정보가 크기 한도를 넘습니다")?;
-        let index = |row| boundaries.binary_search(&row).expect("proven row boundary") as u16;
-        let mut projected = storage.clone_table(t).map_err(budget_error)?;
+        let mut projected = drop_empty_rows(t, &boundaries, storage).map_err(budget_error)?;
         projected.common.instance_id = id;
-        projected.row_count = (boundaries.len() - 1) as u16;
-        for c in &mut projected.cells {
-            let end = index(c.row + c.row_span);
-            c.row = index(c.row);
-            c.row_span = end - c.row;
-        }
-        for z in &mut projected.zones {
-            z.start_row = index(z.start_row);
-            z.end_row = index(z.end_row + 1) - 1;
-        }
-        projected
-            .rebuild_row_sizes_with_storage(storage)
-            .map_err(budget_error)?;
-        projected
-            .rebuild_grid_with_storage(storage)
-            .map_err(budget_error)?;
         storage
             .push(
                 &mut self.records,
@@ -457,7 +473,8 @@ pub(crate) fn decode(doc: &mut Document, bytes: &[u8]) {
         }
         for z in &mut t.zones {
             z.start_row = r.boundaries[usize::from(z.start_row)];
-            z.end_row = r.boundaries[usize::from(z.end_row) + 1] - 1;
+            // [hwpx-cowork] 2026-12-26 끝도 칸 주소다 — 그 칸이 시작하던 행으로 되돌린다.
+            z.end_row = r.boundaries[usize::from(z.end_row)];
         }
         t.row_count = rows;
         t.rebuild_row_sizes();

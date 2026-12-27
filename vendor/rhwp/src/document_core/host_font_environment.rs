@@ -155,7 +155,6 @@ impl DocumentCore {
             selections,
         });
         self.canvas_metrics = None;
-        self.pending_pagination_job = None;
         self.deferred_pagination_descriptor = None;
         self.rebuild_derived_state();
         Ok(true)

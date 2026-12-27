@@ -1006,7 +1006,7 @@ fn orphan_field_end_links_to_the_open_field_id() {
 
     let closer = Paragraph {
         text: "나".to_string(),
-        orphan_field_ends: vec![OrphanFieldEnd {
+        orphan_field_ends: vec![OrphanFieldEnd { controls_before: None,
             char_idx: 1,
             begin_id_ref: 0,
             field_id: 0,
@@ -1046,7 +1046,7 @@ fn field_closed_in_its_own_paragraph_is_not_left_open() {
     });
 
     let stray = Paragraph {
-        orphan_field_ends: vec![OrphanFieldEnd {
+        orphan_field_ends: vec![OrphanFieldEnd { controls_before: None,
             char_idx: 0,
             begin_id_ref: 0,
             field_id: 0,
@@ -1161,7 +1161,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     //
                     // HWPX 파서는 이미 같은 것을 `orphan_field_ends` 로 보존한다
                     // (Task #1556). HWP5 쪽만 비어 있었다.
-                    orphan_field_ends.push(OrphanFieldEnd {
+                    orphan_field_ends.push(OrphanFieldEnd { controls_before: None,
                         char_idx: char_count,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가

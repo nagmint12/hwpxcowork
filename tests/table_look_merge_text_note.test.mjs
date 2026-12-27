@@ -39,7 +39,8 @@ test('표 꼴 병합이 글 있는 칸 둘 이상을 모으면 영수증 warning
   assert.ok(tab.cells.some((c) => c.row === 0 && c.col === 0 && c.colSpan === 2), '꼴의 병합은 그대로 반영');
   // 꼴대로 한 칸에만 글 → 알림 없음
   const q = await service.propose(docId, { type: 'table', afterRef: 's0/p0', table: { rows: [['구 분', '', '요 건'], ...body], headerRows: 1, look: structuredClone(LOOK) } }, user, 'claude-code');
-  assert.equal(q[VERIFY_NOTE] ?? null, null);
+  // [2026-12-25(9)] 열 너비 알림(표 꼴(저장됨): …)은 따로다 — 이 꼴의 10mm 열에 '입지'·'면적'을 넣으면 두 글자가 갈려 글 길이로 정한다
+  assert.doesNotMatch(q[VERIFY_NOTE] || '', /표 꼴 병합/); assert.match(q[VERIFY_NOTE] || '', /^표 꼴\(저장됨\): 열 너비는 칸 글 길이로 정했다/);
   // look 없는 새 표(AI 가 준 merges)는 이 알림과 상관없다
   const r = await service.propose(docId, { type: 'table', afterRef: 's0/p0', table: { rows: [['구 분', '번호', '요 건'], ...body], merges: ['r0c0:r0c1'] } }, user, 'claude-code');
   assert.doesNotMatch(r[VERIFY_NOTE] || '', /표 꼴 병합/);

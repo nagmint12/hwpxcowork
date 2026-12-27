@@ -219,6 +219,10 @@ pub struct RenderNode {
     /// 표/셀의 BorderFill이 직접 생성한 배경. 셀 본문의 독립 도형과 구분한다.
     #[serde(skip)]
     pub(crate) table_background_paint: bool,
+    /// [hwpx-cowork] 2026-12-26 그리는 층을 품은 상자에 맡긴 개체(`record_paint/text_box.rs`)의 원래 층과 그림 배치. 그리기는 읽지 않고 편집기의 누르기([`Self::clicked_layer`]·
+    /// [`Self::clicked_wrap`])만 읽는다: 글 뒤 그림 위를 누르면 글이 먼저 잡히고, 겹친 개체는 층이 높은 것이 잡힌다.
+    #[serde(skip)]
+    pub(crate) click_marks: Option<Box<(Option<RenderLayerInfo>, Option<TextWrap>)>>,
     /// Source text clipping in absolute page pixels; not a layout height/cut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paint_clip: Option<Vec<crate::model::text_clip::TextClipPath>>,
@@ -281,6 +285,7 @@ impl RenderNode {
             print_table_column_axes: None,
             source_inline_picture: false,
             table_background_paint: false,
+            click_marks: None,
             id,
             node_type,
             bbox,
@@ -295,6 +300,40 @@ impl RenderNode {
             clip: None,
             textbox_source: None,
             paint_clip: None,
+        }
+    }
+
+    /// 그리는 층을 지우되 누르기가 읽을 원래 값은 남긴다. 두 번 불러도 처음 것이 남는다.
+    pub(crate) fn paint_with_parent(&mut self) {
+        let wrap = match &mut self.node_type {
+            RenderNodeType::Image(image) => image.text_wrap.take(),
+            _ => None,
+        };
+        let layer = self.layer.take();
+        if self.click_marks.is_none() && (layer.is_some() || wrap.is_some()) {
+            self.click_marks = Some(Box::new((layer, wrap)));
+        }
+    }
+
+    /// 그림의 배치만 지운다(글과 같은 층에 그리는 글자처럼 그림). 누르기가 읽을 값은 남긴다.
+    pub(crate) fn paint_picture_as_letter(&mut self) {
+        let RenderNodeType::Image(image) = &mut self.node_type else { return };
+        let wrap = image.text_wrap.take();
+        if self.click_marks.is_none() && wrap.is_some() {
+            self.click_marks = Some(Box::new((self.layer, wrap)));
+        }
+    }
+
+    /// 누르기가 겹친 개체의 차례를 정하는 층.
+    pub(crate) fn clicked_layer(&self) -> Option<RenderLayerInfo> {
+        self.click_marks.as_ref().map_or(self.layer, |marks| marks.0)
+    }
+
+    /// 누르기가 읽는 글과의 배치. 그림은 제 배치, 다른 개체는 층의 배치다.
+    pub(crate) fn clicked_wrap(&self) -> Option<TextWrap> {
+        match &self.node_type {
+            RenderNodeType::Image(image) => self.click_marks.as_ref().map_or(image.text_wrap, |marks| marks.1),
+            _ => self.clicked_layer().and_then(|layer| layer.text_wrap),
         }
     }
 
@@ -364,7 +403,7 @@ impl RenderNode {
             | RenderNodeType::TextBox
             | RenderNodeType::Equation(_) => None,
             // [hwpx-cowork] 2026-12-03 머리말·꼬리말·각주 영역 왼쪽 위의 붉은 `[머리말]`·`[꼬리말]`·`[각주]` 도 그리지 않는다 —
-            // 한/글 2022 화면(조판 부호 보기 켬, `artifacts/followup-20261203/labellook/hangul/z150/codeonly`)에는 영역 표지가 없다
+            // 한/글 2022 화면(조판 부호 보기 켬)에는 영역 표지가 없다
             // (머리말 글 '머리', 각주 줄 `1)[각주 번호] 각주 본문`, 꼬리말 `- 1 -` 만). 부호 표지는 본문 글 흐름의 부호 자리에 있다.
             RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea => None,
             _ => None,
@@ -2148,7 +2187,7 @@ fn doc_path_single_cell_level(
 /// layer 가 없는 노드는 문서 경로 그대로다.
 pub(crate) fn paint_tie_path_for_node(node: &RenderNode) -> DocPath {
     let mut path = doc_path_for_node(node).unwrap_or_default();
-    if let (Some(layer), Some(last)) = (node.layer, path.pop()) {
+    if let (Some(layer), Some(last)) = (node.clicked_layer(), path.pop()) {
         path.push(layer.placement_level as u32);
         path.push(last);
     }
@@ -2243,6 +2282,8 @@ pub struct PageLayoutContext {
     next_id: NodeId,
     /// 인라인 Shape 좌표 맵: (section, para, control, cell_path) → (x, y)
     inline_shape_positions: std::collections::HashMap<InlineShapeKey, (f64, f64)>,
+    /// [hwpx-cowork] 2026-12-26 각주·미주 번호와 한 줄에 선 칸 그림(글상자에서는 도형도)의 왼쪽 자리(위 키와 같다). 줄 그리기가 번호를 놓으며 적고, 그림을 그리는 칸 배치가 읽는다.
+    noted_picture_left: std::collections::HashMap<InlineShapeKey, f64>,
     /// 페이지 인덱스. 재귀가 페인트 root 의 `PageNode` 에서 읽던 값 (#4277).
     page_index: u32,
     /// 페이지 bbox. 재귀가 페인트 root 의 bbox 에서 읽던 값 — 레이아웃 도중 불변이다.
@@ -2259,6 +2300,7 @@ impl PageLayoutContext {
         Self {
             next_id: 1,
             inline_shape_positions: std::collections::HashMap::new(),
+            noted_picture_left: std::collections::HashMap::new(),
             page_index,
             page_bbox: BoundingBox::new(0.0, 0.0, width, height),
             horizontal_shaping_sidecars: HorizontalShapingPageSidecars::default(),
@@ -2329,6 +2371,30 @@ impl PageLayoutContext {
         let para_for_key = cell_ctx.map(|c| c.parent_para_index).unwrap_or(para);
         self.inline_shape_positions
             .get(&(sec, para_for_key, ctrl, cell_path))
+            .copied()
+    }
+
+    /// [hwpx-cowork] 번호와 한 줄에 선 칸 그림의 왼쪽 자리를 적는다.
+    pub(crate) fn set_noted_picture_left(
+        &mut self,
+        (sec, para, ctrl): (usize, usize, usize),
+        cell_ctx: Option<&crate::renderer::layout::CellContext>,
+        left: f64,
+    ) {
+        let para = cell_ctx.map_or(para, |ctx| ctx.parent_para_index);
+        self.noted_picture_left
+            .insert((sec, para, ctrl, Self::cell_path_from_ctx(cell_ctx)), left);
+    }
+
+    /// [hwpx-cowork] 번호와 한 줄에 선 칸 그림의 왼쪽 자리 — 번호가 없는 줄이면 없다.
+    pub(crate) fn noted_picture_left(
+        &self,
+        (sec, para, ctrl): (usize, usize, usize),
+        cell_ctx: Option<&crate::renderer::layout::CellContext>,
+    ) -> Option<f64> {
+        let para = cell_ctx.map_or(para, |ctx| ctx.parent_para_index);
+        self.noted_picture_left
+            .get(&(sec, para, ctrl, Self::cell_path_from_ctx(cell_ctx)))
             .copied()
     }
 

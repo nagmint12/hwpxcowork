@@ -559,27 +559,6 @@ fn clipboard_page_starts(core: &DocumentCore, section_idx: usize, first: usize, 
         }
         previous_end = Some(previous_end.map_or(end, |previous| previous.max(end)));
     }
-    // [hwpx-cowork] 한글이 저장한 줄 배치(LineSeg)가 남은 문단은 한글의 쪽 시작을 그대로 쓴다.
-    // 한 단 구역에서 저장 첫 줄의 세로 위치가 0 이면 한글 화면에서 그 문단이 쪽을 시작한다.
-    // 이 엔진의 조판은 한글과 다를 수 있어(실문서C: 한글 63쪽, 웹 64쪽) 웹의
-    // 쪽 경계를 그대로 실으면 한글에 없던 쪽 나눔 6개가 생겨 붙인 문서가 67쪽이 됐다(2026-11-01 실측).
-    // 저장 배치가 없거나 편집으로 합성된 문단(생성 문서·튜토리얼)만 위의 웹 쪽 경계를 쓴다.
-    let multi_column = section.paragraphs.iter().any(|para| {
-        para.controls.iter().any(|control| matches!(control, Control::ColumnDef(def) if def.column_count > 1))
-    });
-    if !multi_column {
-        for (index, para) in section.paragraphs.iter().enumerate().take(last + 1).skip(first) {
-            let Some(seg) = para.line_segs.first() else { continue };
-            if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 || seg.is_missing_lineseg_placeholder() {
-                continue;
-            }
-            if index > 0 && seg.vertical_pos == 0 {
-                starts.insert(index);
-            } else {
-                starts.remove(&index);
-            }
-        }
-    }
     starts
 }
 
@@ -995,7 +974,7 @@ impl DocumentCore {
     }
 
     /// [hwpx-cowork] 2026-12-15 캐럿 두 자리 `(문단, 논리 자리, 틈 자리)` 로 고른 범위를 복사한다 — 고른 범위 밖의 조판 부호는 담지 않는다.
-    /// 한/글 2022 실측(`artifacts/caret-codes-20261215/save-cmp`, Shift+→ 한 칸 고르기 → 복사 → 문단 끝에 붙이기): '가나[감추기]다라' 의
+    /// 한/글 2022 실측(Shift+→ 한 칸 고르기 → 복사 → 문단 끝에 붙이기): '가나[감추기]다라' 의
     /// '나' 를 고르면(끝 = [감추기] 앞 틈) '나' 만, '다' 를 고르면(시작 = [감추기] 뒤) '다' 만 붙는다 — 예전에는 맞닿은 [감추기]·[새 번호]·
     /// [책갈피]·[표]·[메모] 가 함께 붙었다. 시작 틈에서는 캐럿 앞 부호(틈 자리 None = 틈 끝이면 모두)를, 끝 틈에서는 캐럿 뒤 부호를 뺀 사본으로
     /// 논리 범위 복사(`copy_selection_logical_native`)를 한다. 틈 부호는 논리 칸이 없어 빼도 논리 자리가 그대로다.
@@ -1261,7 +1240,7 @@ impl DocumentCore {
                 // [hwpx-cowork] 2026-11-23 구역 전체 복사에는 싣지 않는다. 한/글은 그 복사에 원본 구역 정의를
                 // 싣고 빈 문서에서 같은 쪽 설정으로 다시 조판하므로 강제 나누기가 필요 없다. 실으면 한/글이 붙일 때
                 // 바꾼 스타일 때문에 자연 경계가 한 문단 앞당겨진 자리 뒤에 빈 쪽 하나가 더 생겼다(주간회의 문서:
-                // 한/글 자체 복사·붙여넣기 8쪽, 우리 보드 9쪽 — artifacts/clipboard-pure-20261123/cand).
+                // 한/글 자체 복사·붙여넣기 8쪽, 우리 보드 9쪽이었다).
                 if !whole_section && i > first && page_starts.contains(&i) && !copied.has_section_break() {
                     presentation_page_breaks.push(clip_paragraphs.len());
                 }

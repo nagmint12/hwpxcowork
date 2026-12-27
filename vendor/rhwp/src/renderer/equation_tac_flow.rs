@@ -237,7 +237,7 @@ pub(crate) fn paragraph_line_indent_for_source(
         && paragraph
             .and_then(|para| para.line_segs.get(visual_line_idx))
             .is_some_and(|seg| {
-                seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                !seg.is_built()
                     && seg.tag & LineSeg::TAG_INDENTATION == 0
             });
     let to_hwp = |px: f64| crate::renderer::px_to_hwpunit(px, dpi);

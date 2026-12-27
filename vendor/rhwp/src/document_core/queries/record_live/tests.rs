@@ -33,9 +33,8 @@ fn opened(caption: Option<CaptionDirection>) -> (DocumentCore, usize, usize) {
         p.line_segs.iter_mut().for_each(|seg| seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY);
     }
     let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-    core.set_table_route(1);
     core.paginate_if_needed();
-    assert!(core.laid_by_record(0, para, control));
+    assert!(core.measured_sections[0].get_measured_table(para, control).is_some_and(|measured| measured.whole.is_some()));
     (core, para, control)
 }
 fn shown(core: &DocumentCore, para: usize, control: usize) -> NestedTable {
@@ -50,7 +49,7 @@ fn shown(core: &DocumentCore, para: usize, control: usize) -> NestedTable {
 /// 지금 글로 표를 처음부터 잰 것.
 fn fresh(core: &DocumentCore, para: usize, control: usize) -> NestedTable {
     let tables = core.record_host(0, para).unwrap();
-    tables.get(0, control).unwrap().as_ref().unwrap().whole.table.clone()
+    tables.get(0, control).unwrap().1.whole.table.clone()
 }
 fn lists(table: &NestedTable) -> Vec<Arc<ListPiece>> {
     table.record.contents.iter().map(|content| content.list.clone()).collect()

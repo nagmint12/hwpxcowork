@@ -22,14 +22,6 @@ pub(in crate::renderer::typeset) fn place(
 ) -> bool {
     if st.following_wrap_active() && !has_table {
         let band = st.following_wrap_band();
-        if st.following_wrap_is_stored_flow()
-            && wrap_match::stored_rows_flank_anchor_table(para, paragraphs, band)
-        {
-            // host 의 저장 사다리가 host 줄만 전진한 띠다. 모든 저장 조각이 표 상자 옆에
-            // 놓인 뒤 문단은 띠에 흡수되지 않고 자기 높이를 소비한다. 띠는 열어 둔다.
-            st.register_following_wrap_anchor(para_idx, wrap_match::picture_anchor(paragraphs, band));
-            return false;
-        }
         let wrap_match::WrapMatch {
             matched,
             is_empty_para,
@@ -54,17 +46,9 @@ pub(in crate::renderer::typeset) fn place(
             // 탭만 있다는 이유로 이를 높이 없는 안내 표시로 흡수하지 않는다.
             // 이미 예약한 표 프레임이나 불연속·편집 사다리는 이 증거를 대신하지 못한다.
             let profile = engine.profile.get();
-            let stored_empty_body_flow = is_empty_para
-                && (wrap_match::anchor_table_has_absolute_frame(paragraphs, band)
-                    || st.stored_wrap_rows_start_at_flow_pen(para, engine.dpi))
-                && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-                && !profile.session_edited()
-                && !engine.uniform_filler_ladder.get()
-                && !st.vpos_ladder_dirty
-                && crate::renderer::float_placement::stored_empty_line_has_closed_source_box(
-                    paragraphs, para_idx,
-                );
-            if anchor_is_picture || st.following_wrap_is_derived() || stored_empty_body_flow {
+            // [hwpx-cowork] 2026-12-27 파일 줄은 적힌 가로 자리로 제 줄에 선다 — 한/글은 모든 문단을 같은 고리로 놓는다. 공개 문서 행정업무운영 편람 구역 12 문단 19~34:
+            // 글 앞 표 뒤의 빈 문단 열여섯이 1,600 부터 차례로 선다.
+            if anchor_is_picture || st.following_wrap_is_derived() || para.keeps_file_lines() {
                 let anchor = wrap_match::picture_anchor(paragraphs, band);
                 st.register_following_wrap_anchor(para_idx, anchor);
             } else {
@@ -123,19 +107,6 @@ pub(in crate::renderer::typeset) fn place(
                         return true;
                     }
                 }
-                // 흡수되지 않은 혼합 폭 문단도 매칭한 저장 어울림 원점을
-                // 유지한다. 일반 fit과 출력이 같은 cs/sw를 소비해야 한다.
-                if !para.stored_text_partition_is_dirty()
-                    && para.line_segs.iter().all(|line| {
-                        line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
-                            == 0
-                    })
-                {
-                    st.register_following_wrap_anchor(
-                        para_idx,
-                        wrap_match::picture_anchor(paragraphs, band),
-                    );
-                }
                 // 이 문단은 첫 줄만 Square 띠에 있고 나머지는 표 아래 전폭으로
                 // 복귀한다. 일반 fit 전에 띠 바닥을 흐름 하한으로 반영하지 않으면
                 // 아래 줄이 표와 겹치는 높이를 아직 사용할 수 있다고 오판한다.
@@ -158,20 +129,6 @@ pub(in crate::renderer::typeset) fn place(
         } else {
             // 매칭 실패 → wrap zone 종료, 정상 처리 진행
             st.end_following_wrap_before(para_idx);
-            // [Task #741 Stage 4] 매칭 실패 paragraph 의 vpos=0 hint (page break 의도)
-            // 발견 시 advance_column_or_new_page. wrap_around active 종료 후 추가 가드.
-            // hwp3-sample10-hwp5.hwp paragraph 26 ("● 제목차례 ●") case —
-            // paragraph 22 anchor (cs=11084) active 유지로 line 419 vpos-reset 가드
-            // 미발현 → 매칭 실패 후 추가 vpos-reset 가드로 페이지 break 정합.
-            if wrap_tail::mismatch_starts_new_page(
-                para,
-                paragraphs,
-                para_idx,
-                st.following_wrap_has_items(),
-                st.following_wrap_column_count(),
-            ) {
-                st.advance_column_or_new_page();
-            }
         }
     }
     false
@@ -182,8 +139,4 @@ fn unstored_lane_text(para: &Paragraph, is_empty_para: bool) -> bool {
     !is_empty_para
         && para.controls.is_empty()
         && !para.line_segs.is_empty()
-        && para
-            .line_segs
-            .iter()
-            .all(crate::renderer::typeset::is_synthetic_line_seg)
 }

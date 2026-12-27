@@ -880,39 +880,17 @@ impl DocumentCore {
         pi: usize,
         ti: usize,
     ) -> Result<(), HwpError> {
-        let profile = self.effective_layout_profile();
-        let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_legacy_hwp3_stored_geometry(profile.legacy_hwp3_stored_geometry())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_session_edited(profile.session_edited())
-            .with_hwp3_origin_flow_spacing_before(profile.hwp3_origin_flow_spacing_before())
-            .with_section_column_spacing_hu(i32::from(
-                self.document.sections[si].section_def.column_spacing,
-            ))
-            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
-            .measure_table(table, pi, ti, &self.styles);
-        // Use the final layout resolver too: it can override the measured rows.
-        // A separate engine keeps candidate pointer-keyed caches out of the live
-        // engine when this edit is rejected before publication.
-        let engine = crate::renderer::layout::LayoutEngine::new(self.dpi);
-        engine.set_layout_profile(profile);
-        let columns = engine.resolve_column_widths(table, table.col_count as usize);
-        let rows = engine.resolve_row_heights(
-            table,
-            table.col_count as usize,
-            table.row_count as usize,
-            Some(&measured),
-            &self.styles,
-            false, // This proof is the direct, non-TAC paper-anchored table.
-        );
+        // [hwpx-cowork] 2026-12-27 표를 짜는 고리 하나로 잰다(HU).
+        use crate::renderer::list_layout::{measure, row_heights, ListCx};
+        let styles = self.styles.for_lists();
+        let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, &self.document.sections[si]) };
+        let made = measure(&cx, table);
+        let columns: Vec<i32> = made.spec.col_edges.windows(2).map(|edge| edge[1] - edge[0]).collect();
+        let rows = row_heights(&made.whole.table.record.piece, made.spec.spacing);
         let frame = grid(table)?;
         for (actual, axis) in [(&columns, &frame.x), (&rows, &frame.y)] {
             if actual.len() + 1 != axis.len()
-                || actual.iter().zip(axis.windows(2)).any(|(&px, cut)| {
-                    !px.is_finite() || (px * 7200.0 / self.dpi - (cut[1] - cut[0])).abs() > 1.00001
-                })
+                || actual.iter().zip(axis.windows(2)).any(|(&hu, cut)| (f64::from(hu) - (cut[1] - cut[0])).abs() > 1.00001)
             {
                 return Err(HwpError::RenderError(
                     "실제 셀 배치가 원본 경계의 물리 격자를 유지하지 않아 이 행·열 편집을 지원하지 않습니다".into(),

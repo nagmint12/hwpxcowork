@@ -10,7 +10,7 @@
 //   format(서식 일치 — 지정된 서식이나 문서 다수가 있을 때만) no_role(역할 스타일 없는 글 문단) · role_section(지정 서식의 예시가 다른 구역에만 쓰는 역할 — 2026-12-11) · style_override(스타일과 다르게 덧준 서식) · object_minority(다수와 옵션이 다른 표·그림) · paper(용지·여백이 서식과 다름)
 //                       · cell_share(지정 서식의 예시는 그 구역 글이 거의 표 칸 안인데 본문으로 풀어 씀) · lead_hang(글 앞 공백이 내어쓰기보다 넓어 둘째 줄이 첫 줄 글보다 왼쪽) · break_hang(내어쓰기 문단 안에서 줄 나눔으로 이은 목록) — 2026-12-12, 뒤의 둘은 서식 지정이 없어도 센다
 //   render(그리기)  font_missing(서버에 없는 글꼴 — 알림만, 한컴 HFT 글꼴은 빼고)
-//   page(쪽 채움)   sparse_page(위 — 2026-12-14 이 갈래로) · orphan_head(쪽 끝에 홀로 남은 제목 — 쪽 수 어림 결과, 2026-12-19) — 둘 다 막지 않는다
+//   page(쪽 채움)   sparse_page(위 — 2026-12-14 이 갈래로) — 막지 않는다
 // 항목마다 고치는 길 한 줄(fix — 오류 글 꼴: 사실·하는 법 — 글은 모두 아래 FIX 한 곳). done 을 되돌려 주는 항목은 BLOCKING(넘침 가운데 거의 빈 쪽을 뺀 것 · 글머리 겹침)
 // — 그것도 이 요청의 제안을 모두 반영한 사본에 새로 생긴 것만(markFresh — server/format-check-service.js).
 import { sectionTextWidth, sectionTextHeight, scanTables } from '../engine/table.js';
@@ -68,13 +68,11 @@ export const FIX = Object.freeze({
   lead_hang: () => '글 앞 공백 수를 그 꼴의 내어쓰기에 맞게 고친다(replace 로 앞 공백만 — 예시의 같은 스타일 문단이 쓰는 수) 또는 그 앞 공백에 맞는 내어쓰기의 스타일로 바꾼다(format {at:[주소…], style})',
   break_hang: () => "항목마다 문단으로 나눈다 — 표 칸이면 replace {at:{table,row,col}, whole:true, with:'항목마다 한 줄'}(with 의 줄마다 한 문단), 본문이면 항목마다 insert 문단으로. 줄 나눔 뒤 줄을 일부러 들여 둔 것이면 그대로 둔다",
   // 2026-12-10 측정 S1: 문단 간격을 스타일과 다르게 덧줘 쪽을 맞춘 AI 가 서식 일치 항목을 새로 만들었다 — 두 항목의 관계를 사실로 싣는다
-  // 2026-12-19 쪽 끝에 홀로 남은 제목(쪽 사실표와 같은 판정 — 쪽 수 어림의 heads): 바로 낼 고치기는 영수증 pages.heads[].fix
-  orphan_head: (fix) => (fix?.op ? `format {at:'${fix.op.at}', paragraph:{pageBreakBefore:true}} — 그 제목이 다음 쪽에서 시작한다` : fix?.patch ? '영수증 pages.heads[].fix 의 patch(그 제목 앞에서 새 쪽)' : "format {at:'<그 제목 문단>', paragraph:{pageBreakBefore:true}} — 그 제목이 다음 쪽에서 시작한다") + '. 서식이 그 자리에서 쪽을 나누지 않는 것이 맞으면 그대로 둔다',
   // 2026-12-20 좁은 칸 줄 바뀜(쪽 수 어림의 cellWraps — 칸 폭은 글자 수에 맞춰 늘지 않고 높이만 는다): 고르는 길은 나열만(어느 것이 맞는지는 내용과 서식이 정한다)
   cell_wrap: (key, c) => `글을 칸 폭에 드는 길이로 줄이거나(replace {at:{table:'${key}', row:${c.row}, col:${c.col}}}) · 글자 장평을 줄이거나(format 의 char.ratioPct) · 칸 너비를 넓힌다(table_edit {table:'${key}', ops:[{op:'col_widths', widths:[…]}]}). 지정 서식 예시에 같은 칸 폭·글자 크기의 줄 바뀜이 있으면 세지 않는다`,
   // 2026-12-21 배경 그림 칸의 세로 여유(쪽 수 어림의 imgBoxes — 그림은 칸 크기에 맞춰 그려지고 글은 칸 높이만큼 는다): 고르는 길은 나열만
   img_box: (c) => `${c.cut ? `약 ${c.cut}줄(${c.cutChars}자쯤)을 줄이면 예시만큼 자리가 남는다 — ` : ''}그 칸의 글을 예시의 줄 수 안으로 줄이거나(replace {at:{table:'${c.ref}', row:${c.row}, col:${c.col}}}) · 글을 다른 칸·본문으로 나눈다. 칸 위아래에 남는 자리가 그대로여도 괜찮으면 그대로 둔다`,
-  sparse_page: () => '앞 쪽에서 넘친 몇 줄이면 그 글을 줄이거나 쪽 나눔 자리를 옮긴다 — 서식이 정한 새 쪽이면 그대로 둔다. 문단 간격·줄 간격을 스타일과 다르게 덧주면 서식 일치(style_override)로 센다(허용 범위 안의 tighten 은 세지 않는다)',
+  sparse_page: () => '분량을 줄이는 일이면 앞 쪽에서 넘친 그 몇 줄을 줄인다 — 새 쪽을 어디서 시작할지는 지시와 서식(기관 서식이 저장한 새 쪽)이 정한 대로 둔다. 문단 간격·줄 간격을 스타일과 다르게 덧주면 서식 일치(style_override)로 센다(허용 범위 안의 tighten 은 세지 않는다)',
 });
 
 /** 다단 나누기 전 본문 폭(HWPUNIT) — 쪽 기준 배치는 단을 가로질러 놓인다 */
@@ -281,7 +279,8 @@ export function formatCheck(doc, ctx = {}) {
       // [hwpx-cowork] 2026-12-10 쪽 맞추기 조이기(허용 범위 안의 줄 간격·장평·자간)로만 다른 모양은 스타일대로로 본다(engine/formatting.js tightenedOnly)
       // [hwpx-cowork] 2026-12-14 번호가 아니라 값으로 견준다 — 값이 같은 다른 번호의 모양·강조(굵게·밑줄·색 — 문단 일부에 주는 글자 모양, 사용자 지시: 어긋남이 아니다)는
       // 스타일대로(engine/formatting.js sameShapeValues — 글자 모양은 바탕 값만)
-      const paraDiff = !sameShapeValues(doc.header, 'paraPr', paraPrOf(b), def.paraPrId);
+      // [hwpx-cowork] 2026-12-25(6) 흐름 설정(다음 문단과 함께·문단 보호·외톨이 줄·앞 쪽 나눔)만 다른 문단 모양은 스타일대로다 — 보이는 꼴이 같다(sameShapeValues flow:false)
+      const paraDiff = !sameShapeValues(doc.header, 'paraPr', paraPrOf(b), def.paraPrId, { flow: false });
       const charDiff = main != null && !sameShapeValues(doc.header, 'charPr', main, def.charPrId) && !(own.has(String(def.id)) && onlyFontDiffers(doc, main, def));
       if (!paraDiff && charDiff && widthLooks && widthLooks.has(widthLookKey(doc.header, faceOf, main, def))) continue;
       if (paraDiff || charDiff) over.push({ ref: b.ref, what: [paraDiff ? '문단 모양' : '', charDiff ? '글자 모양' : ''].filter(Boolean).join('·'), style: def.name });
@@ -298,7 +297,9 @@ export function formatCheck(doc, ctx = {}) {
     }
   }
   // 다수와 옵션이 다른 표·그림(캡션 달린 자료 개체끼리 — 배치용 표는 견주지 않는다)
-  for (const [list, label, editOf] of [[tables.filter((t) => t.body && t.caption), '표', (k, o) => `table_edit {table:'${k}', ops:[{op:'table', ${o}}]}`],
+  // [hwpx-cowork] 2026-12-25(6) 그림 번호로 세는 표(도식 — 캡션 '[그림 N]')는 자료 표와 견주지 않는다: AI 가 그림으로 낸 도식의 캡션 자리(아래)를 '표의 다수는 위'라며
+  // 위로 옮기라고 알렸다(4·5차 운영 실험 E3·E4 8건 중 5건 — 새 표를 그림으로 세는 길(numbering:'picture')과 이 점검이 어긋났다)
+  for (const [list, label, editOf] of [[tables.filter((t) => t.body && t.caption && t.numbering !== 'PICTURE'), '표', (k, o) => `table_edit {table:'${k}', ops:[{op:'table', ${o}}]}`],
     [pictures.filter((f) => f.body && f.caption), '그림', (k, o) => (o.startsWith('caption_position') ? `figure_edit {figure:'${k}', ${o}}` : null)]]) {
     if (list.length < 3) continue;
     const SIDE = { TOP: '위', BOTTOM: '아래', LEFT: '왼쪽', RIGHT: '오른쪽' };
@@ -657,13 +658,11 @@ export function skeletonFreeLooks(doc, ranges, roles) {
 const sparseWhereText = (s) => (s.at?.length ? ` — 그 쪽 본문 문단 ${s.at.join('~')}${s.continued ? '(첫 문단은 앞 쪽에서 이어짐)' : ''}` : '');
 /**
  * 쪽 수 어림의 거의 빈 쪽([{page, fill, at?, continued?}] — 1부터)을 쪽 채움 항목(넘침 갈래 바로 뒤)으로 더한 새 결과(조판 뒤에야 안다 — server/page-estimate.js)
- * [hwpx-cowork] 2026-12-19 heads = 쪽 끝에 홀로 남은 제목([{page, at, text, style?, fix}]) — 같은 '쪽 채움' 갈래의 orphan_head(막지 않는다 — BLOCKING 밖)
  */
-export function addSparse(res, sparse, heads = null, cells = null, imgs = null) {
-  const hs = Array.isArray(heads) ? heads : [];
+export function addSparse(res, sparse, cells = null, imgs = null) {
   const cs = Array.isArray(cells) ? cells : [];
   const ims = Array.isArray(imgs) ? imgs : [];
-  if (!res || res.skipped || ((!Array.isArray(sparse) || !sparse.length) && !hs.length && !cs.length && !ims.length)) return res;
+  if (!res || res.skipped || ((!Array.isArray(sparse) || !sparse.length) && !cs.length && !ims.length)) return res;
   const items = [...res.items];
   // [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(쪽 수 어림의 imgBoxes — server/layout-worker.js imgSlacksOf, 예시와 견줌은 server/page-estimate.js) → 칸마다 항목(넘침 갈래 끝, 막지 않는다 — BLOCKING 밖).
   // 재시험 18 적용범위 상자: 예시 10줄(여유 2430 HU)이 11줄(390 HU)이 되어 글이 꼬리표 그림 밑·틀선에 붙었다(엔진 = 한/글 줄 자리). 칸 넷까지
@@ -685,7 +684,6 @@ export function addSparse(res, sparse, heads = null, cells = null, imgs = null) 
     items.splice(end < 0 ? items.length : end, 0, item);
   }
   const at = items.findIndex((x) => x.group !== 'overflow'); const extra = (Array.isArray(sparse) ? sparse : []).map((s) => ({ group: 'page', kind: 'sparse_page', page: s.page, ...(s.at ? { refs: s.at } : {}), text: `${s.page}쪽이 거의 비었다(찬 비율 ${Math.round((s.fill || 0) * 100)}%)${sparseWhereText(s)}`, fix: FIX.sparse_page() }));
-  for (const h of hs) extra.push({ group: 'page', kind: 'orphan_head', page: h.page, ref: h.at, text: `${h.page}쪽 맨 아래에 제목 [${h.at}] 「${h.text}」${h.style ? `(${h.style})` : ''} 가 홀로 남음 — 다음 글${h.next ? ` [${h.next}]` : ''}은 다음 쪽`, fix: FIX.orphan_head(h.fix) });
   items.splice(at < 0 ? items.length : at, 0, ...extra);
   const counts = {}; for (const g of GROUP_ORDER) { const n = items.filter((x) => x.group === g).length; if (n) counts[g] = n; }
   return { ...res, items, counts, total: items.length };

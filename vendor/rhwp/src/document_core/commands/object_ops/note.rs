@@ -906,19 +906,12 @@ mod char_shape_inherit_tests {
         core.insert_text_native(0, 0, 0, "0123456789abcdefghij")
             .unwrap();
 
-        // 2단으로 바꾼다. 열 폭 ≈ (본문 폭 - 단 간격) / 2.
-        let column_def = ColumnDef {
-            column_count: 2,
-            same_width: true,
-            spacing: 0,
-            ..Default::default()
-        };
-        core.document.sections[0]
-            .paragraphs
-            .first_mut()
-            .expect("본문 문단")
-            .controls
-            .push(Control::ColumnDef(column_def));
+        // 2단으로 바꾼다. 열 폭 ≈ (본문 폭 - 단 간격) / 2. 글 뒤에 단 정의를 덧붙이면 단 하나짜리 띠가 된다(한/글 2022 시험지 `b11_midcol`).
+        for control in &mut core.document.sections[0].paragraphs[0].controls {
+            if let Control::ColumnDef(own) = control {
+                *own = ColumnDef { column_count: 2, same_width: true, spacing: 0, ..Default::default() };
+            }
+        }
         core.recompose_section(0);
         core.paginate();
 

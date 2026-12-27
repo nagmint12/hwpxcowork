@@ -415,7 +415,12 @@ impl Fill<'_> {
         }
         let mut y = self.base + self.flow;
         if !resume && piece == 0 {
-            y += obj.v_off;
+            y = match obj.v_frame {
+                None => y + obj.v_off,
+                Some(HAlign::Left) => obj.v_off,
+                Some(HAlign::Center) => obj.v_off - h / 2,
+                Some(HAlign::Right) => -obj.v_off - h,
+            };
             if !self.fits(y, h) {
                 if obj.hold_anchor && obj.wrap == Wrap::TopBottom {
                     self.hold = true;
@@ -483,7 +488,7 @@ impl Fill<'_> {
     }
     /// 개체 들어감. 줄보다 1HU 더 들어간다. 나눌 수 없는 표·그림도 같은 검사다.
     fn fits(&self, y: Hu, h: Hu) -> bool {
-        self.host.accepts(y + h - 1)
+        self.host.object_limit().is_none() || self.host.accepts(y + h - 1)
     }
     fn collides(&self, b: &ObjectRec, obj: &ObjFacts, x: Hu, y: Hu, w: Hu, h: Hu) -> bool {
         if b.inline || b.key >= obj.key || matches!(b.wrap, Wrap::Behind | Wrap::Front) {
@@ -527,7 +532,7 @@ impl Fill<'_> {
         };
         (
             self.host
-                .limit
+                .object_limit()
                 .filter(|_| obj.can_split)
                 .map(|l| (l - 1 - used).max(0)),
             used,

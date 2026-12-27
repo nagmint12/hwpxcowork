@@ -15,4 +15,6 @@ pub(in crate::renderer::typeset) enum ColumnLoopOutcome<Snapshot> {
     NoteRefill(std::sync::Arc<Snapshot>),
     ///
     SamePageReflow(super::PageBandRecord, std::sync::Arc<Snapshot>),
+    /// [hwpx-cowork] 2026-12-26 고친 다단 띠의 단 맞춤 — 띠를 연 문단부터 다음 걸음의 높이로 다시 채운다.
+    BandRefill(super::state::band_fill::BandFill, std::sync::Arc<Snapshot>),
 }

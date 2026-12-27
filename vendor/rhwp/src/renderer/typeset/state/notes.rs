@@ -15,6 +15,8 @@ use crate::renderer::typeset::{
 pub(in crate::renderer::typeset) struct DeferredBodyFootnote {
     note: FootnoteRef,
     height: f64,
+    /// [hwpx-cowork] 2026-12-25 각주 전체의 (줄 높이, 줄 간격). 넘어온 개체 아래에서 줄로 나눌 때 쓴다. 줄을 모르면 비어 있다.
+    lines: Arc<[(f64, f64)]>,
     continuation: Option<ColumnNoteContinuation>,
 }
 
@@ -154,6 +156,11 @@ impl TypesetState {
         self.data.line_registered_notes.insert((para_idx, control_index));
     }
 
+    /// [hwpx-cowork] 2026-12-24 이 본문 각주는 제 줄을 놓은 자리가 이미 등록했다 — 문단 뒤 등록이 건너뛴다.
+    pub(in crate::renderer::typeset) fn mark_line_note_registered(&mut self, para_idx: usize, control_index: usize) {
+        self.data.line_registered_notes.insert((para_idx, control_index));
+    }
+
     pub(in crate::renderer::typeset) fn has_deferred_body_footnotes(&self) -> bool {
         !self.data.deferred_body_footnotes.is_empty()
     }
@@ -166,6 +173,7 @@ impl TypesetState {
         self.data.deferred_body_footnotes.push_back(DeferredBodyFootnote {
             note,
             height,
+            lines: Default::default(),
             continuation: None,
         });
     }
@@ -206,10 +214,11 @@ impl TypesetState {
         // [hwpx-cowork] 2026-12-22 ups093b: 단 하나인 쪽도 이어받은 각주가 그 쪽 각주 자리보다 길면 드는 줄까지만 싣고 남은 줄을 또 다음 쪽으로
         // 넘긴다(rhwp 0.9.3 e514153e54 #9014 와 같은 규칙). 통째로 두면 글이 쪽 위 밖(음수 자리)에 그려지고 쪽이 모자란다 — 한/글 2022
         // issue9014 footnote-100-lines: 각주 100줄이 네 쪽에 걸침.
+        // [hwpx-cowork] 2026-12-25 떠 있는 새 길 표가 다음 쪽을 기다리면 그 표 아래 남은 자리만큼만 싣는다(`body_notes_wait_for_tables`).
         let continuation = continuation.or_else(|| {
             (self.data.col_count == 1
                 && self.data.column_body_notes.fit.is_none()
-                && height > self.base_available_height()
+                && (height > self.base_available_height() || !self.data.queued_record_tables.is_empty() || self.has_record_notes())
                 && !lines.is_empty()
                 && lines.iter().all(|&(height, spacing)| height > 0.0 && height + spacing > 0.0))
             .then(|| ColumnNoteContinuation::EqualWidth(lines.into()))
@@ -217,6 +226,7 @@ impl TypesetState {
         self.data.deferred_body_footnotes.push_back(DeferredBodyFootnote {
             note,
             height,
+            lines: lines.into(),
             continuation,
         });
     }
@@ -397,6 +407,9 @@ impl TypesetState {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
+        if self.body_notes_wait_for_tables() {
+            return Ok(());
+        }
         for (note, height) in std::mem::take(&mut self.data.deferred_next_page_footnotes) {
             let draw_separator = note.fragment.map_or(true, |f| f.draw_separator);
             self.record_current_footnote_with_storage(note, storage)?;
@@ -405,20 +418,30 @@ impl TypesetState {
         Ok(())
     }
 
-    pub(in crate::renderer::typeset) fn drain_deferred_body_footnotes(&mut self) {
-        match self.drain_deferred_body_footnotes_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
     pub(in crate::renderer::typeset) fn drain_deferred_body_footnotes_with_storage<
         S: crate::storage::Storage,
     >(
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
+        if self.body_notes_wait_for_tables() {
+            return Ok(());
+        }
+        // [hwpx-cowork] 2026-12-25 앞 쪽에서 넘어온 표·그림 아래에 각주가 다 안 들면 드는 줄까지만 싣고 나머지는(한 줄도 안 들면 통째로) 다음 쪽으로 넘긴다. 통째로
+        // 등록하면 각주가 그 개체에 겹치고, 거기에 들 본문 줄까지 이 쪽을 건너뛴다(한/글 2022 시험지 q1_note·a2_note: 남은 자리 1,400 이면 각주 0 · 본문 한
+        // 줄, 3,700 이면 세 줄 각주의 첫 줄 · 본문 한 줄).
+        let wait = self.data.notes_wait_below_frame && !self.data.page_start_stored_frames.is_empty();
         while let Some(entry) = self.data.deferred_body_footnotes.front() {
+            if wait
+                && entry.continuation.is_none()
+                && !entry.lines.is_empty()
+                && entry.lines.iter().all(|&(height, spacing)| height > 0.0 && height + spacing > 0.0)
+                && !self.note_content_fits_lane(entry.height, entry.note.fragment.is_none_or(|f| f.draw_separator))
+            {
+                let lines = Arc::clone(&entry.lines);
+                self.data.deferred_body_footnotes[0].continuation = Some(ColumnNoteContinuation::EqualWidth(lines));
+                continue;
+            }
             let consumed = match entry.continuation.as_ref() {
                 Some(ColumnNoteContinuation::EqualWidth(_)) => {
                     self.drain_equal_width_note_with_storage(storage)?
@@ -436,6 +459,38 @@ impl TypesetState {
             }
         }
         Ok(())
+    }
+
+    /// [hwpx-cowork] 2026-12-25 쪽을 연 새 길 표(조각)의 아래끝 `bottom` 아래 남은 자리에 넘어온 본문 각주를 드는 만큼 싣는다. 남은 것은 다음 쪽 몫이다.
+    pub(super) fn place_body_notes_below_tables(&mut self, bottom: f64) {
+        let flow = std::mem::replace(&mut self.data.current_height, bottom);
+        while let Some((note, height)) = self.data.deferred_next_page_footnotes.first().cloned() {
+            let separator = note.fragment.is_none_or(|part| part.draw_separator);
+            if !self.note_content_fits_lane(height, separator) {
+                break;
+            }
+            self.data.deferred_next_page_footnotes.remove(0);
+            self.record_current_footnote(note);
+            self.add_footnote_fragment_height(height, separator);
+        }
+        while self.data.deferred_next_page_footnotes.is_empty() {
+            let Some(entry) = self.data.deferred_body_footnotes.front() else { break };
+            let separator = entry.note.fragment.is_none_or(|part| part.draw_separator);
+            let storage = &crate::storage::Unbounded;
+            let placed = match entry.continuation {
+                Some(ColumnNoteContinuation::EqualWidth(_)) => self.drain_equal_width_note_with_storage(storage),
+                _ if self.note_content_fits_lane(entry.height, separator) => {
+                    self.register_queued_note_with_storage(entry.note.clone(), entry.height, storage).map(|()| true)
+                }
+                _ => Ok(false),
+            };
+            match placed {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(never) => match never {},
+            }
+        }
+        self.data.current_height = flow;
     }
 
     /// 각주 높이 추가
@@ -563,151 +618,7 @@ impl TypesetState {
 
     pub(in crate::renderer::typeset) fn reserve_painted_footnote_area(&mut self, height: f64) {
         self.data.current_footnote_height = height;
-        self.data.current_footnote_body_bottom_reserved = true;
         self.sync_current_page_footnote_area();
-    }
-
-    /// 조회와 확정이 같은 구분선·각주 사이 간격을 예약한다.
-    fn completed_page_note_added_height(
-        &self,
-        page_idx: usize,
-        content_height: f64,
-    ) -> Option<f64> {
-        let page = self.data.pages.get(page_idx)?;
-        let has_separator = page.footnotes.iter().any(|note| {
-            note.fragment
-                .map(|fragment| fragment.draw_separator)
-                .unwrap_or(true)
-        });
-        Some(
-            content_height
-                + if has_separator {
-                    0.0
-                } else {
-                    self.data.footnote_separator_overhead
-                }
-                + if page.footnotes.is_empty() {
-                    0.0
-                } else {
-                    self.data.footnote_between_notes_margin
-                },
-        )
-    }
-
-    /// 완료된 표시 쪽의 마지막 본문 조각과 새 각주가 같은 물리 예산에 들어야 한다.
-    /// 저장 좌표나 줄간격을 다시 추측하지 않고 수용한 조각의 확정 점유 끝을 쓴다.
-    pub(in crate::renderer::typeset) fn completed_body_fragment_note_fits(
-        &self,
-        page_idx: usize,
-        col_idx: usize,
-        para_idx: usize,
-        content_height: f64,
-    ) -> bool {
-        let Some(page) = self.data.pages.get(page_idx) else {
-            return false;
-        };
-        let Some(column) = page.column_contents.get(col_idx) else {
-            return false;
-        };
-        let Some(crate::renderer::pagination::PageItem::PartialParagraph {
-            para_index,
-            end_line,
-            ..
-        }) = column.items.last()
-        else {
-            return false;
-        };
-        if *para_index != para_idx {
-            return false;
-        }
-        let Some(bottom) = self
-            .data
-            .paragraph_fragment_content_bottoms
-            .get(&(*para_index, *end_line))
-        else {
-            return false;
-        };
-        let Some(added) = self.completed_page_note_added_height(page_idx, content_height) else {
-            return false;
-        };
-        let projected = page.layout.footnote_area.height.max(0.0) + added;
-        // [hwpx-cowork] 2026-11-28 주석: 위 `footnote_fragment_fits_body_bottom` 과 같은 HU 엄격 비교.
-        let dpi = self.data.layout.dpi;
-        note_list_accepts(
-            px_to_hwpunit(bottom.content_bottom + column.zone_y_offset, dpi) + px_to_hwpunit(projected, dpi),
-            px_to_hwpunit(page.layout.body_area.height, dpi),
-        )
-    }
-
-    /// 분할 문단의 표시가 든 완료 쪽에 통째 각주를 소급 등록한다.
-    /// 소유·공존 가능 여부는 호출자가 입증하고 이 명령은 같은 예약량을 확정한다.
-    pub(in crate::renderer::typeset) fn add_footnote_to_completed_page(
-        &mut self,
-        page_idx: usize,
-        number: u16,
-        source: FootnoteSource,
-        content_height: f64,
-    ) -> bool {
-        let Some(added_height) = self.completed_page_note_added_height(page_idx, content_height)
-        else {
-            return false;
-        };
-        let Some(page) = self.data.pages.get_mut(page_idx) else {
-            return false;
-        };
-        let existing_height = page.layout.footnote_area.height.max(0.0);
-        page.footnotes.push(FootnoteRef {
-            column_index: 0,
-            number,
-            source,
-            fragment: None,
-        });
-        page.layout
-            .update_footnote_area(existing_height + added_height);
-        true
-    }
-
-    /// 이미 완료된 page에 두 줄 native HWP5 각주의 첫 fragment를 소급 등록한다.
-    pub(in crate::renderer::typeset) fn add_footnote_fragment_to_completed_page(
-        &mut self,
-        page_idx: usize,
-        number: u16,
-        source: FootnoteSource,
-        fragment: FootnoteFragment,
-        content_height: f64,
-    ) -> bool {
-        let data = &mut *self.data;
-        let Some(page) = data.pages.get_mut(page_idx) else {
-            return false;
-        };
-        let first = page.footnotes.is_empty();
-        let has_separator = page.footnotes.iter().any(|footnote| {
-            footnote
-                .fragment
-                .map(|existing| existing.draw_separator)
-                .unwrap_or(true)
-        });
-        let existing_height = page.layout.footnote_area.height.max(0.0);
-        page.footnotes.push(FootnoteRef {
-            column_index: 0,
-            number,
-            source,
-            fragment: Some(fragment),
-        });
-        let added_height = content_height
-            + if fragment.draw_separator && !has_separator {
-                data.footnote_separator_overhead
-            } else {
-                0.0
-            }
-            + if !first {
-                data.footnote_between_notes_margin
-            } else {
-                0.0
-            };
-        page.layout
-            .update_footnote_area(existing_height + added_height);
-        true
     }
 
     pub(in crate::renderer::typeset) fn projected_footnote_height(
@@ -716,34 +627,6 @@ impl TypesetState {
         note_count: usize,
     ) -> f64 {
         self.projected_footnote_height_in_frame(note_content_height, note_count, false)
-    }
-
-    /// [hwpx-cowork] 2026-12-08 표 자리·나눔 예산이 빼는 각주 몫.
-    /// 개체 크기·자리는 문단 기준 본문 제한 1(fW=1) 개체만 들어감을 재고, 본문 제한 0 개체는 재지 않는다 — 이 쪽에
-    /// 이미 잡힌 본문 각주 영역은 fW=0 표의 예산에 들지 않는다. 표 안 각주(그 표가 새로 더하는 몫)는 그대로 센다.
-    /// 한/글 2022 실측(fl_note · fl_geom g10): 앞 문단 6줄 각주 뒤 나뉘는 표 — fW=0 첫 조각 61454 HU(본문 바닥 65520 까지,
-    /// 각주 영역과 겹침), fW=1 첫 조각 50000 HU(각주 위). 들어가는 표 4000 이 각주 영역에 걸리면 fW=0 은 통째(4000),
-    /// fW=1 은 각주 경계에서 나뉨(3497). host 첫 줄의 각주는 표 첫 조각 뒤에 등록되므로 두 경우 모두 예산에 없다.
-    pub(in crate::renderer::typeset) fn projected_object_footnote_height(
-        &self,
-        common: &crate::model::shape::CommonObjAttr,
-        note_content_height: f64,
-        note_count: usize,
-    ) -> f64 {
-        if crate::renderer::float_placement::is_para_topbottom_float(common) && !common.flow_with_text {
-            self.projected_fresh_footnote_height(note_content_height, note_count)
-        } else {
-            self.projected_footnote_height(note_content_height, note_count)
-        }
-    }
-
-    /// 새 쪽의 각주 영역에는 앞 쪽의 본문 각주와 구분선을 이어 붙이지 않는다.
-    pub(in crate::renderer::typeset) fn projected_fresh_footnote_height(
-        &self,
-        note_content_height: f64,
-        note_count: usize,
-    ) -> f64 {
-        self.projected_footnote_height_in_frame(note_content_height, note_count, true)
     }
 
     fn projected_footnote_height_in_frame(
@@ -836,7 +719,7 @@ impl TypesetState {
     ) -> Vec<OwnLineNoteLevel> {
         let mut levels: Vec<OwnLineNoteLevel> = Vec::new();
         let mut placed: Vec<crate::renderer::typeset::OwnLineNote> = Vec::new();
-        let mut deferred = self.has_deferred_body_footnotes();
+        let mut deferred = self.has_deferred_body_footnotes() || self.has_record_notes();
         for note in notes {
             if !deferred {
                 let space = space_after_line(note.line) + 0.5;
@@ -848,16 +731,13 @@ impl TypesetState {
                 if with(note.content_height) <= space {
                     placed.push(note.clone());
                 } else {
-                    let prefix = note
-                        .stored_split
-                        .map(|split| split.prefix_height)
-                        .filter(|&height| with(height) <= space)
-                        .or_else(|| {
-                            (1..note.lines.len())
-                                .rev()
-                                .map(|end| own_line_note_fragment_height(note, 0, end))
-                                .find(|&height| with(height) <= space)
-                        });
+                    let prefix = match &note.record {
+                        Some(record) => record.split(self, &|height| with(height) <= space).map(|(_, height, ..)| height),
+                        None => (1..note.lines.len())
+                            .rev()
+                            .map(|end| own_line_note_fragment_height(note, 0, end))
+                            .find(|&height| with(height) <= space),
+                    };
                     if let Some(height) = prefix {
                         let mut probe = note.clone();
                         probe.content_height = height;
@@ -908,13 +788,6 @@ impl TypesetState {
             .cloned()
             .collect();
         for note in notes {
-            if std::env::var_os("RHWP_DIAG_OWN_NOTES").is_some() {
-                eprintln!(
-                    "DIAG_OWN_NOTE_REG pi={para_idx} lines={lines:?} note_line={} number={} h={:.1} page={} cur_h={:.1} nlines={} stored={:?} deferred={}",
-                    note.line, note.number, note.content_height, self.data.pages.len(), self.data.current_height,
-                    note.lines.len(), note.stored_split.map(|s| (s.prefix.end_line, s.prefix_height)), self.has_deferred_body_footnotes()
-                );
-            }
             let source = FootnoteSource::Body {
                 para_index: para_idx,
                 control_index: note.control_index,
@@ -925,8 +798,9 @@ impl TypesetState {
                 source: source.clone(),
                 fragment: None,
             };
-            if self.has_deferred_body_footnotes() {
+            if self.has_deferred_body_footnotes() || self.has_record_notes() {
                 // 앞 번호가 이월되면 뒤 번호도 그 뒤를 잇는다.
+                // [hwpx-cowork] 2026-12-25 자리를 기다리는 표 칸 각주도 앞 번호다 — 먼저 실으면 그 각주의 자리를 빼앗아 본문 한 줄이 밀린다(한/글 2022 시험지 `c05_two_long`).
                 self.defer_own_line_body_note(whole, note.content_height, &note.lines);
             } else if self.footnote_fragment_fits_current_page(note.content_height, true, guard) {
                 self.record_current_footnote_with_storage(whole, storage)?;
@@ -962,8 +836,7 @@ impl TypesetState {
         Ok(())
     }
 
-    /// 현재 쪽에 다 들어가지 않는 각주의 앞 조각. 저장 각주 사다리의 나눔이 들어가면
-    /// 그것을, 아니면 남은 공간에 들어가는 가장 많은 줄을 앞 조각으로 쓴다.
+    /// 현재 쪽에 다 들어가지 않는 각주의 앞 조각 — 남은 공간에 들어가는 가장 많은 줄.
     fn own_line_note_split(
         &self,
         note: &crate::renderer::typeset::OwnLineNote,
@@ -971,8 +844,10 @@ impl TypesetState {
     ) -> Option<crate::renderer::typeset::notes::footnotes::boundary::NativeHwp5FootnoteFragmentSplit>
     {
         let fits = |height: f64| self.footnote_fragment_fits_current_page(height, true, guard);
-        if let Some(split) = note.stored_split.filter(|split| fits(split.prefix_height)) {
-            return Some(split);
+        if let Some(record) = &note.record {
+            return record.split(self, &fits).map(|(prefix, prefix_height, suffix, suffix_height)| {
+                crate::renderer::typeset::notes::footnotes::boundary::NativeHwp5FootnoteFragmentSplit { prefix, prefix_height, suffix, suffix_height, force_next_page: false }
+            });
         }
         let line_count = note.lines.len();
         let fragment_height =

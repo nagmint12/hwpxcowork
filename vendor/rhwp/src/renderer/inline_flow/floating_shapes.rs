@@ -58,33 +58,6 @@ pub(super) fn supported(control: &Control) -> bool {
             })
 }
 
-/// 도형의 앵커는 배제 전 글줄의 원시 control 슬롯 소유다. 그 띠 때문에 뒤로 밀린
-/// 최종 글줄을 다시 앵커로 쓰면 도형과 글줄이 서로를 계속 밀어내므로 원래 앵커를 보존한다.
-pub(crate) fn resolve(
-    plan: InlineFlowPlan,
-    para: &Paragraph,
-    para_index: usize,
-    styles: &ResolvedStyleSet,
-    tables: &[MeasuredTable],
-    frame: &ObjectPlacementFrame<'_>,
-    preceding: &[FrameExclusion],
-) -> Option<InlineFlowPlan> {
-    match resolve_with_storage(
-        plan,
-        para,
-        para_index,
-        styles,
-        tables,
-        frame,
-        preceding,
-        0,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn resolve_with_storage<S: crate::storage::Storage>(
     mut plan: InlineFlowPlan,
     para: &Paragraph,
@@ -132,6 +105,7 @@ pub(crate) fn resolve_with_storage<S: crate::storage::Storage>(
                 && left < frame.column.x + frame.column.width
                 && left + width > frame.column.x)
                 .then(|| FrameExclusion {
+                    more: false,
                     horizontal: px_to_hwpunit(frame.column.x, frame.dpi)
                         ..px_to_hwpunit(frame.column.x + frame.column.width, frame.dpi),
                     vertical: px_to_hwpunit(top, frame.dpi)..px_to_hwpunit(top + height, frame.dpi),

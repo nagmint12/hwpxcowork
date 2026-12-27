@@ -291,7 +291,6 @@ impl LayoutEngine {
                             table_area,
                             table_y,
                             bin_data_content,
-                            None,
                             0,
                             Some((i, ci)),
                             alignment,
@@ -301,9 +300,7 @@ impl LayoutEngine {
                             None,
                             None,
                             None,
-                            None,
                             false,
-                            is_header,
                             0.0,
                             frame_origin,
                             Self::standalone_table_char_border_fill(Some(para), t.as_ref(), styles),
@@ -699,19 +696,14 @@ impl LayoutEngine {
             return None;
         }
         let style = styles.para_styles.get(para.para_shape_id as usize)?;
-        let profile = self.profile.get();
-        let measurer = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_session_edited(profile.session_edited());
         let measured: Vec<_> = para
             .controls
             .iter()
             .enumerate()
             .filter_map(|(index, control)| match control {
                 Control::Table(table) => {
-                    Some(measurer.measure_table(table, para_index, index, styles))
+                    let own = self.own_measured(table, styles);
+                    Some(crate::renderer::height_measurer::MeasuredTable { para_index, control_index: index, ..own })
                 }
                 _ => None,
             })

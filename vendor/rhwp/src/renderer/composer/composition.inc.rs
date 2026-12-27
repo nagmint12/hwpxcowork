@@ -283,7 +283,7 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
         punctuation_slots::try_resolve_run_slots(
             &mut lines,
             styles,
-            crate::renderer::para_has_no_stored_line_segs(para),
+            para.lines_are_built(),
             &font_space,
             storage,
         )?;
@@ -394,7 +394,8 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
         });
         if let Some(li) = host_line {
             let start = lines[li].char_start.min(total_chars);
-            let end = line_end(&lines, li).min(total_chars);
+            // 손상된 파일은 뒤 줄의 글 자리가 앞 줄보다 앞일 수 있다.
+            let end = line_end(&lines, li).min(total_chars).max(start);
             // 가시 글자 판정: 공백·제어문자·오브젝트마커(U+FFFC)·한컴 PUA 필러
             // (BMP U+E000~F8FF, 보충평면 U+F0000~ — U+F081C 등)는 제외한다.
             // is_alphanumeric 으로 좁히면 별표(`*`)만으로 채운 마스킹 줄
@@ -438,7 +439,7 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
         footnote_positions,
         // 탭의 저장 전진폭은 저장 줄에 속한다. 줄이 없거나 합성 줄이면 현재
         // 커서와 문단 TabDef로 다시 배치해야 인라인 개체 폭을 이중 반영하지 않는다.
-        tab_extended: if super::para_has_no_stored_line_segs(para) {
+        tab_extended: if para.lines_are_built() {
             Vec::new()
         } else {
             storage.copy_slice(&para.tab_extended)?
@@ -517,19 +518,6 @@ fn try_compose_paragraph_with_horizontal_shaping<S: crate::storage::Storage>(
     Ok(composed)
 }
 
-/// 컴포즈드 줄 목록에서 첫 "텍스트 포함 줄"(런에 텍스트 성격 문자가 있는 줄)의 인덱스.
-/// 실제 텍스트가 있는 문단은 leading 컨트롤-전용 줄(수식 객체마커 ￼ 등)을 건너뛰고 이
-/// 줄부터 그린다 — `LayoutEngine::layout_column_item`(실제 렌더)과
-/// `TypesetEngine::measure_endnote_para_advance`(측정 전용)가 이 판정을 공유한다.
-/// 종전엔 각자 재구현해 sep20/20(pi=936, 측정 127.7px vs 렌더 101.3px)에서 갈라졌다(#4312).
-pub(crate) fn first_text_line(composed: &ComposedParagraph) -> Option<usize> {
-    composed.lines.iter().position(|line| {
-        line.runs
-            .iter()
-            .any(|r| r.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}'))
-    })
-}
-
 /// Height of the physical LineSeg that owns a splittable TAC table.
 ///
 /// A stored one-row table keeps the ordinary saved-ladder cap because its box
@@ -551,7 +539,7 @@ pub(crate) fn owned_rowbreak_tac_height(para: &Paragraph, control_index: usize) 
     let seg = para
         .line_segs
         .get(control_line_seg_index(para, control_index)?)?;
-    let is_current_row = seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0;
+    let is_current_row = seg.is_built();
     if table.row_count <= 1 && !is_current_row {
         return None;
     }
@@ -561,277 +549,3 @@ pub(crate) fn owned_rowbreak_tac_height(para: &Paragraph, control_index: usize) 
         .then_some(seg.line_height)
 }
 
-/// TAC 표를 소유한 줄이 실제 흐름에 남기는 후행 간격 — 저장된 줄 간격 전량(음수도 그대로).
-///
-/// [hwpx-cowork] 2026-12-22 ups093: 종전에는 저장 HWP5 의 표 소유 줄과 재조판한 단일 RowBreak 줄에 간격 절반만 남겼다. 한/글에는 그런
-/// 규칙이 없다 — 한/글 2022 줄 기록에서 글자처럼 표 하나를 품은 문단 뒤 줄은 같은 쪽이면 9,143건 모두 `줄 높이 + 줄 간격 + 문단 간격`
-/// 뒤에 있다(hwp 5,421·hwpx 3,722, 저장 줄이 없는 224건 포함). 조판과 그리기가 이 함수를 함께 쓴다. 인자는 upstream 모양을 둔다.
-pub(crate) fn tac_host_trailing_spacing(
-    _para: &Paragraph,
-    _control_index: usize,
-    seg: &LineSeg,
-    _hwpx_stored_layout: bool,
-    _native_stored_layout: bool,
-    dpi: f64,
-) -> f64 {
-    crate::renderer::hwpunit_to_px(seg.line_spacing, dpi)
-}
-
-/// 다음 문단을 현재 프레임에서 재조판하면 저장 vpos가 간격의 나머지를
-/// 복원하지 않는다. 마지막 저장 TAC 줄은 후행 간격 전량을 흐름에 남긴다.
-fn successor_lacks_stored_text_axis(para: &Paragraph) -> bool {
-    para.stored_text_partition_is_dirty()
-        || crate::renderer::para_has_no_stored_line_segs(para)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tac_host_trailing_spacing_at_boundary(
-    para: &Paragraph,
-    next_para: Option<&Paragraph>,
-    control_index: usize,
-    seg: &LineSeg,
-    hwpx_stored_layout: bool,
-    native_stored_layout: bool,
-    dpi: f64,
-) -> f64 {
-    if native_stored_layout
-        && !para.stored_text_partition_is_dirty()
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        && para
-            .line_segs
-            .last()
-            .is_some_and(|last| std::ptr::eq(last, seg))
-        && next_para.is_some_and(successor_lacks_stored_text_axis)
-    {
-        crate::renderer::hwpunit_to_px(seg.line_spacing, dpi)
-    } else {
-        tac_host_trailing_spacing(
-            para,
-            control_index,
-            seg,
-            hwpx_stored_layout,
-            native_stored_layout,
-            dpi,
-        )
-    }
-}
-
-/// 뒤 본문을 재조판하면 그 본문의 저장 원점이 표 뒤 간격을 복원할 수 없다.
-/// 마지막 권위 있는 표 소유 줄의 간격을 실제 흐름에 전량 남긴다.
-pub(crate) fn tac_successor_uses_reflow_spacing(
-    para: &Paragraph,
-    next_para: Option<&Paragraph>,
-    seg: &LineSeg,
-    profile: crate::model::provenance::LayoutCompatibilityProfile,
-) -> bool {
-    profile.hwp5_stored_pagination_layout()
-        && !profile.session_edited()
-        && !para.stored_text_partition_is_dirty()
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        && para
-            .line_segs
-            .last()
-            .is_some_and(|last| std::ptr::eq(last, seg))
-        && next_para.is_some_and(|next| {
-            next.controls.is_empty() && successor_lacks_stored_text_axis(next)
-        })
-}
-
-/// 재구성한 표 줄의 옛 vpos와 독립 후속 줄의 새 로컬 축을 구분한다.
-/// 합성 줄을 저장 사다리로 승격하지 않는다. 현재 개체의 전체 바깥 상자와
-/// 다음 원본 줄이 함께 닫은 전진 끝만 측정 상한과 paint가 공유한다.
-pub(crate) fn current_tac_local_successor_advance_hu(
-    para: &Paragraph,
-    next_para: Option<&Paragraph>,
-    current_spacing_after_px: f64,
-    next_spacing_before_px: f64,
-    seg: &LineSeg,
-    profile: crate::model::provenance::LayoutCompatibilityProfile,
-    dpi: f64,
-) -> Option<i32> {
-    if !profile.hwpx_stored_layout()
-        || profile.session_edited()
-        || para.stored_text_partition_is_dirty()
-        || para.cell_format_vpos_dirty
-        || seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        || seg.line_spacing < 0
-        || para
-            .text
-            .chars()
-            .any(|ch| ch > '\u{001f}' && ch != '\u{fffc}' && !ch.is_whitespace())
-    {
-        return None;
-    }
-    let [line] = para.line_segs.as_slice() else {
-        return None;
-    };
-    let [Control::Table(table)] = para.controls.as_slice() else {
-        return None;
-    };
-    if !std::ptr::eq(line, seg)
-        || table.caption.is_some()
-        || owned_rowbreak_tac_height(para, 0) != Some(seg.line_height)
-        || i64::from(seg.line_height)
-            != i64::from(table.seat_height())
-                + i64::from(table.outer_margin_top)
-                + i64::from(table.outer_margin_bottom)
-    {
-        return None;
-    }
-    let next = next_para?;
-    if next.stored_text_partition_is_dirty()
-        || next.cell_format_vpos_dirty
-        || !next.controls.is_empty()
-        || next.raw_break_type != 0
-        || next.column_type != crate::model::paragraph::ColumnBreakType::None
-    {
-        return None;
-    }
-    let first = next.line_segs.first()?;
-    if first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-        || first.vertical_pos < 0
-        || first.vertical_pos >= seg.vertical_pos
-    {
-        return None;
-    }
-    let unit = hwpunit_to_px(1, dpi);
-    let after = (current_spacing_after_px / unit).round() as i32;
-    let before = (next_spacing_before_px / unit).round() as i32;
-    let end = seg
-        .line_height
-        .checked_add(seg.line_spacing)?
-        .checked_add(after)?;
-    (end.checked_add(before)? == first.vertical_pos).then_some(end)
-}
-
-/// 실제 표 소유 줄의 끝과 다음 저장 줄이 닫히면 후행 간격 전량을 적용한다.
-/// 같은 문단의 내부 줄에는 문단 앞/뒤 간격을 넣지 않고, 마지막 줄은 다음 문단의
-/// 스타일 간격까지 대조한다. 분할 예산의 표 점유는 별도로 센다.
-pub(crate) fn tac_next_line_full_spacing(
-    para: &Paragraph,
-    next_para: Option<&Paragraph>,
-    current_spacing_after_px: f64,
-    next_spacing_before_px: f64,
-    seg: &LineSeg,
-    profile: crate::model::provenance::LayoutCompatibilityProfile,
-    dpi: f64,
-) -> bool {
-    if tac_successor_uses_reflow_spacing(para, next_para, seg, profile) {
-        return true;
-    }
-    let next_spacing_before_hu = (next_spacing_before_px / hwpunit_to_px(1, dpi)).round() as i32;
-    let current_spacing_after_hu =
-        (current_spacing_after_px / hwpunit_to_px(1, dpi)).round() as i32;
-    // 원본 저장 줄과 현재 개체 프레임을 소유한 재조판 줄을 구분한다.
-    // 후자는 합성 태그를 가진 현재 사다리를 사용하므로 저장 원본으로 취급하지 않는다.
-    let current_owned_row = profile.hwpx_stored_layout()
-        && para.line_segs.len() == 1
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-        && para
-            .controls
-            .iter()
-            .enumerate()
-            .any(|(ci, _)| owned_rowbreak_tac_height(para, ci).is_some());
-    // 저장 줄의 닫힌 사다리는 컨테이너와 다른 문단의 편집 여부에 무관하다.
-    // 이 줄과 후속 줄의 원점·점유 높이·문단 간격이 유효하면 fit과 paint가
-    // 같은 끝을 쓴다. 해당 줄의 텍스트·셀 서식이 바뀌었으면 수용하지 않는다.
-    let stored_host = (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-        && !para.stored_text_partition_is_dirty()
-        && !para.cell_format_vpos_dirty
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
-    // 다음 흐름 개체가 도형이어도 같은 문단의 저장 줄 간격을 소유한다.
-    // 표 개수만 세어 마지막 표로 판단하면 두 줄 사이의 거리를 절반으로 줄인다.
-    // 같은 vpos의 수평 조각과 편집/합성 사다리는 이 닫힘의 근거가 아니다.
-    if stored_host
-        && !para.cell_format_vpos_dirty
-        && seg.vertical_pos >= 0
-        && seg.line_height > 0
-        && seg.line_spacing > 0
-        && para.line_segs.windows(2).any(|pair| {
-            std::ptr::eq(&pair[0], seg)
-                && pair[1].tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                && pair[1].line_height > 0
-                && i64::from(seg.vertical_pos)
-                    + i64::from(seg.line_height)
-                    + i64::from(seg.line_spacing)
-                    == i64::from(pair[1].vertical_pos)
-        })
-    {
-        return true;
-    }
-    (stored_host || current_owned_row)
-        && para
-            .line_segs
-            .last()
-            .is_some_and(|last| std::ptr::eq(last, seg))
-        && next_para.is_some_and(|next| {
-            (current_owned_row || !next.stored_text_partition_is_dirty())
-                && (next.line_segs.is_empty()
-                    || next.line_segs.first().is_some_and(|first| {
-                        (current_owned_row
-                            || (first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                                && !next.cell_format_vpos_dirty))
-                            && (stored_tac_successor_delta_hu(
-                                para,
-                                seg,
-                                first,
-                                current_spacing_after_hu.saturating_add(next_spacing_before_hu),
-                            )
-                            .is_some_and(|delta| {
-                                seg.line_height
-                                    .checked_add(seg.line_spacing)
-                                    .and_then(|advance| {
-                                        advance.checked_add(current_spacing_after_hu)
-                                    })
-                                    .and_then(|advance| advance.checked_add(next_spacing_before_hu))
-                                    == Some(delta)
-                            })
-                                || crate::renderer::float_placement::restarted_tac::restarted_tac_line_advance(
-                                    para,
-                                    next,
-                                    current_spacing_after_px,
-                                    next_spacing_before_px,
-                                    dpi,
-                                ).is_some())
-                    }))
-        })
-}
-
-/// 다음 저장 원점과 표 소유 줄의 거리. 쪽으로 통째 이월된 단일 TAC 줄은
-/// 호스트에 이전 쪽 vpos가 남아도 후속 문단이 새 쪽의 0 원점에서 상자를 닫는다.
-/// 줄 높이가 바깥여백 포함 개체 상자와 같고 후속 원점이 정확히 닫힐 때만 그
-/// 좌표계 전환을 사용한다. 측정과 실제 배치가 같은 거리 계약을 소비한다.
-pub(crate) fn stored_tac_successor_delta_hu(
-    para: &Paragraph,
-    seg: &LineSeg,
-    successor: &LineSeg,
-    paragraph_spacing_hu: i32,
-) -> Option<i32> {
-    let closing_advance = seg
-        .line_height
-        .checked_add(seg.line_spacing)?
-        .checked_add(paragraph_spacing_hu)?;
-    let reset_closes_owned_line = successor.vertical_pos < seg.vertical_pos
-        && successor.vertical_pos == closing_advance
-        && para.line_segs.len() == 1
-        && !para.cell_format_vpos_dirty
-        && successor.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        && stored_first_tac_line(para).is_some_and(|first| std::ptr::eq(first, seg))
-        && para
-            .controls
-            .iter()
-            .filter(|control| matches!(control, Control::Table(_)))
-            .count()
-            == 1
-        && !para.controls.iter().any(|control| {
-            matches!(
-                control,
-                Control::Picture(_) | Control::Shape(_) | Control::Equation(_)
-            )
-        });
-    if reset_closes_owned_line {
-        Some(successor.vertical_pos)
-    } else {
-        successor.vertical_pos.checked_sub(seg.vertical_pos)
-    }
-}

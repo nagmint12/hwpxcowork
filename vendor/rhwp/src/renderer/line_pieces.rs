@@ -51,7 +51,7 @@ pub(crate) fn approve_stored_rows(stored: &[LineSeg], planned: &[LineSeg]) -> Op
         // 같은 y 를 그 묶음의 모든 조각에 쓴다.
         let y = p[0].vertical_pos;
         out.extend(s.iter().map(|seg| {
-            let mut seg = seg.clone();
+            let mut seg = seg.standing();
             seg.vertical_pos = y;
             seg
         }));
@@ -75,6 +75,7 @@ pub(crate) fn approve_stored_rows_uncarved(stored: &[LineSeg], planned: &[LineSe
     let y0 = planned[planned_rows[0].start].vertical_pos;
     let v0 = stored[stored_rows[0].start].vertical_pos;
     let mut prev_v = v0;
+    let mut advance = 0;
     for (i, s) in stored_rows.iter().enumerate() {
         let p = &planned[planned_rows[i.min(last)].clone()];
         let s = &stored[s.clone()];
@@ -87,14 +88,17 @@ pub(crate) fn approve_stored_rows_uncarved(stored: &[LineSeg], planned: &[LineSe
             return None;
         }
         let v = s[0].vertical_pos;
-        if v < prev_v {
+        // [hwpx-cowork] 2026-12-25 앞 줄과 같은 자리의 다른 줄도 다음 쪽의 줄이다 — 각주가 가득 찬 쪽마다 한 줄씩 놓이면 줄마다 0 이다(한/글 2022 시험지 `c13_split` 문단 8: 0 · 0).
+        // 승인하면 두 줄이 한 자리에 겹쳐 그려진다.
+        if v < prev_v || i > 0 && v == prev_v && advance > 0 {
             return None;
         }
         prev_v = v;
+        advance = s[0].line_height.saturating_add(s[0].line_spacing);
         // 같은 y 를 그 묶음의 모든 조각에 쓴다.
         let y = y0.saturating_add(v - v0);
         out.extend(s.iter().map(|seg| {
-            let mut seg = seg.clone();
+            let mut seg = seg.standing();
             seg.vertical_pos = y;
             seg
         }));
@@ -138,10 +142,10 @@ pub(crate) struct CarveRecord {
     pub(crate) vertical: Range<i32>,
     pub(crate) flow: TextFlow,
     /// [hwpx-cowork] 2026-12-23 자리차지 개체인가 — 가로로 조금이라도 걸리면 줄 전체를 막는다(좌우에 조각을 남기지 않음).
-    /// 본문 입력(`FrameExclusion`)은 자리차지도 단 폭 배제로 바꿔 싣고 여기는 늘 `false` 다.
+    /// 본문 입력(`FrameExclusion`)은 자리차지도 단 폭 배제로 바꿔 싣는다 — 새 길의 6종 표(`FrameExclusionPolicy::TopBottom`)만 참이다.
     pub(crate) top_bottom: bool,
     /// 다음 조각이 남은 개체(목록 조판의 `Blocker::more`).
-    /// 본문 입력(`FrameExclusion`)은 이 깃발을 싣지 않아 늘 `false` 다.
+    /// 본문 입력에서는 새 길의 6종 표만 켠다(`FrameExclusion::more`).
     pub(crate) placed_split_flag: bool,
     /// [hwpx-cowork] 2026-11-27 줄 조각(2-b): 이 기록의 개체가 지금 줄 문단의 빈 앵커 특례 개체인가 — 부르는 쪽이
     /// `empty_anchor_line_stays` 로 정하고(문단의 첫 물리 줄, 호출 진입 때 정해 같은 호출의 재시도에도 유지), 이 기록이 막아 최소 폭 미달이 되면 확정.
@@ -373,49 +377,9 @@ pub(crate) enum AnchorList {
     Other,
 }
 
-/// 빈 앵커 특례의 허용 부호인가. 필드·하이퍼링크·덧말은 필드 끝 부호가
-/// 허용 묶음 밖이라 들지 않는다.
-fn allowed_anchor_code(control: &crate::model::control::Control) -> bool {
-    use crate::model::control::Control;
-    !matches!(control, Control::Field(_) | Control::Hyperlink(_) | Control::Ruby(_))
-}
-
 /// 부호 11(확장 개체 — 그림·도형·표·수식·양식)인가.
 fn object_code(control: &crate::model::control::Control) -> bool {
     crate::renderer::page_placement_list::control_common(control).is_some()
-}
-
-/// [hwpx-cowork] 2026-11-27 줄 조각: 빈 앵커 줄 특례 — 줄 자리·가로 조각 깎기.
-///
-/// 문단 첫 물리 줄의 첫 시도(부르는 쪽이 지킴)에서 줄 상자를 막는 개체(`blocking` = 이 문단
-/// `controls` 의 순번, 다른 문단의 개체면 `None`)에 대해, 참이면 그 줄은 개체 아래로 밀리지 않고 **줄 상자 위끝에 폭 0 조각 하나**로
-/// 확정한다(조각 양끝 = 줄 상자 왼쪽, 목록의 남은 기록·폭 비교를 보지 않음). 거짓이면 보통 조각 판정(밀림·재시도).
-/// 줄 높이·간격 값은 이 판정과 무관하다(줄 메트릭). 이 줄이 칸 사용 높이에 드는 몫은 그 줄의 자리(위끝) 그대로 부르는 쪽이 셈한다.
-///
-/// 조건(전부):
-/// - 문단에 부호 11 개체가 있음(막는 개체가 이 문단의 것이면 참). 문단머리 없음.
-/// - 막는 개체가 문단 기준(`vertRelTo` PARA)이고 '본문과 함께 + 겹침 허용'이 함께 켜진 것이 아님.
-/// - 문단의 모든 단위가 조판 부호 허용 묶음 안(글자·공백 = 32 이상, 탭·줄바꿈 = 묶음 밖 → 제외)이고, 부호 11 개체는
-///   막는 개체 하나뿐(다른 부호 11 개체 → 제외). 부호 11 아닌 허용 부호는 특례를 막지 않고 경보만 남긴다.
-/// - 호환 `doNotAdjustEmptyAnchorLine`(`keep_empty_anchor_line`) 꺼짐, 또는 담는 목록이 표 칸.
-/// [hwpx-cowork] 2026-12-01 K9e: 빈 앵커 host 의 앵커 줄이 첫 줄 들여쓰기(양수) 때문에 빈 앵커 특례 없이 개체 아래로 밀리는가 —
-/// 특례 판정(`empty_anchor_line_stays`)이 참인 꼴에서 문단 모양의 첫 줄 들여쓰기가 양수인 것만. 한/글 2022 실측(저장 줄 없는 사용자 문서
-/// 사본 구역 3 문단 82, 문단 모양만 바꿔 재저장 — 자리차지 표 host): 들여쓰기 2000·500 → 표 아래, 0·내어쓰기·왼 여백 → 문단 위 폭 0.
-/// 한/글 2022 값 사용자 문서 어울림 표 host(들여쓰기 1800, 표가 단 폭을 다 막음): mwmovzmt6fa5d2(저장 줄)·mwu2xx1g9127bb(저장 줄 없음)
-/// 구역 3 문단 158 앵커 줄 50862 = 표 바깥 상자 아래끝, 줄 1100·간격 1100 이 흐름을 차지(쪽 사용 51962 → 뒤 문단 다음 쪽).
-/// 특례가 이미 거짓인 꼴(호환 doNotAdjustEmptyAnchorLine 등)은 이 판정 밖(실측 범위 밖). 들여쓰기를 읽는 다른 갈래는 미확인.
-/// 그리기 표지(`layout.rs` 자리차지 표 host, `layout/square_host_flow.rs` 어울림 표 host)와 흐름(`unstored_empty_square_table_host_geometry_px`)이
-/// 이 판정 하나를 읽는다.
-pub(crate) fn empty_anchor_pushed_by_indent(
-    para: &crate::model::paragraph::Paragraph,
-    control_index: usize,
-    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
-) -> bool {
-    empty_anchor_line_stays(para, Some(control_index), styles, AnchorList::Other)
-        && styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .is_some_and(|style| style.indent > 0.0)
 }
 
 pub(crate) fn empty_anchor_line_stays(
@@ -423,6 +387,42 @@ pub(crate) fn empty_anchor_line_stays(
     blocking: Option<usize>,
     styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     list: AnchorList,
+) -> bool {
+    // [hwpx-cowork] 2026-12-27 줄이 파일의 것이든 우리가 지은 것이든 한 판정이다. 파일에 적힌 폭(0 이면 제자리)은 저장할 때의 배치가 정한 값이라 묻지 않는다: 앞의 표를 지워
+    // 그림이 이 쪽에 들면 한/글은 줄을 폭 0 으로 다시 짓는다(한/글 2022 시험지 `n12_story` 장11 지움). 첫 줄 들여쓰기가 있는 문단의 줄은 그림 아래로 간다(공개 문서 117개의
+    // 저장 줄: 오프셋이 줄 안에 드는 그림의 앵커 38곳이 들여쓰기 0·내어쓰기면 제자리 31, 들여쓰기면 아래 7).
+    let indented = styles.para_styles.get(usize::from(para.para_shape_id)).is_some_and(|style| style.indent > 0.0);
+    !indented && record_anchor_line_stays(para, blocking, styles, list)
+}
+
+/// [hwpx-cowork] 2026-12-24 새 길(표 기록)의 빈 앵커 줄 판정. `empty_anchor_line_stays` 와 다른 것은 부호를 보는 법뿐이다:
+/// - 필드는 **끝**(부호 4)이 이 문단에 있을 때만 막는다. 앞 문단에서 연 필드의 끝(`orphan_field_ends`)도 막고(공개 `issue8060` 문단 127: 줄이 표 아래),
+///   시작만 있는 필드는 막지 않는다.
+/// - 제목 차례 표시와 폭이 있는 부호(각주·미주·자동 번호·덧말)도 막는다. 글자겹침은 덧말과 같은 부호라 함께 둔다(따로 재지 않음).
+///
+/// 한/글 2022 실측(지어낸 시험지 `r1_anchor` 67사례)이고, 공개 117문서의 문단 1,961 가운데 이 규칙과 어긋난 것은 0 이다. 책갈피·쪽 번호 위치·새 번호·
+/// 감추기·찾아보기·숨은 설명은 막지 않는다. 옛 길은 저장 줄과 맞춰 온 앞 판정을 그대로 쓴다.
+pub(crate) fn record_anchor_line_stays(
+    para: &crate::model::paragraph::Paragraph,
+    blocking: Option<usize>,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    list: AnchorList,
+) -> bool {
+    use crate::model::control::Control;
+    let allowed = |index: usize, control: &Control| match control {
+        Control::Field(_) | Control::Hyperlink(_) => para.field_ranges.iter().all(|range| range.control_idx != index),
+        Control::Footnote(_) | Control::Endnote(_) | Control::AutoNumber(_) | Control::Ruby(_) | Control::CharOverlap(_) => false,
+        _ => true,
+    };
+    para.orphan_field_ends.is_empty() && para.title_marks.is_empty() && anchor_line_stays(para, blocking, styles, list, allowed)
+}
+
+fn anchor_line_stays(
+    para: &crate::model::paragraph::Paragraph,
+    blocking: Option<usize>,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    list: AnchorList,
+    allowed: impl Fn(usize, &crate::model::control::Control) -> bool,
 ) -> bool {
     let Some(blocking) = blocking else { return false };
     let Some(common) = para.controls.get(blocking).and_then(crate::renderer::page_placement_list::control_common) else {
@@ -445,7 +445,7 @@ pub(crate) fn empty_anchor_line_stays(
         return false;
     }
     for (index, control) in para.controls.iter().enumerate() {
-        if !allowed_anchor_code(control) {
+        if !allowed(index, control) {
             return false;
         }
         if index == blocking {
@@ -761,15 +761,48 @@ mod tests {
             &para("", vec![picture(VertRelTo::Para), picture(VertRelTo::Para)]), Some(0), &styles, body));
         assert!(empty_anchor_line_stays(
             &para("", vec![picture(VertRelTo::Para), Control::Bookmark(Bookmark::default())]), Some(0), &styles, body));
-        // 누름틀(시작 3 + 끝 4) — 끝 부호 4 가 묶음 밖.
-        assert!(!empty_anchor_line_stays(
-            &para("", vec![Control::Field(Field::default()), picture(VertRelTo::Para)]), Some(1), &styles, body));
+        // 누름틀(시작 3 + 끝 4) — 끝 부호 4 가 묶음 밖. 끝이 뒤 문단에 있는 시작 부호만으로는 막히지 않는다(한/글 2022 시험지 `r1_anchor` fbegin).
+        let mut field = para("", vec![Control::Field(Field::default()), picture(VertRelTo::Para)]);
+        assert!(empty_anchor_line_stays(&field, Some(1), &styles, body));
+        field.field_ranges = vec![crate::model::paragraph::FieldRange { control_idx: 0, ..Default::default() }];
+        assert!(!empty_anchor_line_stays(&field, Some(1), &styles, body));
         // doNotAdjustEmptyAnchorLine 이면 본문은 아님, 표 칸은 특례.
         assert!(!empty_anchor_line_stays(&para("", vec![picture(VertRelTo::Para)]), Some(0), &keep, body));
         assert!(empty_anchor_line_stays(&para("", vec![picture(VertRelTo::Para)]), Some(0), &keep, cell));
     }
 
-    // [hwpx-cowork] 2026-11-28 줄 조각 K9a: 줄 기록 투영 — 같은 y 의 두 조각은 한 물리 줄, 1단계 값은 LineSeg 그대로.
+    /// 새 길의 판정은 부호를 단위로 본다: 이 문단에서 **닫히는** 필드와 폭이 있는 부호만 막는다. 기대값은 한/글 2022 시험지 `r1_anchor` 의 줄 자리다.
+    #[test]
+    fn the_anchor_line_of_a_record_table_looks_at_the_codes_of_its_own_paragraph() {
+        use crate::model::control::{Bookmark, Control, Field};
+        use crate::model::footnote::Footnote;
+        use crate::model::paragraph::{FieldRange, OrphanFieldEnd, Paragraph, TitleMark};
+        use crate::model::shape::{TextWrap, VertRelTo};
+        use crate::renderer::style_resolver::ResolvedStyleSet;
+        let float = || {
+            let mut table = crate::model::table::Table::default();
+            table.common.text_wrap = TextWrap::TopAndBottom;
+            table.common.vert_rel_to = VertRelTo::Para;
+            table.common.flow_with_text = true;
+            Control::Table(Box::new(table))
+        };
+        let host = |others: Vec<Control>| Paragraph { controls: std::iter::once(float()).chain(others).collect(), ..Default::default() };
+        let styles = ResolvedStyleSet::default();
+        let stays = |p: &Paragraph| record_anchor_line_stays(p, Some(0), &styles, AnchorList::Other);
+        let field = || Control::Field(Field::default());
+        assert!(stays(&host(vec![])));
+        assert!(stays(&host(vec![Control::Bookmark(Bookmark::default())])), "code-bookmark");
+        assert!(stays(&host(vec![field()])), "fbegin: 끝이 뒤 문단에 있는 필드의 시작");
+        let closed = Paragraph { field_ranges: vec![FieldRange { control_idx: 1, ..Default::default() }], ..host(vec![field()]) };
+        assert!(!stays(&closed), "이 문단에서 닫히는 필드");
+        let ends = Paragraph { orphan_field_ends: vec![OrphanFieldEnd::default()], ..host(vec![]) };
+        assert!(!stays(&ends), "fend: 앞 문단에서 연 필드의 끝");
+        let titled = Paragraph { title_marks: vec![TitleMark::default()], ..host(vec![]) };
+        assert!(!stays(&titled), "t-title");
+        assert!(!stays(&host(vec![Control::Footnote(Box::new(Footnote::default()))])), "code-footnote");
+    }
+
+    // [hwpx-cowork] 2026-11-28 N3 K9a: 줄 기록 투영 — 같은 y 의 두 조각은 한 물리 줄, 1단계 값은 LineSeg 그대로.
     #[test]
     fn line_record_projects_pieces_per_physical_row() {
         let rows = [seg(0, 0, 0, 26000, F), seg(30, 0, 31000, 11520, L), seg(52, 1980, 0, 42520, F | L), seg(80, 3960, 0, 42520, 0)];

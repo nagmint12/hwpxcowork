@@ -310,7 +310,7 @@ const WRITE_STEPS = [
   "2. 시작 자리: 빈 새 문서(빈 첫 문단 하나)면 after:'s0/p0' 에 바로. 문서에 이미 글·빈 문단이 있으면(의미 없는 글·공백 문단 포함) 그대로 두고 — 지울지는 지시가 정한다 — 서식의 첫 내용(표지·로고 띠·첫 쪽 고정 표·제목)은 새 쪽 맨 위에서 시작한다: 그 첫 뼈대(또는 insert_document)에 new_section:true → 넣은 첫 문단부터 새 구역(새 쪽)이 되고 그 구역에 예시의 용지·여백·머리말·꼬리말·바탕쪽·쪽 번호가 든다(그래서 paper·section page_parts_from 을 따로 낼 일이 없다). 뒤 내용은 같은 after 로 이어 내면 낸 차례대로 그 새 구역의 뼈대 뒤에 놓인다. 같은 용지·머리말로 이어 쓰면 page_break_before:true(새 쪽만). 쪽 맨 위에서 시작해야 하는지 애매하면 new_section — 앞 글에 밀리면 첫 쪽 고정 표가 두 쪽에 걸치거나 로고가 쪽 중간에 온다.",
   "3. 다음 호출부터 문서 차례대로: 뼈대 = {op:'skeleton', after, attachment_id:<.skill aid>, name:'장 머리', fill:[{find:'뼈대의 예시 글', with:'새 글'}…], edits?:[{table:0, ops:[{op:'insert_rows', row:1, values:[[…]]}]}]} — SKILL.md '뼈대' 절의 이름과 '언제 쓰는지'로 고른다. 뼈대 안 글은 그 절의 글 조각(또는 read_skill_resource 로 뼈대 HWPX 를 읽어)을 find 로 모두 새 글로 바꾼다(글자 모양 그대로 — 바꾸지 않은 글은 예시 글로 남는다). 목차·목록처럼 새 글의 줄이 예시보다 적으면 남는 줄을 with:'' 로 비우고 drop_emptied_lines:true 로 그 줄을 지운다(빼면 빈 줄로 남고 영수증 emptied_lines 가 알린다 — 상자 높이는 그대로이니 줄이려면 edits 의 row_height). 줄이 예시보다 많으면 find 를 그 줄(문단) 글 전체로 주고 with 에 줄바꿈(\n) — 그 줄 뒤에 같은 모양의 문단으로 늘린다(insert_document 의 fill 도 같다 — 남는 줄 지우기 drop_emptied_lines:true 도 insert_document 에 준다, 2026-12-19). 그래서 긴 예시 범위(제안요청서·붙임 서식)도 새 주제의 내용으로 바꿔 넣을 수 있다 — 예시 글이 남지 않게 범위 안 글 문단을 모두 fill 로 바꾼다. 넣은 뼈대 안 표의 줄·칸·배경은 edits(table_edit 의 ops, table = 뼈대 안 표 차례 0부터 또는 뼈대 표 열쇠)로 같은 제안 안에서 고친다. 뼈대 첫 문단의 쪽 나눔: 예시에서 그 꼴이 늘 새 쪽에서 시작하면 뼈대에 실려 오고, 쪽 중간에서도 시작하면 빼고 넣는다(영수증 lead_break) — 새 쪽에서 시작할 자리는 page_break_before:true, 빼려면 false. 뼈대에서 뺀 조판 부호가 필요하면 그 뼈대 안이면 skeleton 의 codes(SKILL.md 에 적힌 꼴 그대로 — 예: 본문 1장 장 머리에만 새 번호로 시작), 다른 자리면 code op 로 넣는다(꼴은 read(view='guide', id='code')).",
   FILL_OPS_LINE,
-  "   표·상자 = {op:'table', after, rows:[[칸 글…]…], look:{attachment_id:<.skill aid>, name:'꼴 이름'}} — 꼴(칸 너비·선·배경·칸 글 모양·새 쪽)은 서버가 입힌다. 고정 꼴(fixed)은 SKILL.md 에 적힌 줄×칸 그대로(덮이는 칸·빈 칸은 ''), 자료 표 꼴(grid)은 줄·열 수를 바꿀 수 있다. header_rows 생략 시 학습한 머리행 수, total_row:true|false로 마지막 줄의 합계 여부를 지정한다. 합칠 칸은 merges(꼴의 합계 줄 병합은 서버가 한다). 단위 줄·표 아래 주석은 unit·notes.",
+  "   표·상자 = {op:'table', after, rows:[[칸 글…]…], look:{attachment_id:<.skill aid>, name:'꼴 이름'}} — 꼴(칸 너비·선·배경·칸 글 모양·새 쪽)은 서버가 입힌다. 고정 꼴(fixed)은 SKILL.md 에 적힌 줄×칸 그대로(덮이는 칸·빈 칸은 ''), 자료 표 꼴(grid)은 줄·열 수를 바꿀 수 있다(열 수를 바꾸면 열 너비는 서버가 칸 글 길이로 정한다 — 정하려면 col_widths). header_rows 생략 시 학습한 머리행 수, total_row:true|false로 마지막 줄의 합계 여부를 지정한다. 합칠 칸은 merges(꼴의 합계 줄 병합은 서버가 한다). 단위 줄·표 아래 주석은 unit·notes.",
   "   그림 = {op:'figure', after, attachment_id:<.skill aid>, image:'로고'}(폭·정렬은 예시 그대로 — 그림 바이트는 묶음의 agency/images 에 있고 서버가 image 이름으로 넣는다, AI 는 첨부 id 와 이름만 쓴다). 글 = {op:'insert', after, paragraphs:[{text, style:'<기관> 1수준'}]} — 핵심어 굵게인 역할은 runs:[{text:'□ '}, {text:'핵심어', char:{bold:true}}, {text:' 나머지'}] 와 style 을 함께.",
   // [hwpx-cowork] 2026-12-19 L10 A5(기관서식 샘플 30 평가 04·07·08·10·21·29 — 기관이 달라 AI 가 로고를 지우고 자리를 비움): 쓰기 장면의 기본 한 줄(늘 실리는 글이 아니다)
   '   기본: 기관이 바뀌어 예시의 로고·표장을 그대로 쓸 수 없으면 그 그림 자리를 남기고(같은 크기의 빈 상자 또는 자리 글 \'[[기관 로고]]\') 끝낼 때 요약(done)에 그 자리를 알린다.',
@@ -589,7 +589,7 @@ function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], e
   out.push(`- ${FILL_LINE}`);
   out.push(`- ${AGENCY_REVIEW_LINE}`, `- ${AGENCY_FINISH_LINE}`, `- ${AGENCY_LAYOUT_LINE}`);
   out.push('- 차례: 같은 after 로 낸 넣기(insert·skeleton·table·figure)는 낸 차례대로 쌓인다 — 문서 차례대로 낸다(한 호출에 여러 장을 내도 된다).');
-  out.push("- 보고 고치기: 마지막 edit 뒤 read(view='pages') 로 쪽마다 채움·⚠(본문 폭 넘침·짧은 끝 줄·홀로 남은 제목)를 보고, 볼 쪽을 read(view='preview', id='3,7-9') 모아 보기로 한 번에 본다(대기 중이면 status:'pending', 글자·겹친 글머리 '- -' 까지는 detail=true). 예시와 다른 곳(줄바꿈·빠진 로고·표 모양)을 고친다. 글머리 겹침은 read(view='text') 의 ⟪자동 …⟫ 표지로도 보인다.");   // [hwpx-cowork] 2026-12-04 검토 보기 · 2026-12-14 쪽 사실표·쪽 범위
+  out.push("- 보고 고치기: 마지막 edit 뒤 read(view='pages') 로 쪽마다 채움·⚠(본문 폭 넘침·짧은 끝 줄)를 보고, 볼 쪽을 read(view='preview', id='3,7-9') 모아 보기로 한 번에 본다(대기 중이면 status:'pending', 글자·겹친 글머리 '- -' 까지는 detail=true). 예시와 다른 곳(줄바꿈·빠진 로고·표 모양)을 고친다. 글머리 겹침은 read(view='text') 의 ⟪자동 …⟫ 표지로도 보인다.");   // [hwpx-cowork] 2026-12-04 검토 보기 · 2026-12-14 쪽 사실표·쪽 범위
   out.push(`- ${NO_FILE_LINE}`);
   // [hwpx-cowork] 2026-12-03 예시 요청 — 사람이 [예시 만들기]로 이 skill 을 시험하는 글(쪽 수·구성 요소를 밝힘)
   if (prompts.length) out.push('', '## 예시 요청(사람이 [예시 만들기]로 시험)', ...prompts.map((p) => `- ${p.label}: ${p.text}`));
@@ -1066,6 +1066,20 @@ export async function runSkillAssign(service, docId, { op, rid = null, dryRun = 
   if (rid != null && chat.chosenAgencySkills) { try { const meta = service._metaView(docId); prefer = chat.chosenAgencySkills(meta, service._req(meta, rid)).map((k) => k.id); } catch { prefer = null; } }
   const out = await chat.assignAgencySkill(docId, owner, op.skill, { dryRun, version: op.version ?? null, prefer });
   return { op: 'skill_assign', ...out, ...(dryRun ? { dry_run: true } : {}) };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-25(9) dry_run(과 그 사본의 다시 보기)의 ops 에 skill_assign 이 있으면 그 지정이 적용된 것으로 보고 fn 을 돌린다(server/chat.js withPlannedSkill — 문서의 지정은 그대로).
+ * assigned = 이미 확인한 지정({id,name}|null — runSkillAssign dryRun 의 답), 주지 않으면 ops 의 마지막 skill_assign 을 여기서 찾는다(찾지 못하면 지금 지정 그대로 — 아직 저장 전인 서식 등).
+ * → fn(plan) 의 결과, plan = { id, name, aid, added } | { id:null } | null(지정 op 없음)
+ */
+export async function withPlannedAssign(service, docId, { ops = [], rid = null, assigned = undefined }, user, fn) {
+  const chat = service.chat; if (!chat?.withPlannedSkill) return fn(null);
+  if (assigned === undefined) {
+    const op = (Array.isArray(ops) ? ops : []).findLast((o) => o?.op === 'skill_assign'); if (!op) return fn(null);
+    try { assigned = (await runSkillAssign(service, docId, { op, rid, dryRun: true }, user)).assigned; } catch { return fn(null); }
+  }
+  return chat.withPlannedSkill(docId, ownerOf(service, docId, rid, user), assigned?.id ?? null, ({ aid, added }) => fn({ id: assigned?.id ?? null, ...(assigned ? { name: assigned.name, aid, added } : {}) }));
 }
 
 /**

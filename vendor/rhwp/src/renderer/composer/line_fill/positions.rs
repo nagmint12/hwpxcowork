@@ -171,7 +171,7 @@ fn leading_control_suffix_row(
     styles: &ResolvedStyleSet,
     space_metric: SpaceMetric,
 ) -> Option<(usize, u32, i32, bool)> {
-    if !crate::renderer::para_has_no_stored_line_segs(para) {
+    if !para.lines_are_built() {
         return None;
     }
     // 첫 항목 = 0번 자리의 첫 개체(제어 차례). 그 뒤 첫 항목 = 같은 0번 자리의 다음 개체(그 차지 폭), 없으면 뒤 글의 첫 글자.

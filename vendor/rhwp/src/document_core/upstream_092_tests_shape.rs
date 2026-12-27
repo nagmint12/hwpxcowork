@@ -2,7 +2,7 @@
 //! 꼴은 upstream_092_tests.rs 머리말을 따른다 — 업스트림 `tests/cases/*.rs` 의 기대값을 우리 판의
 //! DocumentCore API 로 옮긴 lib 시험이다(Cargo.toml `[[test]]` 대상은 늘리지 않는다).
 //! 업스트림 표본(`samples/…`)은 작업 나무가 sparse 라 `samples/hwpx/upstream-092/` 에 꺼내 두었다.
-//! 옮긴 목록·수정 전후 결과는 `artifacts/rhwp-092-port-20261207/PORT-LOG-shape.md`.
+//! 옮긴 시험은 아래와 같다.
 
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -697,45 +697,18 @@ fn with_toc_line(text: &str, split_suffix: bool) -> DocumentCore {
 }
 
 #[test]
-fn internal_leader_keeps_title_and_page_number_inside_the_same_cell() {
+fn an_internal_leader_keeps_every_letter_of_its_stored_line() {
     for (leader, split_suffix) in [(".", false), (".", true), ("․‥", false), ("․‥", true)] {
         let fill = leader.repeat(150 / leader.chars().count());
         let text = format!("Ⅰ. 사업개요 TOC{fill}42");
         let mut core = with_toc_line(&text, split_suffix);
-        // [hwpx-cowork] 2026-12-24 채움을 줄이는 것은 옛 표 길의 약속이다. 한/글 2022 는 받아들인 저장 한 줄의 글자를 하나도 버리지 않고 그 줄에 눌러
-        // 담는다(같은 글을 담은 HWPX 의 쪽 그림). 새 길은 글을 모두 그린다.
-        core.set_table_route(1);
+        // [hwpx-cowork] 2026-12-24 한/글 2022 는 받아들인 저장 한 줄의 글자를 하나도 버리지 않고 그 줄에 눌러
+        // 담는다(같은 글을 담은 HWPX 의 쪽 그림).
         let tree = core.build_page_render_tree(LEADER_PAGE).unwrap();
         let (_, lines) = toc_cell_lines(&tree.root);
         let entries: Vec<_> = lines.iter().filter(|(_, _, t)| t.contains("사업개요")).collect();
-        assert_eq!(entries.len(), 1, "새 길도 저장 한 줄이다");
-        assert_eq!(entries[0].2, text, "새 길은 채움을 버리지 않는다");
-
-        core.set_table_route(0);
-        let tree = core.build_page_render_tree(LEADER_PAGE).unwrap();
-        let (right, lines) = toc_cell_lines(&tree.root);
-        let entries: Vec<_> = lines.iter().filter(|(_, _, t)| t.contains("사업개요")).collect();
-        assert_eq!(entries.len(), 1, "저장 차례 한 줄 유지");
-        let (_, painted_right, display) = entries[0];
-        assert!(
-            display.chars().count() < text.chars().count(),
-            "실제 display 리더도 줄여야 한다: {display}"
-        );
-        assert!(
-            display.starts_with("Ⅰ. 사업개요 TOC") && display.ends_with("42"),
-            "제목과 쪽번호 보존: {display}"
-        );
-        assert!(
-            *painted_right <= right + 0.5,
-            "내부 리더가 줄지 않아 쪽번호가 셀 밖: {painted_right} > {right}"
-        );
-        fn original(node: &RenderNode) -> String {
-            match &node.node_type {
-                RenderNodeType::TextRun(run) => run.text.clone(),
-                _ => node.children.iter().map(original).collect(),
-            }
-        }
-        assert!(original(&tree.root).contains(&text), "편집/추출 원문은 삭제하면 안 된다");
+        assert_eq!(entries.len(), 1, "저장 한 줄이다");
+        assert_eq!(entries[0].2, text, "채움을 버리지 않는다");
     }
 }
 

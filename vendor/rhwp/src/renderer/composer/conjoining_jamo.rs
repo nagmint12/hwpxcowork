@@ -118,7 +118,7 @@ pub(crate) fn project_stored_rows_with_selected_program_with_storage<S: crate::s
                 .chars()
                 .any(crate::renderer::conjoining_jamo::is_mark)
             || para.line_segs.iter().enumerate().any(|(index, line)| {
-                line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                line.is_built()
                     || !line.is_first_segment()
                     || !line.is_last_segment()
                     || line.column_start != first.column_start

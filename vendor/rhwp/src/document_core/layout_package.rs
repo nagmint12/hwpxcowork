@@ -13,16 +13,13 @@ use super::typeset_tail::now_ms;
 use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::{FileLines, LineSeg, Paragraph, SpaceMetric};
-use crate::renderer::height_measurer::{MeasuredParagraph, MeasuredSection, MeasuredTable};
+use crate::renderer::height_measurer::{MeasuredSection, MeasuredTable};
 use crate::renderer::page_pool::{self, PageBlobs};
 use crate::renderer::pagination::{PageContent, PaginationResult};
 use crate::renderer::typeset::{PackedCheckpoints, SectionCheckpoints};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-
-/// 측정한 문단을 묶는 단위. 한 덩이를 푸는 시간이 걸음 예산보다 짧아야 한다.
-const MEASURED_CHUNK: usize = 256;
 
 pub(crate) use page_pool::Span;
 
@@ -35,16 +32,14 @@ pub(crate) struct ParagraphRows {
     layout_object_projection: bool,
     layout_float_band: bool,
     layout_only_fill_lines: usize,
-    source_line_seg_vertical_pos: Option<Vec<i32>>,
-    layout_rebased_body_axis: bool,
+    #[serde(default)]
+    file_vertical_pos: Option<Vec<i32>>,
     layout_source_text_partition: bool,
     layout_original_body_line: Option<Box<LineSeg>>,
     file_lines: Option<Box<FileLines>>,
     file_rows: Option<u32>,
     stored_text_partition_dirty: bool,
     cell_vpos_reset: Option<bool>,
-    stored_flow_shifted: bool,
-    stored_flow_moved: i32,
 }
 
 impl ParagraphRows {
@@ -56,16 +51,13 @@ impl ParagraphRows {
             layout_object_projection: para.layout_object_projection,
             layout_float_band: para.layout_float_band,
             layout_only_fill_lines: para.layout_only_fill_lines,
-            source_line_seg_vertical_pos: para.source_line_seg_vertical_pos.clone(),
-            layout_rebased_body_axis: para.layout_rebased_body_axis,
+            file_vertical_pos: para.file_vertical_pos.clone(),
             layout_source_text_partition: para.layout_source_text_partition,
             layout_original_body_line: para.layout_original_body_line.clone(),
             file_lines: para.file_lines.clone(),
             file_rows: para.file_rows,
             stored_text_partition_dirty: para.stored_text_partition_dirty,
             cell_vpos_reset: para.cell_vpos_reset,
-            stored_flow_shifted: para.stored_flow_shifted,
-            stored_flow_moved: para.stored_flow_moved,
         }
     }
 
@@ -77,16 +69,13 @@ impl ParagraphRows {
         swap(&mut self.layout_object_projection, &mut para.layout_object_projection);
         swap(&mut self.layout_float_band, &mut para.layout_float_band);
         swap(&mut self.layout_only_fill_lines, &mut para.layout_only_fill_lines);
-        swap(&mut self.source_line_seg_vertical_pos, &mut para.source_line_seg_vertical_pos);
-        swap(&mut self.layout_rebased_body_axis, &mut para.layout_rebased_body_axis);
+        swap(&mut self.file_vertical_pos, &mut para.file_vertical_pos);
         swap(&mut self.layout_source_text_partition, &mut para.layout_source_text_partition);
         swap(&mut self.layout_original_body_line, &mut para.layout_original_body_line);
         swap(&mut self.file_lines, &mut para.file_lines);
         swap(&mut self.file_rows, &mut para.file_rows);
         swap(&mut self.stored_text_partition_dirty, &mut para.stored_text_partition_dirty);
         swap(&mut self.cell_vpos_reset, &mut para.cell_vpos_reset);
-        swap(&mut self.stored_flow_shifted, &mut para.stored_flow_shifted);
-        swap(&mut self.stored_flow_moved, &mut para.stored_flow_moved);
     }
 }
 
@@ -154,7 +143,7 @@ pub(crate) fn paragraph_digest(para: &Paragraph) -> u64 {
         (seg.baseline_distance, seg.line_spacing, seg.column_start, seg.segment_width, seg.tag).hash(&mut h);
     }
     (para.layout_object_projection, para.layout_float_band, para.layout_only_fill_lines).hash(&mut h);
-    (para.layout_rebased_body_axis, para.layout_source_text_partition).hash(&mut h);
+    para.layout_source_text_partition.hash(&mut h);
     (para.stored_text_partition_dirty, para.interactive_format_dirty).hash(&mut h);
     h.finish()
 }
@@ -167,7 +156,6 @@ struct WireSection {
     digests: Vec<u64>,
     /// 문단마다 줄 묶음의 자리.
     rows: Vec<Span>,
-    measured_paragraphs: Vec<Span>,
     measured_tables: Vec<Span>,
     result: Span,
     pages: Vec<u32>,
@@ -240,8 +228,6 @@ enum Remaining {
     Interactive,
     /// 측정은 끝났고 뒤쪽 조판만(`typeset_tail`).
     Tail,
-    /// 표의 행 창(`table_window`) — 원본은 다 바뀌었고 뒤 행의 측정·조판이 남았다.
-    Rows,
 }
 
 pub(crate) struct SuppliedLayout {
@@ -352,18 +338,15 @@ impl DocumentCore {
     /// 화면 쪽: 지금 작업자에게 맡길 수 있는 구역. 비어 있으면 스스로 짠다.
     pub fn layout_work_request(&self) -> Vec<usize> {
         // 칸 범위 서식은 칸 원본에 펼칠 것이 남아 있어 결과만 받을 수 없다 — 화면 쪽이 창마다 잇고, 다 펼치면 나머지를 맡긴다.
-        // 미룬 칸 글(`row_text`)도 다음 걸음이 먼저 원본 쪽에 발행한다.
-        if self.batch_mode || self.progressive_open_pending() || self.row_text.is_some() || self.cell_range_pending() {
+        if self.batch_mode || self.progressive_open_pending() || self.cell_range_pending() {
             return Vec::new();
         }
-        let Some(remaining) = self.remaining_layout() else { return Vec::new() };
-        if remaining == Remaining::Rows && !self.row_tail_is_worth_sending() {
+        if self.remaining_layout().is_none() {
             return Vec::new();
         }
         let mut sections: Vec<usize> =
             self.dirty_sections.iter().enumerate().filter(|(_, dirty)| **dirty).map(|(index, _)| index).collect();
         sections.extend(self.typeset_tail_job.as_ref().map(|job| job.config.section_index));
-        sections.extend(self.row_tail.as_ref().map(|row| row.section));
         sections.sort_unstable();
         sections.dedup();
         sections
@@ -372,23 +355,9 @@ impl DocumentCore {
     fn remaining_layout(&self) -> Option<Remaining> {
         if self.interactive_layout.pending {
             Some(Remaining::Interactive)
-        } else if self.row_tail.is_some() {
-            Some(Remaining::Rows)
         } else {
             self.typeset_tail_job.is_some().then_some(Remaining::Tail)
         }
-    }
-
-    /// 표 하나의 측정은 한 덩이로 풀어야 한다. 칸이 아주 많은 표는 푸는 걸음이 행 창 한 번보다 길어 화면 쪽이 창마다 잇는다.
-    fn row_tail_is_worth_sending(&self) -> bool {
-        const MAX_CELLS: usize = 12_000;
-        self.row_tail.as_ref().and_then(|row| self.measured_sections.get(row.section)).is_some_and(|measured| {
-            measured.tables.iter().all(|table| {
-                // [hwpx-cowork] 2026-12-23 새 길로 잰 표는 칸마다의 옛 측정이 비어 있다 — 칸 수는 표의 입력에서 센다.
-                let cells = table.spec.as_ref().map_or(table.cells.len(), |spec| spec.cells.len());
-                cells.max(table.row_heights.len()) <= MAX_CELLS
-            })
-        })
     }
 
     /// 작업자: 맡은 구역을 `budget_ms` 동안 짠다.
@@ -480,11 +449,6 @@ impl DocumentCore {
                     .iter()
                     .map(|para| put(&mut data, &ParagraphRows::of(para)))
                     .collect::<Option<_>>()?,
-                measured_paragraphs: measured
-                    .fallback_paragraphs
-                    .chunks(MEASURED_CHUNK)
-                    .map(|chunk| put(&mut data, &chunk))
-                    .collect::<Option<_>>()?,
                 measured_tables: measured
                     .tables
                     .iter()
@@ -534,7 +498,7 @@ impl DocumentCore {
             .map(|wire| SuppliedSection {
                 revision: revision(wire.index),
                 verified: 0,
-                measured: MeasuredSection { fallback_paragraphs: Vec::new(), tables: Vec::new() },
+                measured: MeasuredSection { paragraphs: wire.digests.len(), tables: Vec::new() },
                 pages: Vec::with_capacity(wire.pages.len()),
                 ready: false,
                 wire,
@@ -693,18 +657,6 @@ impl DocumentCore {
             }
             let measured = &mut section.measured;
             if supplied.with_measured {
-                while measured.fallback_paragraphs.len().div_ceil(MEASURED_CHUNK) < section.wire.measured_paragraphs.len() {
-                    let at = measured.fallback_paragraphs.len().div_ceil(MEASURED_CHUNK);
-                    let chunk = supplied.data.read::<Vec<MeasuredParagraph>>(section.wire.measured_paragraphs[at]);
-                    let Some(chunk) = chunk.filter(|chunk| !chunk.is_empty()) else {
-                        matches = false;
-                        break 'sections;
-                    };
-                    measured.fallback_paragraphs.extend(chunk);
-                    if over() {
-                        break 'sections;
-                    }
-                }
                 while measured.tables.len() < section.wire.measured_tables.len() {
                     let table = supplied.data.read::<MeasuredTable>(section.wire.measured_tables[measured.tables.len()]);
                     let Some(table) = table else {
@@ -743,19 +695,11 @@ impl DocumentCore {
             return Some(TypesetTailState::Pending);
         }
         if interactive {
-            // 하던 측정·조판은 버리고 받은 것을 쓴다. 저장 줄 투영이 남았으면 그 걸음이 이어지고, 끝나면 쪽 나눔이 받는다.
+            // 하던 조판은 버리고 받은 것을 쓴다. 저장 줄 투영이 남았으면 그 걸음이 이어지고, 끝나면 쪽 나눔이 받는다.
             let supplied = self.supplied_layout.as_ref()?;
             let ours = |index: usize| supplied.sections.iter().any(|section| section.wire.index == index);
-            self.interactive_layout.measuring.take_if(|job| ours(job.section));
-            self.interactive_layout.measured.take_if(|(index, _)| ours(*index));
             self.interactive_layout.section.take_if(|(job, _)| ours(job.section_index));
             return None;
-        }
-        if let Some(row) = self.row_tail.take() {
-            self.row_paint = None;
-            self.dirty_sections[row.section] = true;
-            self.paginate();
-            return Some(if self.typeset_tail_pending() { TypesetTailState::Pending } else { TypesetTailState::Complete });
         }
         // 멈춰 둔 조판을 버리고 받은 조판으로 마무리한다.
         let with_measured = self.supplied_layout.as_ref().is_some_and(|supplied| supplied.with_measured);

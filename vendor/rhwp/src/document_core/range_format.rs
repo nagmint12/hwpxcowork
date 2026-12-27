@@ -279,7 +279,7 @@ impl DocumentCore {
         Ok(history)
     }
 
-    /// [hwpx-cowork] 2026-12-16 한/글 2022 실측(숨은 한/글 — `artifacts/fontsize-step-20261216/tools/hangul_steps.py`):
+    /// [hwpx-cowork] 2026-12-16 한/글 2022 실측:
     /// 글자 크게·작게(CharShapeHeightIncrease/Decrease)는 범위의 모든 글자 모양에 같은 걸음(±1pt)을 더해 크기 차이를
     /// 그대로 둔다(14·16pt → 15·17pt). 걸음 뒤 크기가 하나라도 1pt~4096pt 밖이면 범위 전체를 바꾸지 않는다 — 끝으로
     /// 자르지 않는다(1.5pt 가 섞인 블록의 '작게', 4095.5pt 가 섞인 블록의 '크게', 1pt 에 닿은 블록의 '작게' 모두 그대로).
@@ -807,7 +807,6 @@ impl DocumentCore {
     /// [hwpx-cowork] 전체 선택이 커서를 끝으로 옮긴 뒤에도 실제로 요청한 쪽의 줄부터 계산한다.
     pub(crate) fn prepare_format_page(&mut self, page: u32) {
         self.note_requested_page(page);
-        self.prepare_column_page(page); // [hwpx-cowork] 화면 및 hit-test가 같은 최신 쪽과 인접 쪽을 읽는다.
         self.prepare_cell_format_page(page); // [hwpx-cowork] 2026-11-28 보이는 쪽 표 행의 칸 범위 서식
         self.prepare_reshaped_page(page); // [hwpx-cowork] 2026-12-22 구역 전체가 바뀐 뒤의 보는 쪽
         if self.interactive_layout.format_cursor.is_none()
@@ -969,7 +968,7 @@ impl DocumentCore {
         last: usize,
         structural: Option<usize>,
     ) -> bool {
-        use crate::renderer::height_measurer::HeightMeasurer;
+        
         use crate::renderer::pagination::EndnoteDeferral;
         use crate::renderer::typeset::{SectionTypesetInput, TypesetEngine};
         let width = self.range_body_width(section_idx);
@@ -1002,25 +1001,15 @@ impl DocumentCore {
             .styles
             .section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
         let profile = self.effective_layout_profile();
-        let measurer = HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
-            .with_render_normalization(self.render_normalization.overlay.clone())
-            .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
-            .with_measure_frame_memo(Some(self.measure_frame_memo.clone()));
-        measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
-        measurer.set_record_tables(self.record_tables_in(section_idx, first..last + 1)); // [hwpx-cowork] 2026-12-23
-        let fresh = measurer.measure_section(paragraphs, composed, &self.styles, width);
+        let fresh = match self.measure_tables(section_idx, paragraphs, Some(first..last + 1), &crate::storage::Unbounded) {
+            Ok(measured) => measured,
+            Err(never) => match never {},
+        };
         let engine = TypesetEngine::new_with_render_normalization(
             self.dpi,
             self.render_normalization.overlay.clone(),
         )
         .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-        .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
         .with_paragraph_format_memo(Some(self.paragraph_format_memo.clone()));
         let breaks = Default::default();
         let input = SectionTypesetInput {

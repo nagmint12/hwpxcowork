@@ -1346,10 +1346,12 @@ impl DocumentCore {
             None => return Vec::new(),
         };
 
-        // 오버플로우 소스 수집: (target_sw, para_idx, ctrl_idx, overflow_start)
-        let mut overflow_sources: Vec<(i32, usize, usize, usize)> = Vec::new();
-        // 빈 타겟 글상자 수집: (para_idx, ctrl_idx, inner_sw)
-        let mut empty_targets: Vec<(usize, usize, i32)> = Vec::new();
+        // [hwpx-cowork] 넘어간 문단과 받을 상자의 판정은 scan_textbox_overflow 와 같은 함수다.
+        use crate::renderer::list_layout::{is_linked, linked_box_overflow, overflow_target, EmptyBox};
+        // 오버플로우 소스 수집: (다음 상자의 번호, target_sw, para_idx, ctrl_idx, overflow_start)
+        let mut overflow_sources: Vec<(u32, i32, usize, usize, usize)> = Vec::new();
+        // 빈 타겟 글상자 수집
+        let mut empty_targets: Vec<EmptyBox> = Vec::new();
 
         for (pi, para) in section.paragraphs.iter().enumerate() {
             for (ci, ctrl) in para.controls.iter().enumerate() {
@@ -1364,6 +1366,10 @@ impl DocumentCore {
                     Some(tb) => tb,
                     None => continue,
                 };
+                // [hwpx-cowork] 2026-12-26 사슬째 짠 글상자의 글은 어느 상자에 그려졌든 첫 상자의 문단이다(`list_layout/linked.rs`) — 주소를 옮길 것이 없다.
+                if tb.linked_height.is_some() && is_linked(tb) {
+                    continue;
+                }
 
                 let has_text = tb.paragraphs.iter().any(|p| !p.text.is_empty());
                 if !has_text {
@@ -1374,56 +1380,26 @@ impl DocumentCore {
                         .and_then(|p| p.line_segs.first())
                         .map(|ls| ls.segment_width)
                         .unwrap_or(0);
-                    empty_targets.push((pi, ci, inner_sw));
+                    empty_targets.push(EmptyBox { at: (pi, ci), width: inner_sw, id: tb.live_link.id });
                     continue;
                 }
 
-                // 오버플로우 감지 (scan_textbox_overflow와 동일)
-                let first_sw = tb
-                    .paragraphs
-                    .first()
-                    .and_then(|p| p.line_segs.first())
-                    .map(|ls| ls.segment_width)
-                    .unwrap_or(0);
-                let mut max_vpos_end: i32 = 0;
-                let mut overflow_idx: Option<usize> = None;
-                for (tpi, tp) in tb.paragraphs.iter().enumerate() {
-                    if let Some(first_ls) = tp.line_segs.first() {
-                        if tpi > 0
-                            && first_ls.segment_width != first_sw
-                            && first_ls.vertical_pos < max_vpos_end
-                        {
-                            overflow_idx = Some(tpi);
-                            break;
-                        }
-                        if let Some(last_ls) = tp.line_segs.last() {
-                            let end = last_ls.vertical_pos + last_ls.line_height;
-                            if end > max_vpos_end {
-                                max_vpos_end = end;
-                            }
-                        }
-                    }
-                }
-
-                if let Some(oi) = overflow_idx {
+                if let Some(oi) = linked_box_overflow(tb) {
                     let target_sw = tb.paragraphs[oi]
                         .line_segs
                         .first()
                         .map(|ls| ls.segment_width)
                         .unwrap_or(0);
-                    overflow_sources.push((target_sw, pi, ci, oi));
+                    overflow_sources.push((tb.live_link.next, target_sw, pi, ci, oi));
                 }
             }
         }
 
         // 소스→타겟 매핑 (segment_width 가장 가까운 빈 글상자)
         let mut links = Vec::new();
-        for (target_sw, src_pi, src_ci, oi) in overflow_sources {
-            let best = empty_targets
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, _, esw))| (target_sw - *esw).abs());
-            if let Some((idx, &(tgt_pi, tgt_ci, _))) = best {
+        for (next, target_sw, src_pi, src_ci, oi) in overflow_sources {
+            if let Some(idx) = overflow_target(&empty_targets, next, target_sw) {
+                let (tgt_pi, tgt_ci) = empty_targets[idx].at;
                 links.push(OverflowLink {
                     source_parent_para: src_pi,
                     source_ctrl_idx: src_ci,

@@ -1725,7 +1725,7 @@ fn write_serialize_para_line_seg<W: std::io::Write>(
         w.write_i32(seg.line_spacing)?;
         w.write_i32(seg.column_start)?;
         w.write_i32(seg.segment_width)?;
-        w.write_u32(seg.tag)?;
+        w.write_u32(seg.tag_to_write())?;
     }
     Ok(())
 }

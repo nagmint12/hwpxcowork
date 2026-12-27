@@ -755,3 +755,15 @@ test('검토 구역: 사람 메모 하위 메뉴 끝에 메모 지우기(위험 
   assert.deepEqual(sub('m2').map((s) => s.label), ['보기', '답글', '완료']);
   assert.deepEqual(sub('m3').map((s) => s.label), ['보기', '답글']);
 });
+
+test('groupChanges: 변경이 많아도 넣음마다 목록 전체를 훑지 않는다(2026-12-27 — 2만 개에서 화면이 36초 멈춤)', () => {
+  let reads = 0; const list = []; const n = 2000;
+  const make = (o, ref) => Object.defineProperty(o, 'ref', { enumerable: true, get() { reads++; return ref; } });
+  for (let i = 0; i < n; i++) {
+    list.push(make({ id: 2 * i + 1, type: 'Delete', author: '가', start: (i % 2) * 9, end: (i % 2) * 9 }, `s0/p${i >> 1}`));
+    list.push(make({ id: 2 * i + 2, type: 'Insert', author: '가', start: (i % 2) * 9, end: (i % 2) * 9 + 3 }, `s0/p${i >> 1}`));
+  }
+  const g = groupChanges(list);
+  assert.equal(g.length, n); assert.ok(g.every((x) => x.length === 2 && x[0].id + 1 === x[1].id));
+  assert.ok(reads < n * 40, `ref 읽기 ${reads}번`);
+});

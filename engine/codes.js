@@ -958,9 +958,11 @@ export function insertCodedParagraphs(doc, si, pi, items) {
   const attr = (k) => attrOfTag(sec.xml.slice(model.start, sec.xml.indexOf('>', model.start) + 1), k);
   const modelRun = Section.lastLiveRun ? (Section.lastLiveRun(model)?.charPr ?? model.runs[0]?.charPr ?? '0') : '0';
   const texts = items.map((it) => it.text ?? (Array.isArray(it.runs) ? it.runs.map((r) => r?.text ?? '').join('') : ''));
+  // 스타일을 주지 않은 문단의 꼴 = 기준 문단의 꼴. [hwpx-cowork] 2026-12-25(6) 기준 문단이 제목 스타일이면 본문 스타일로(engine/doc.js _shapeAfterHeading — 보통 넣기와 같은 규칙)
+  const plain = doc._shapeAfterHeading(sec, model, { paraPr: attr('paraPrIDRef') || '0', styleId: attr('styleIDRef') || '0', charPr: modelRun });
   const xml = items.map((it, i) => {
     if (it.style != null) { try { return paragraphXml(doc, { text: texts[i], style: it.style }); } catch (e) { throw withWhere(e, `paragraphs[${i}]`); } }   // [hwpx-cowork] 2026-12-11 오류 자리 — 몇째 새 문단·부호인지
-    return `<hp:p id="0" paraPrIDRef="${escapeAttr(attr('paraPrIDRef') || '0')}" styleIDRef="${escapeAttr(attr('styleIDRef') || '0')}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${escapeAttr(modelRun)}"><hp:t>${tXml(texts[i])}</hp:t></hp:run></hp:p>`;
+    return `<hp:p id="0" paraPrIDRef="${escapeAttr(plain.paraPr)}" styleIDRef="${escapeAttr(plain.styleId)}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${escapeAttr(plain.charPr)}"><hp:t>${tXml(texts[i])}</hp:t></hp:run></hp:p>`;
   }).join('');
   sec.load(sec.xml.slice(0, model.end) + xml + sec.xml.slice(model.end));
   const refs = items.map((_, i) => `s${si}/p${pi + 1 + i}`);

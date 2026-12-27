@@ -226,7 +226,7 @@ pub(super) fn layout_picture_band_impl(
         // 뒤 문단 71500 = 49500+2000+20000. 뒤 문단의 간격·host 의 아래 간격은 종전대로 사양한다.
         let host_spacing_before_hu = if successor
             || frame.top != 0
-            || !crate::renderer::para_has_no_stored_line_segs(paragraph)
+            || !paragraph.lines_are_built()
         {
             0
         } else {
@@ -253,7 +253,7 @@ pub(super) fn layout_picture_band_impl(
         // the cache prevents row-local flags from leaking and keeps vpos ladder
         // repair from treating the fresh zero-origin row as a saved reset.
         let first_row = frame.row_count();
-        let preserved = if admit_stored && !crate::renderer::para_has_no_stored_line_segs(paragraph)
+        let preserved = if admit_stored && !paragraph.lines_are_built()
         {
             resolve_stored_line_segs_in_frame(
                 paragraph,

@@ -9,7 +9,7 @@
 //!   3) 표지보다 뒤(논리 차례)인 노드를 표지 폭만큼 민다. 캐럿·적중 판정은 이 노드들을 읽으므로 함께 옮겨 간다.
 //!   4) 문단 끝 표시(↵)는 표지 뒤로 — 끝 글 조각 뒤에 표지가 오면 빈 끝 조각을 새로 둔다.
 //!
-//! 표지 모양(2026-12-03 한/글 2022 화면 실측 — `artifacts/followup-20261203/labellook/hangul/`): 주황 #FF6F00, 글꼴은 문서와
+//! 표지 모양(2026-12-03 한/글 2022 화면 실측): 주황 #FF6F00, 글꼴은 문서와
 //! 관계없이 바탕체(BatangChe — 고정폭이라 한글 1em·ASCII 0.5em 이 곧 그 글꼴 전진폭), 크기·장평·기울임·굵게는 부호가 든 run 의
 //! 글자 모양을 따르고 자간·글자색은 따르지 않는다. 그 run 의 밑줄·취소선·음영은 표지 아래로도 이어진다.
 //! 폭: 한글 음절 1em, `[ ] ( )`·공백 같은 ASCII 0.5em (× 글자 크기 × 장평).
@@ -131,6 +131,8 @@ fn text_run_span(node: &RenderNode) -> Option<(usize, usize)> {
 fn node_control_index(node: &RenderNode, para_index: usize) -> Option<usize> {
     match &node.node_type {
         RenderNodeType::Image(n) if n.para_index == Some(para_index) => n.control_index,
+        // [hwpx-cowork] 2026-12-27 줄 고리가 앉힌 글자처럼 표는 줄 마디 안에 그려진다. 못 알아보면 [표] 가 빠지고 표 뒤 부호 표지가 표 앞에 섰다(한/글 2022: 표 · [표] · [책갈피]).
+        RenderNodeType::Table(n) if n.para_index == Some(para_index) => n.control_index,
         RenderNodeType::Equation(n) if n.para_index == Some(para_index) => n.control_index,
         RenderNodeType::Group(n) if n.para_index == Some(para_index) => n.control_index,
         RenderNodeType::Rectangle(n) if n.para_index == Some(para_index) => n.control_index,
@@ -289,6 +291,11 @@ impl LayoutEngine {
                     return Some((n.bbox.x - ml, n.bbox.width + ml + mr));
                 }
             }
+            // [hwpx-cowork] 2026-12-24 기록으로 그리는 칸의 개체는 이 줄을 다 놓은 뒤에 그려진다 — 적어 둔 차지 상자의 왼쪽 끝을 읽는다.
+            if let Some(width) = self.record_seat(ln.cell_ctx.as_ref(), ci) {
+                let at = tree.get_inline_shape_position(ln.section_index, ln.para_index, ci, ln.cell_ctx.as_ref());
+                return at.map(|(x, _)| (x, width));
+            }
             if let Some(Control::Shape(s)) = para.controls.get(ci) {
                 if let Some((x, _)) = tree.get_inline_shape_position(ln.section_index, ln.para_index, ci, ln.cell_ctx.as_ref()) {
                     let w = crate::renderer::hwpunit_to_px(s.common().width as i32, self.dpi);
@@ -326,6 +333,11 @@ impl LayoutEngine {
             let mut anchor = next_inline
                 .and_then(|ci| object_box(line_node, col_node, tree, ci).map(|(x, _)| x))
                 .or_else(|| char_x(g.text_pos))
+                // [hwpx-cowork] 2026-12-27 글 없는 줄에서 끝 개체 뒤의 틈은 그 개체의 칸 바로 뒤다.
+                .or_else(|| {
+                    let before = inline.iter().find(|(ci, _)| logical_positions.get(*ci).is_some_and(|l| l + 1 == g.logical))?.0;
+                    object_box(line_node, col_node, tree, before).map(|(x, w)| x + w)
+                })
                 .unwrap_or(line_node.bbox.x);
             // 빈 누름틀 안내문: 같은 틈에서 그 필드 시작(포함)까지는 안내문 앞, 그 뒤([누름틀 끝] 등)는 안내문 뒤.
             // [hwpx-cowork] 2026-12-02 누름틀만 든 빈 문단: 뒤 글이 없으면 틈 뒤 칸 x(char_x)가 빈 조각 = 안내문 머리라
@@ -521,6 +533,12 @@ impl LayoutEngine {
                     }
                 }
                 Some(Control::Shape(_)) => {
+                    if let Some((x, y)) = tree.get_inline_shape_position(ln.section_index, ln.para_index, *ci, ln.cell_ctx.as_ref()) {
+                        tree.set_inline_shape_position(ln.section_index, ln.para_index, *ci, ln.cell_ctx.as_ref(), x + dx, y);
+                    }
+                }
+                // [hwpx-cowork] 2026-12-24 기록으로 그리는 칸의 그림·수식·양식도 도형처럼 뒤에 그려진다.
+                Some(_) if self.record_seat(ln.cell_ctx.as_ref(), *ci).is_some() => {
                     if let Some((x, y)) = tree.get_inline_shape_position(ln.section_index, ln.para_index, *ci, ln.cell_ctx.as_ref()) {
                         tree.set_inline_shape_position(ln.section_index, ln.para_index, *ci, ln.cell_ctx.as_ref(), x + dx, y);
                     }
@@ -725,134 +743,9 @@ impl LayoutEngine {
 }
 
 impl LayoutEngine {
-    /// [hwpx-cowork] 표 쪽 항목으로 따로 놓인 글자처럼 취급한 표(표만 든 문단 등) — 조판 부호 보기면 표 바로 뒤(바깥 여백 다음)에
-    /// `[표]` 표지를 둔다(한/글 `가나[표] [표]다라`). 표 줄의 기준선(표 높이의 85%)에 앉힌다.
-    pub(crate) fn push_tac_table_slot_label(
-        &self,
-        tree: &mut PageLayoutContext,
-        col_node: &mut RenderNode,
-        para: &Paragraph,
-        styles: &ResolvedStyleSet,
-        section_index: usize,
-        para_index: usize,
-        control_index: usize,
-    ) {
-        let Some(Control::Table(t)) = para.controls.get(control_index) else { return };
-        if !t.common.treat_as_char {
-            return;
-        }
-        let Some(logical) = para.logical_control_positions().get(control_index).copied() else { return };
-        let marker = FieldMarkerType::SlotLabel(logical);
-        let already = |n: &RenderNode| {
-            matches!(&n.node_type, RenderNodeType::TextRun(tr)
-                if tr.field_marker == marker && tr.para_index == Some(para_index) && tr.section_index == Some(section_index) && tr.cell_context.is_none())
-        };
-        if col_node.children.iter().any(|c| already(c) || c.children.iter().any(already)) {
-            return;
-        }
-        let Some(tb) = col_node.children.iter().rev().find(|c| {
-            matches!(&c.node_type, RenderNodeType::Table(n)
-                if n.para_index == Some(para_index) && n.control_index == Some(control_index) && n.section_index == Some(section_index))
-        }).map(|c| c.bbox) else { return };
-        let om_r = crate::renderer::hwpunit_to_px(t.outer_margin_right as i32, self.dpi);
-        // [hwpx-cowork] 2026-12-04 글자처럼 표만 든 문단(글자 없음)은 표마다 이 길로 따로 놓여 문단 줄 노드가 없다 — 그래서 종전에는
-        // `[표]` 만 붙고 같은 문단의 다른 부호 표지([쪽 번호 위치]·[메모 시작]·[메모 끝]·[책갈피] …)가 빠졌다(12-02 점검
-        // `artifacts/codes-audit-20261202/2-engine-code-labels.md` '글자처럼 표만 든 문단 — 문단 줄 노드가 없다'; 운영 문서 첫 문단
-        // [쪽 번호 위치]·빈 메모 뒤 글자처럼 표, 12-04 사용자 보고). 한/글 2022 실측 규칙(`3-hangul-reference.md` §1·표): 부호 표지는
-        // 글 흐름 제자리(틈 뒤 칸 앞)에 놓이고 뒤 칸(글자처럼 표)을 표지 폭만큼 민다, 글자처럼 표의 `[표]` 는 표 칸 뒤.
-        // 이 표 한 칸을 한 줄로 보고 공통 `insert_code_labels` 를 부른다 — 이 표 앞 틈의 부호(앞 글자처럼 표 뒤 ~ 이 표)와,
-        // 마지막 글자처럼 표면 그 뒤 틈의 부호까지. 표 밀기·캐럿 자리(`set_inline_shape_position`)·`[표]` 자리는 그 함수 그대로.
-        // 보기를 끄면 이 함수를 부르지 않는다(그리기 나무·줄 나눔 그대로). 글이 있는 문단은 글 줄이 표지를 갖는다(종전대로).
-        // 글자처럼 표 말고 다른 칸 차지 개체(그림·수식·각주 …)가 함께 든 문단은 이 길이 그 개체 자리를 모르므로 종전대로 `[표]` 만.
-        let logical_positions = para.logical_control_positions();
-        let inline_ctrls: Vec<usize> = (0..para.controls.len()).filter(|&i| para.controls[i].is_logical_inline()).collect();
-        let only_tac_tables = inline_ctrls
-            .iter()
-            .all(|&i| matches!(para.controls.get(i), Some(Control::Table(tt)) if tt.common.treat_as_char));
-        if para_has_no_text_chars(para) && only_tac_tables && !para.gap_codes().is_empty() {
-            let order = inline_ctrls.iter().position(|&i| i == control_index);
-            if let Some(order) = order {
-                let lo = if order == 0 {
-                    0
-                } else {
-                    logical_positions.get(inline_ctrls[order - 1]).copied().map_or(0, |l| l + 1)
-                };
-                let hi = if order + 1 == inline_ctrls.len() { usize::MAX } else { logical };
-                // 줄 x = 표 칸 오른쪽 끝(바깥 여백 다음) — 뒤 칸이 없는 틈(마지막 표 뒤 부호)의 자리. 표 앞 부호는 표 칸 왼쪽(공통 함수가 표 상자로 잼).
-                let mut line = RenderNode::new(
-                    tree.next_id(),
-                    RenderNodeType::Column(0),
-                    BoundingBox::new(tb.x + tb.width + om_r, tb.y, 0.0, tb.height),
-                );
-                let objs = [control_index];
-                let none_ctx: Option<CellContext> = None;
-                self.insert_code_labels(
-                    tree,
-                    col_node,
-                    &mut line,
-                    CodeLabelLine {
-                        para,
-                        styles,
-                        line_start: 0,
-                        line_end: para.text.chars().count(),
-                        owns_end: true,
-                        guides: &[],
-                        objects: Some(&objs),
-                        gap_logical: Some((lo, hi)),
-                        section_index,
-                        para_index,
-                        cell_ctx: &none_ctx,
-                        y: tb.y,
-                        line_height: tb.height,
-                        // 표지 기준선 = 표 아래 테두리(아래 `[표]` 와 같음 — 한/글 2022 300% 실측)
-                        baseline: tb.height,
-                    },
-                );
-                col_node.children.extend(line.children);
-                return;
-            }
-        }
-        let cs = para.char_shape_at_stream(para.control_utf16_positions().get(control_index).copied().unwrap_or(0));
-        let style = code_label_style(styles, cs);
-        let ratio = if style.ratio > 0.0 { style.ratio } else { 1.0 };
-        let positions = code_label_positions("[표]", style.font_size * ratio);
-        let w = positions.last().copied().unwrap_or(0.0);
-        let node = RenderNode::new(
-            tree.next_id(),
-            RenderNodeType::TextRun(TextRunNode {
-                text: "[표]".to_string(),
-                style,
-                char_shape_id: None,
-                para_shape_id: None,
-                section_index: Some(section_index),
-                para_index: Some(para_index),
-                char_start: None,
-                cell_context: None,
-                is_para_end: false,
-                is_line_break_end: false,
-                rotation: 0.0,
-                is_vertical: false,
-                char_overlap: None,
-                border_fill_id: 0,
-                // [hwpx-cowork] 2026-12-03 기준선 = 표 아래 테두리(글자처럼 개체가 앉는 줄 기준선) — 한/글 2022 300% 실측
-                // (`labellook/hangul/r2/codeonly_z300/p27_0_on.png`: `[` 위 끝 + 바탕체 0.796em = 640.5px, 표 아래 테두리 640~642px;
-                // 바깥 아래 여백 283HU 는 더하지 않는다). 글이 함께 있는 줄(`가나 표 [표]다라`)의 기준선도 표 아래 끝이다. 전에는 표 높이의 85%.
-                baseline: tb.height,
-                field_marker: marker,
-                layout_positions: Some(positions),
-                display_text: None,
-            }),
-            BoundingBox::new(tb.x + tb.width + om_r, tb.y, w, tb.height),
-        )
-        .with_editor_only();
-        col_node.children.push(node);
-    }
-}
-
-impl LayoutEngine {
     /// [hwpx-cowork] 2026-12-02 부호만 든 문단의 빈 줄(표·그림·도형 앵커 줄, 글머리표 앵커 줄, 저장 줄 계획의 빈 host 줄 …)에
-    /// 그 문단의 조판 부호 표지를 끼운다(보기가 켜져 있을 때만). 한/글 2022 실측(artifacts/codes-audit-20261202/3-hangul-reference.md
-    ///: 부호만 든 문단은 그 문단 글자 모양의 빈 줄 하나이고, 보기를 켜면 표지가 그 줄 맨 앞(칸 1)부터 글 흐름 차례로 놓인다 —
+    /// 그 문단의 조판 부호 표지를 끼운다(보기가 켜져 있을 때만). 한/글 2022 실측:
+    /// 부호만 든 문단은 그 문단 글자 모양의 빈 줄 하나이고, 보기를 켜면 표지가 그 줄 맨 앞(칸 1)부터 글 흐름 차례로 놓인다 —
     /// 자리차지 표·그림만 든 문단도 같다(줄 horzsize 0). 줄 나눔·줄 자리는 보기와 무관하다(저장 lineseg 같음).
     /// 빈 줄을 짓는 길마다 따로 셈하지 않도록 한 자리에서 `insert_code_labels` 를 부른다 — 글 조각이 없으니 모든 부호가 이 줄 것이다
     /// (`line_end` = 글 끝, `owns_end`). 글이 있는 문단은 글 줄이 표지를 갖는다 — 부르는 쪽이 글 없는 문단에만 쓴다.

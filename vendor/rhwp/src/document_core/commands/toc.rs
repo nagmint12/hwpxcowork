@@ -485,7 +485,7 @@ impl DocumentCore {
                         p.add_orphan_field_end(
                             caret,
                             // [hwpx-cowork] A TOC closing marker is not a memo.
-                            OrphanFieldEnd { char_idx: caret, begin_id_ref: id, field_id: instance, begin_ctrl_id: 0, memo_index: 0 },
+                            OrphanFieldEnd { char_idx: caret, begin_id_ref: id, field_id: instance, begin_ctrl_id: 0, memo_index: 0, controls_before: None },
                         );
                         changed = true;
                     }
@@ -636,7 +636,7 @@ impl DocumentCore {
                     }
                     // [hwpx-cowork] 2026-12-21 표 칸 안 제목(칸 안 표까지) — 한/글 2022 '모든 차례 새로 고침' 실측: 스타일·제목 차례 표시 부호로
                     // 칸 문단도 모으고(개요 번호 문단은 재지 않아 모으지 않는다), 차례는 문서 차례, 쪽 번호는 그 칸 문단이 놓인 쪽(나뉜 표는 그 칸의 행이 놓인 쪽).
-                    // 시험지 artifacts/toc-levels-20261221/cellprobe(probe-hangul·probe3-hangul). 본문 제목처럼 하이퍼링크는 걸지 않는다(스타일·부호 항목 = link 없음)
+                    // 한/글 시험지 실측). 본문 제목처럼 하이퍼링크는 걸지 않는다(스타일·부호 항목 = link 없음)
                     if opts.code || !style_ids.is_empty() {
                         let mut found: Vec<(String, Vec<(usize, usize, usize)>)> = Vec::new();
                         Self::toc_cell_titles(para, &mut Vec::new(), opts.code, &style_ids, &mut found);

@@ -191,6 +191,14 @@ impl DocumentCore {
     fn cell_paste_source(
         &self, sec: usize, para: usize, path: &[(usize, usize, usize)], format: &str, bytes: &[u8],
     ) -> Result<Document, HwpError> {
+        let mut source = self.read_paste_source(sec, para, path, format, bytes)?;
+        super::sound_input::settle(&mut source.sections)?;
+        Ok(source)
+    }
+
+    fn read_paste_source(
+        &self, sec: usize, para: usize, path: &[(usize, usize, usize)], format: &str, bytes: &[u8],
+    ) -> Result<Document, HwpError> {
         if bytes.len() > 32 * 1024 * 1024 {
             return Err(error("복사 데이터가 너무 큽니다"));
         }

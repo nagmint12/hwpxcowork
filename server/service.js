@@ -22,7 +22,7 @@ import { Attachments, displayName, safeExt } from './attachments.js';
 import { openSkillArchive, skillText, SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
 import * as MT from './memotext.js';
 import { josa } from './josa.js';
-import { validateFormatSpec, forcedPageBreak, styleUsage, formatImportCacheStats, formattingCatalogReadOnly, styleDefinitions } from '../engine/formatting.js';
+import { validateFormatSpec, hasGoneKey, forcedPageBreak, styleUsage, formatImportCacheStats, formattingCatalogReadOnly, styleDefinitions } from '../engine/formatting.js';
 import { contentMemoStats } from '../engine/content-key.js';
 import { MasterDocs } from './master-docs.js';
 import { normalizeFormat, normalizeRuns, requestedFormat, requestedRuns, formatHinted } from './format-schema.js';
@@ -30,12 +30,12 @@ import { needsFormatting, LEAN_FORMATTING_NOTE } from './ai.js';
 import { validEditUsage } from './edit-usage.js';
 import { normalizeTableOps } from './table-schema.js';
 import { normalizePageLayoutOps } from './page-layout-schema.js';
-import { getPageLayout, editPageLayout, warmStandardStyleSource, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, pagePartsShape, describePartsChange, describeParaCounts, layoutOpsRefs, remapLayoutOps, retargetCodeOps, isAgencyInsertion, isBlankNewDocument, firstParagraphHoldsNoContent } from '../engine/page-layout.js';
+import { getPageLayout, editPageLayout, warmStandardStyleSource, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, pagePartsShape, layoutSizesDigest, anchorLateSplits, resolveLateSplits, describePartsChange, describeParaCounts, layoutOpsRefs, remapLayoutOps, retargetCodeOps, isAgencyInsertion, isBlankNewDocument, firstParagraphHoldsNoContent } from '../engine/page-layout.js';
 import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES, tocCommandStyles, setTocCommandStyles, rewriteTocCommand, withTocRightTab, applyTocLevels, inferTocLevels, tocRowSources, shiftTocPageNumbers } from '../engine/toc.js';
 import { readZipSync } from '../engine/zip-sync.js';
 import { agencySkillOn, agencySkillFromConfig, setAgencySkill } from './agency-flag.js';
 import { documentFormatGuide, agencyFormatGuide, standardObjectNote, AGENCY_FORMAT_LABEL } from './format-guide.js';
-import { planTableLook, applyTableLook } from '../engine/agency/table-look.js';
+import { planTableLook, applyTableLook, lookWidths } from '../engine/agency/table-look.js';
 import { fitStyles, recordLooks, recordMade, stylesOnly } from './style-follow.js';   // [hwpx-cowork] 2026-12-22 스타일 수정 — 같은 요청이 넣은 문단은 알고 낸 것, 그 뒤 직접 정한 값은 덮지 않는다
 import { ownObjectLook } from './object-look.js';   // [hwpx-cowork] 2026-12-22 서버가 고르는 제목·주석·단위 줄의 꼴
 import { planMerges } from '../engine/table-edit.js';   // [hwpx-cowork] 2026-12-13 새 표의 겹치는 병합 맞추기(사례 e4-cx-1)
@@ -462,6 +462,14 @@ export function remapProposalStyleIds(meta, map) {
   for (const p of Array.isArray(meta?.proposals) ? meta.proposals : []) walk(p);
   return n;
 }
+/**
+ * [hwpx-cowork] 2026-12-25(9) 스타일 없이 넣는 문단(p)이 이을 모양: 바로 앞(ref)이 같은 요청이 제 서식과 함께 넣은 문단이면 그 문단이 그 서식을 입기 전의 모양(q.baseShape), 아니면 null(앞 문단의 지금 모양).
+ * AI 는 문단 목록에서 문단마다 서식을 적는다 — 한 문단에 준 가운데 정렬·들여쓰기·굵게는 그 문단만의 것이다. 앞 문단의 지금 모양을 이으면(한/글 Enter) 그 서식이 다음 본문까지 갔다
+ * (운영 실험 52건 가운데 2건 — 수식 다음 404자 본문이 가운데 정렬. 짧은 줄이 앞 정렬을 이어 쓰려던 실행은 0건). 문서에 전부터 있던 문단 뒤에는 예전처럼 그 문단의 모양을 잇는다(문서의 관례)
+ */
+const leadShapeOf = (meta, p, ref) => (p.format?.styleId !== undefined ? null : meta.proposals.findLast((q) => q.baseShape && q.type === 'insert' && q.status === 'applied' && q.insertedRef === ref && (p.rid != null ? q.rid === p.rid : q.bundle != null && q.bundle === p.bundle))?.baseShape ?? null);
+/** 제 서식(글자·문단 모양 직접 지정)을 가진 넣기인가 */
+const hasOwnShape = (p) => !!(p.format?.char || p.format?.paragraph || p.runs?.some((r) => r?.char && Object.keys(r.char).length));
 /** 저장 직전(store.beforeSaveMeta): 예전 기록의 큰 tableUndo.before 를 눌러 둔다 — 내용은 그대로(되돌리기는 tableUndoBefore 로 읽는다) */
 export function packProposalUndo(meta) {
   let n = 0;
@@ -580,6 +588,9 @@ function normTable(t, storedLook = null, doc = null, mergeNotes = null, lookNote
       // [hwpx-cowork] 2026-12-21 18번 재시험: 꼴의 머리 병합(r0c0:r0c1)이 AI 가 따로 준 머리 칸 글 「구 분」·「번호」를 한 칸의 두 문단으로 모았는데 영수증에 말이 없었다 —
       // 병합(engine/table-edit.js merge)은 글 있는 칸의 문단을 차례로 잇는다. 막지 않고 사실과 고치는 길을 영수증 한 줄로(제안의 VERIFY_NOTE)
       if (lookNotes) lookNotes.push(...lookMergeTextNotes(plan.merges, norm));
+      // [hwpx-cowork] 2026-12-25(9) 꼴의 열 너비를 쓰지 않은 표(열 수가 다르거나 글과 크게 어긋남)는 사실 한 줄 — AI 가 열 너비를 정했으면(col_widths·edits) 말하지 않는다
+      if (lookNotes && !t.edits?.some?.((e) => e?.op === 'col_widths')) { const got = lookWidths(look, norm, { headerRows, merges: [...(merges || []), ...plan.merges] });
+        if (got?.by === 'text') lookNotes.push({ width: `열 너비는 칸 글 길이로 정했다(${got.widthsMm.map((x) => Math.round(x)).join('·')}mm) — ${look.col_widths_mm.length !== cols ? `꼴은 ${look.col_widths_mm.length}열, 이 표는 ${cols}열` : `꼴의 너비로는 줄이 ${got.was}줄, 글 길이로는 ${got.lines}줄(어림)`}. 다르게 하려면 col_widths` }); }
       if (plan.merges.length) normMerges([...(merges || []), ...plan.merges], norm.length, cols, { fit: false });   // [hwpx-cowork] 2026-12-13 꼴의 병합과 AI 병합의 겹침은 예전처럼 거절
     } catch (e) { throw new ServiceError('BAD_TABLE', `표 꼴: ${e.message}`); }
   }
@@ -1859,6 +1870,14 @@ export class Service {
       const before = doc.sections[0].bodyParas.length;
       this._engine(() => doc.insertParagraphAfter(0, -1, '', { atStart: true }));
       this._layoutRemap(ctx, Array.from({ length: before }, (_, i) => ({ old: [0, i], to: [0, i + 1] })), new Map(), []);
+      // [hwpx-cowork] 2026-12-25 늦은 구역 나눔(split_section {late})의 주소는 대기 중에 따라 옮기지 않는다(앞 제안들을 반영한 뒤의 주소) — 서버가 맨 앞에 끼운 이 메모 문단만큼은
+      // 정확히 한 칸이므로 그 주소와 기대 문단 수를 함께 민다(빼면 방금 낸 구역 나눔이 '문단 수가 다르다'로 막힌다)
+      for (const q of meta.proposals) {
+        if (q.type !== 'page_layout' || q.status !== 'pending' || q.pageLayout?.late !== true) continue;
+        q.pageLayout.ops = q.pageLayout.ops.map((o) => { const m = o.op === 'split_section' && o.late === true ? /^s0\/p(\d+)$/.exec(String(o.before_ref)) : null; return m ? { ...o, before_ref: `s0/p${Number(m[1]) + 1}` } : o; });
+        const paras = q.pageLayout.state?.shape?.paras;
+        if (Array.isArray(paras) && paras.length) { paras[0] += 1; if (q.pageLayout.state.sizes != null) q.pageLayout.state.sizes = layoutSizesDigest(paras); }
+      }
       for (const { q, stylesOk, sizesOk } of refresh) {
         const next = pageLayoutState(doc, q.pageLayout.ops, agency);
         if (stylesOk) { q.pageLayout.state.styles = next.styles; if (q.pageLayout.state.looks) q.pageLayout.state.looks = recordLooks(doc, q.pageLayout.ops); }   // 꼴도 같은 문단 차례로
@@ -2337,18 +2356,23 @@ export class Service {
     const mode = forced || this._textMode(meta);
     const date = new Date();
     const pending = (pred) => doc.changes().filter((c) => c.ref === ref && pred(c)).map((c) => c.id);
+    let kept = null;
     if (mode === 'tracked') {
       // 이 작성자의 처리 안 된 글 변경(문단 경계에 걸친 것은 빼고 — 우리가 만든 변경은 걸치지 않는다)을 먼저 거절.
       // 개체 변경(kind 'object'·'mixed' — 표·그림 지움/넣음)은 빼야 한다: 거절하면 다음 글 밀어 넣기가 제 개체 지우기를 되살린다(글 합치기는 개체를 다시 지우지 않음)
       // 문단 나눔 변경(kind 'para'·paraEnd — 2026-10-30)과 나눔이 지워진 문단의 글을 모두 지운 변경(scope 'paragraph' — '지운 문단')도 뺀다: 거절하면
       // meta 주소를 옮기지 않은 채 최종 문단 구조가 바뀌고, 묶음 안 문단마다 다시 거절·다시 지우기가 되풀이된다(DESIGN §4-2·§4-6)
-      const own = doc.changes().filter((c) => c.ref === ref && c.author === author && !c.spansParagraph && !c.kind && !c.paraEnd && c.scope !== 'paragraph').map((c) => c.id);
+      const all = doc.changes();
+      const own = all.filter((c) => c.ref === ref && c.author === author && !c.spansParagraph && !c.kind && !c.paraEnd && c.scope !== 'paragraph').map((c) => c.id);
       if (own.length) this._resolveIds(ctx, own, 'reject', { keepIfStuck: true });
+      // [hwpx-cowork] 2026-12-27 글과 그림을 함께 넣은 내 변경(위에서 거절하지 않고 남긴 것) 안의 글은 그 넣음 안에서 고친다 — 예전에는 내 변경과 겹친다며
+      // 저장을 거절했다(OVERLAP — 남의 변경만 수락하고 다시 하므로 풀 길이 없었다). 번호는 거절 뒤의 것으로 다시 센다
+      if (typeof doc.ownKeptChanges === 'function' && doc.ownKeptChanges(ref, author, all).length) kept = doc.ownKeptChanges(ref, author);
     }
     let cur;
     try { cur = doc.text(ref, 'final'); } catch { throw new ServiceError('NO_PARAGRAPH', noParaText(doc, ref)); }
     if (cur === target) return [];
-    const merge = () => doc.mergeParagraphText(ref, target, { author, date });
+    const merge = () => doc.mergeParagraphText(ref, target, { author, date, own: kept });
     let ids;
     try { ids = merge(); } catch (e) {
       if (!(e instanceof EngineError)) throw e;
@@ -2363,6 +2387,7 @@ export class Service {
       if (!others.length) others = doc.changes().filter((c) => c.spansParagraph && mayAccept(c)).map((c) => c.id);
       if (!others.length) throw new ServiceError(e.code, e.message, 400);
       this._resolveIds(ctx, others, 'accept', { tolerant: true });
+      if (kept) kept = doc.ownKeptChanges(ref, author);   // 수락으로 번호가 다시 매겨졌다
       ids = this._engine(merge);
     }
     ctx.dirty = true;
@@ -2392,14 +2417,14 @@ export class Service {
    * 본문 문단 afterRef 뒤에 줄마다 새 문단(제안 적용 — insert 와 같은 규칙: 나눔 추적 문서는 넣음 표식, 실시간 '고친 글만'이면 수락)
    * → { refs(넣은 문단 차례대로), changeIds }
    */
-  _insertLines(ctx, afterRef, lines, { author, finalMode }) {
+  _insertLines(ctx, afterRef, lines, { author, finalMode, shape = null }) {
     const { doc, meta } = ctx;
     const pr = parseRef(afterRef);
     const brk = this._breakTracking(meta, doc);
     const before = new Set(doc.changes().map((c) => c.id));
     const refs = []; let at = pr.body;
     for (const line of lines) {
-      const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, at, line, { author, skipSpacerModel: true, ...(brk ? { trackBreak: true } : {}) }));
+      const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, at, line, { author, skipSpacerModel: true, ...(shape && !refs.length ? { shape } : {}), ...(brk ? { trackBreak: true } : {}) }));
       at = parseRef(newRef).body;
       this._remapRefs(meta, pr.sec, (i) => (i >= at ? i + 1 : i));
       refs.push(newRef); ctx.changed.add(newRef);
@@ -3493,6 +3518,7 @@ export class Service {
 
   /** 글자 서식만 되돌릴 때는 다른 범위에 반영된 서식을 보존한다. 수정본 반영 취소에서도 공유한다. */
   _undoFormatOnDocument(doc, proposal, ref, undo = proposal.formatUndo) {
+    if (!undo?.before && hasGoneKey(proposal.format)) return null;   // [hwpx-cowork] 2026-12-25(9) 없앤 칸만 든 옛 제안은 바꾼 것이 없다 — 되돌릴 것도 없다
     if (!undo?.before) throw new ServiceError('STATE', '되돌릴 서식 기록이 없습니다', 409);
     const format = undo.format || proposal.format || {};
     const style = format.styleId == null ? null : doc.formattingCatalog().styles.find(item => item.id === format.styleId);
@@ -3746,20 +3772,41 @@ export class Service {
         p.formatSnapshot = snapshot;
       }
     } else if (type === 'page_layout') {
-      const ops = normalizePageLayoutOps(inp.pageLayout?.ops);
+      let ops = normalizePageLayoutOps(inp.pageLayout?.ops);
       // [hwpx-cowork] 2026-12-04 MCP 밖에서 직접 내는 제안도 기관 서식 스위치를 확인한다.
       if (!agencySkillOn() && ops.some(op => op.op === 'skeleton' || (op.op === 'table_like' && op.edits) || op.outline_from || op.page_parts_from || op.setup_from))
         throw new ServiceError('BAD_ARGS', '기관 서식 기능이 꺼져 이 제안을 만들 수 없습니다');
       // [hwpx-cowork] 2026-12-04(사용자 결정): skill 묶음 예시 범위 끼워 넣기는 현행대로 받는다(잠시 넣었던 거절을 되돌림)
-      const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
-      this._preludeStyles(ctx, p, clone, ops, author);   // [hwpx-cowork] 2026-12-22 이름으로 쓰는 스타일을 앞선 대기 제안이 더하면 그 정의를 사본에 먼저
+      // [hwpx-cowork] 2026-12-25 늦은 구역 나눔(split_section {late} — server/mcp2/ops.js): before_ref 가 이 요청의 앞 제안들을 반영한 뒤의 주소다. 지금 문서에는 그 문단이 없어 미리 해 볼 수 없으므로
+      // edit 호출이 앞 제안들을 사본에 반영해 보고(server/mcp2/service.js _lateStructure) 그 시점의 기대 상태(구역 구성 parts·구역별 문단 수 sizes·얼개 shape)와 이름표를 넘긴다 — 반영할 때 그 상태와 같아야 한다.
+      // probe = 그 해 보기 안에서 만드는 제안(사본에서만): 상태는 반영 직전에 적는다(_applyCore)
+      const lateIn = ops.some((o) => o.op === 'split_section' && o.late === true) ? (inp.pageLayout?.late && typeof inp.pageLayout.late === 'object' ? inp.pageLayout.late : {}) : null;
+      if (lateIn && !(lateIn.state?.v === 2 || (lateIn.probe === true && ctx.preview))) throw new ServiceError('BAD_ARGS', '이 요청이 넣는 문단 앞의 구역 나눔은 MCP edit 호출로 냅니다(서버가 앞 제안들을 반영해 보고 기대 상태를 적는다)');
+      // [hwpx-cowork] 2026-12-25(3) 닻(via — 해 보기에서 단 것)은 해 볼 때의 문서가 지금 문서와 같은 꼴일 때만 싣는다(닻은 그 문서의 주소다 — 그새 구역 구성이나 문단 수가 달라졌으면
+      // 닻 없이, 예전처럼 문단 수가 같을 때만 반영되는 제안으로 만든다). 같은 호출의 바로 반영(apply_now)이 먼저 문서를 바꾼 경우도 이 길이다
+      let lateState = lateIn?.state?.v === 2 ? lateIn.state : null;
+      if (lateState) {
+        const given = Array.isArray(lateIn.ops) && lateIn.ops.length === ops.length ? lateIn.ops : null;
+        const sameBase = !!lateIn.base && lateIn.base.parts === pageLayoutState(doc, [], agencySkillOn()).parts && lateIn.base.sizes === layoutSizesDigest(doc.sections.map((s) => s.bodyParas.length));
+        // [hwpx-cowork] 2026-12-25(4) before_ref 는 해 보기가 옮겨 적은 것(이 제안이 반영될 시점의 주소 — _probeLate)을 쓴다. 모델이 낸 것은 모든 제안을 반영한 사본의 주소라, 차례 새로 고침처럼
+        // 이 제안보다 뒤에 반영되는 제안이 그 앞에 문단을 넣으면 두 주소가 다르다
+        const probed = (i) => (given && given[i]?.op === 'split_section' && given[i].late === true ? given[i] : null);
+        const vias = given && sameBase ? ops.map((o, i) => (o.op === 'split_section' && o.late === true && probed(i)?.via ? probed(i).via : null)) : null;
+        const all = !!vias && ops.every((o, i) => !(o.op === 'split_section' && o.late === true) || vias[i]);
+        ops = ops.map((o, i) => { if (!(o.op === 'split_section' && o.late === true)) return o; const { via: _via, ...rest } = o; const at = probed(i)?.before_ref ?? rest.before_ref; return all ? { ...rest, before_ref: at, via: structuredClone(vias[i]) } : { ...rest, before_ref: at }; });
+        // 닻을 싣지 못하면 문단 수로 지킨다 — 해 볼 때의 문단 수(shape.paras)가 기대 상태의 sizes 다
+        if (!all && lateState.sizes == null && Array.isArray(lateState.shape?.paras)) lateState = { ...lateState, sizes: layoutSizesDigest(lateState.shape.paras) };
+      } else if (lateIn) ops = ops.map((o) => { if (!(o.op === 'split_section' && o.late === true) || !o.via) return o; const { via: _via, ...rest } = o; return rest; });   // 해 보기: 닻은 반영 직전에 단다(_applyCore)
+      const lateLabels = lateIn ? (Array.isArray(lateIn.labels) && lateIn.labels.length === ops.length ? lateIn.labels.map((x) => String(x ?? '')) : ops.map((o) => (o.op === 'split_section' ? `${o.before_ref} 앞에서 구역 나누기(이 요청의 앞 제안들을 반영한 뒤)` : `구역 ${Number(o.section ?? 0) + 1} 쪽 구성`))) : null;
+      const clone = lateIn ? null : new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
+      if (!lateIn) this._preludeStyles(ctx, p, clone, ops, author);   // [hwpx-cowork] 2026-12-22 이름으로 쓰는 스타일을 앞선 대기 제안이 더하면 그 정의를 사본에 먼저
       // [hwpx-cowork] 2026-12-22 같은 요청의 앞 넣기가 먼저 놓일 자리면 이 넣기는 빈 문서의 첫 내용이 아니다 — 미리 보기를 아직 빈 문서에 해 보므로, 영수증·카드가 넣기마다
       // '빈 문서에 처음 넣은 예시 범위라 쪽 설정을 세웠다 — 빼려면 page_setup:false' 라고 알렸다(12-21 실제 AI 가 이 말대로 op 64개를 고쳐 두 번 더 왕복했다)
-      const later = this._firstSpotTaken(meta, p, ops, { pid: Infinity });
-      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op, o) => this._layoutDocument(ctx, aid, op, o), fillOps: this._fillOpsFor?.(ctx, author), author, agencySkill: agencySkillOn(), notFirst: later }));
+      const later = lateIn ? false : this._firstSpotTaken(meta, p, ops, { pid: Infinity });
+      const dry = lateIn ? { labels: lateLabels, reports: [] } : this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op, o) => this._layoutDocument(ctx, aid, op, o), fillOps: this._fillOpsFor?.(ctx, author), author, agencySkill: agencySkillOn(), notFirst: later }));
       // fingerprint = 예전 지문(문단 수 포함 — 같으면 제안 때와 같은 상태라 바로 반영), state = 기대는 상태만(v2 — 같은 요청의 다른 제안이 먼저 반영돼
       // 문단 수만 바뀌어도 반영한다, engine/page-layout.js pageLayoutState·2026-11-17)
-      p.pageLayout = { ops, labels: dry.labels, fingerprint: pageLayoutStateFingerprint(doc), state: { ...pageLayoutState(doc, ops, agencySkillOn()), shape: pagePartsShape(doc), looks: recordLooks(doc, ops) }, ...(inp.pageLayout?.follow === true ? { follow: true } : {}) };
+      p.pageLayout = { ops, labels: dry.labels, fingerprint: pageLayoutStateFingerprint(doc), state: lateIn ? (lateState ? structuredClone(lateState) : { v: 2 }) : { ...pageLayoutState(doc, ops, agencySkillOn()), shape: pagePartsShape(doc), looks: recordLooks(doc, ops) }, ...(inp.pageLayout?.follow === true ? { follow: true } : {}), ...(lateIn ? { late: lateIn.state?.v === 2 ? true : { probe: true } } : {}) };
       // [hwpx-cowork] 2026-12-03 제안할 때 정말 빈 새 문서였는지 저장한다. 다른 본문을 먼저 반영해도 머리의 예정 자리를 안다.
       if (agencySkillOn() && ops.some(o => ((o.op === 'insert_document' && (o.from || o.to)) || o.op === 'skeleton') && o.after === 's0/p0'))   // [hwpx-cowork] 2026-12-04 뼈대도 빈 첫 문단 자리에
         p.pageLayout.fillFirst = dry.reports?.some(r => r.into_empty) || false;
@@ -3906,7 +3953,7 @@ export class Service {
         const mergeNotes = []; const lookNotes = [];
         p.table = normTable(inp.table, null, doc, mergeNotes, lookNotes);
         // [hwpx-cowork] 2026-12-21 표 꼴 병합 알림(lookMergeTextNotes)도 같은 warning 에 잇는다
-        const tableNotes = [...(mergeNotes.length ? [`병합 맞춤(저장됨): ${someOf(mergeNotes, 6)}`] : []), ...(lookNotes.length ? [`표 꼴 병합(저장됨): ${someOf(lookNotes, 3)}`] : [])];
+        const tableNotes = [...(mergeNotes.length ? [`병합 맞춤(저장됨): ${someOf(mergeNotes, 6)}`] : []), ...(lookNotes.some((x) => typeof x === 'string') ? [`표 꼴 병합(저장됨): ${someOf(lookNotes.filter((x) => typeof x === 'string'), 3)}`] : []), ...lookNotes.filter((x) => x?.width).map((x) => `표 꼴(저장됨): ${x.width}`)];
         if (tableNotes.length) p[VERIFY_NOTE] = tableNotes.join(' / ');
         Object.assign(p.table, this._objectExtras(doc, inp.table));   // [hwpx-cowork] 2026-12-10 §39.2 개체 관례 — 앞뒤 빈 문단(제안 안에서 개체와 함께)
         // like(본보기 표 — 2026-11-20 §20): 만들 때 있는 표인지 본다(반영할 때 없으면 기본 본보기로 — engine/doc.js _tableModel)
@@ -5375,6 +5422,13 @@ export class Service {
     const { doc, meta } = ctx;
     if (p.status !== 'pending') throw new ServiceError('STATE', `${josa(`제안 ${p.pid}`, '은/는')} 이미 ${p.status} 상태입니다`, 409);
     if (p.lost) throw new ServiceError('GONE', `제안 ${p.pid} 의 대상 문단이 지워졌습니다(처음 주소 ${p.ref}${p.find ? ` ${quote(p.find, 30)}` : ''})`, 409);   // [hwpx-cowork] 2026-12-11 오류 자리
+    // [hwpx-cowork] 2026-12-25(4) 차례 새로 고침·그 뒤 지우기·서식 묶음은 이 요청의 늦은 구역 나눔(대기) 뒤에 — [모두 반영]의 차례(server/memotext.js applyOrder) 그대로.
+    // 하나씩 누를 때 차례를 먼저 반영하면 목차 줄이 끼어, 구역 나눔이 제 문단을 다시 찾지 못해 멈춘다(그 제안의 주소는 차례를 새로 고치기 전의 것이다). 해 보는 중인 제안(probe)은 세지 않는다
+    if (MT.applyRank(p) > 0) {
+      const mine = (q) => (p.rid != null ? q.rid === p.rid : q.rid == null && q.call != null && q.call === p.call);
+      const first = meta.proposals.filter((q) => q !== p && q.status === 'pending' && !q.lost && q.gid == null && q.type === 'page_layout' && q.pageLayout?.late === true && mine(q) && MT.applyOrder(q, p) < 0);
+      if (first.length) throw new ServiceError('STALE', `${josa(`제안 ${p.pid}`, '은/는')} 이 요청의 구역 나눔 제안 ${someOf(first, 4, (q) => `#${q.pid}`)} 뒤에 반영합니다(구역이 나뉜 뒤의 쪽 번호·문단으로) — 먼저 그 제안을 반영하세요([모두 반영]은 그 차례대로 합니다).`, 409);
+    }
     // [hwpx-cowork] 2026-12-04 켠 상태에서 저장한 대기 제안도 끈 뒤에는 문서를 건드리기 전에 멈춘다.
     if (!agencySkillOn() && (p.table?.edits?.length || p.pageLayout?.ops.some(o => o.op === 'skeleton' || (o.op === 'table_like' && o.edits))))
       throw new ServiceError('STATE', '기관 서식 기능이 꺼져 이 제안을 반영할 수 없습니다', 409);
@@ -5404,6 +5458,18 @@ export class Service {
     if (p.type === 'edit_batch') {
       this._applyEditBatch(ctx, p); p.changeIds = []; p.appliedFinal = true;
     } else if (p.type === 'page_layout') {
+      // [hwpx-cowork] 2026-12-25 늦은 구역 나눔: 이 요청(요청 없는 호출이면 같은 호출)의 앞 제안들이 모두 반영된 뒤의 문단을 가리킨다 — 남은 것이 있으면 그것부터.
+      // 해 보기(probe — 사본)에서는 지금이 그 시점이다: 기대 상태를 여기서 적는다(실제 제안은 그 값을 받아 만든다 — _proposeCore)
+      const lateOf = p.pageLayout.late || null;
+      if (lateOf) {
+        const mine = (q) => (p.rid != null ? q.rid === p.rid : q.rid == null && q.call != null && q.call === p.call);
+        // [hwpx-cowork] 2026-12-25(4) '앞 제안' = [모두 반영]의 차례(server/memotext.js applyOrder)에서 이 제안보다 앞인 것. 차례 새로 고침(toc)·그 뒤 지우기·서식 묶음은 번호가 작아도 뒤에 반영된다 —
+        // 번호만 보던 때는 목차가 있는 요청의 구역 나눔이 '먼저 #3 을 반영하세요'(#3 = 차례 제안)로 막혔다(운영 4차 E4 두 건 — 모델이 끝내 차례를 거두고 나눴다)
+        const waiting = meta.proposals.filter((q) => q !== p && q.status === 'pending' && !q.lost && q.gid == null && mine(q) && MT.applyOrder(q, p) < 0);
+        if (waiting.length) throw new ServiceError('STALE', `이 구역 나눔 제안(#${p.pid})은 이 요청의 앞 제안들을 반영한 뒤의 문단을 가리킵니다 — 먼저 ${someOf(waiting, 6, (q) => `#${q.pid}`)} 을 반영하세요([모두 반영]은 그 차례대로 합니다).`, 409);
+        // 해 보기(probe)는 반영 흉내가 그 시점의 사본에서 따로 한다(_probeLate) — 여기까지 오면 기대 상태가 없는 제안이다
+        if (lateOf.probe) throw new ServiceError('STALE', '이 구역 나눔 제안은 기대 상태가 적히지 않았습니다 — 거절하고 다시 요청하세요.', 409);
+      }
       const state = p.pageLayout.state; let keepDirect = null;
       let ops = p.pageLayout.ops;
       const owner = p.rid != null ? meta.requests.find((x) => x.rid === p.rid) : null;
@@ -5418,12 +5484,27 @@ export class Service {
         }
         const now = pageLayoutState(doc, ops, agencySkillOn());
         // [hwpx-cowork] 2026-12-23 스타일의 정의·쓰는 문단이 바뀐 것은 막지 않는다(사용자 지시) — 직접 정한 값은 아래 fitStyles 가 지킨다
-        if (!state.localCodes && !stylesOnly(ops) && now.parts !== state.parts) throw new ServiceError('STALE', this._partsStaleMessage(meta, p, doc), 409);
+        // [hwpx-cowork] 2026-12-25(4) 늦은 구역 나눔의 기대 상태는 사본에서 미리 해 본 것이다 — 같은 요청의 앞 제안이 머리말·꼬리말을 만들면 그 id 가 만들 때마다 달라(무작위) 구역 구성 지문이
+        // 사본과 실제에서 늘 달랐다(운영 4차 E4: '다른 것: 구역 1(s0): 머리말'). id 를 뺀 지문(partsN)으로 견준다. 그 칸이 없는 제안(12-25 첫 판이 만든 것)은 전처럼
+        const partsSame = lateOf && state.partsN != null ? now.partsN === state.partsN : now.parts === state.parts;
+        if (!state.localCodes && !stylesOnly(ops) && !partsSame) throw new ServiceError('STALE', lateOf ? this._lateStaleMessage(p, doc) : this._partsStaleMessage(meta, p, doc), 409);
         if (now.runningAnchors !== state.runningAnchors) throw new ServiceError('STALE', '제안한 뒤 머리말·꼬리말이 놓인 문단이 달라졌습니다. 다시 읽고 제안하세요.', 409);
         if ((now.sizes ?? null) !== (state.sizes ?? null)) {
-          throw new ServiceError('STALE', this._layoutStaleMessage(now.runningAnchors ? 'anchors' : 'sizes', p, ops, doc), 409);
+          throw new ServiceError('STALE', lateOf ? this._lateStaleMessage(p, doc) : this._layoutStaleMessage(now.runningAnchors ? 'anchors' : 'sizes', p, ops, doc), 409);
         }
         if ((now.objects ?? null) !== (state.objects ?? null)) throw new ServiceError('STALE', this._layoutStaleMessage('objects', p, ops, doc), 409);
+        // [hwpx-cowork] 2026-12-25(3) 늦은 구역 나눔의 닻: 닻(대기 중에 따라 옮겨진 지금 문서의 문단) + 거리로 나눌 문단을 다시 찾는다 — 닻 뒤부터 그 문단까지의 글이 해 볼 때와 같아야 한다.
+        // 글이 달라 찾지 못했어도 구역별 문단 수가 해 볼 때와 같고 닻 + 거리가 적힌 주소 그대로이면 그 주소에 반영한다(사이 문단의 글만 고친 경우). 아니면 엉뚱한 문단 앞에서 나누지 않고 멈춘다.
+        // 제안에 적힌 ops 는 그대로 두고 이번 반영에만 쓴다(되돌린 뒤 다시 반영해도 같은 닻에서 다시 찾는다)
+        if (lateOf) {
+          const found = resolveLateSplits(doc, ops);
+          if (found.any) {
+            const paras = state.shape?.paras;
+            if (found.ok) ops = found.ops;
+            // (검증 지적) 문단 수가 같아도 닻이 옮겨져 닻 + 거리가 적힌 주소와 다르면 어느 쪽이 그 문단인지 알 수 없다(고치기·넣기·지우기가 겹친 경우) — 어림하지 않고 멈춘다
+            else if (!(found.same && Array.isArray(paras) && paras.length === doc.sections.length && paras.every((n, i) => n === doc.sections[i].bodyParas.length))) throw new ServiceError('STALE', this._lateStaleMessage(p, doc, { unfound: true }), 409);
+          }
+        }
         // [hwpx-cowork] 2026-12-04 조판 부호 고치기·지우기가 가리킨 부호가 그새 바뀌거나 사라짐(engine/page-layout.js pageLayoutState codes)
         if ((now.codes ?? null) !== (state.codes ?? null)) throw new ServiceError('STALE', '제안한 뒤 고칠 조판 부호가 바뀌었거나 없어졌습니다. read(view=codes)로 다시 읽고 제안하세요.', 409);
       } else {
@@ -5477,6 +5558,7 @@ export class Service {
         throw new ServiceError(e.code, `쪽 구성을 반영하지 못했습니다: ${e.message}${waits.length ? ` — 이 요청의 스타일 제안 ${someOf(waits.map((q) => `#${q.pid}`), 4)} 을 먼저 반영하세요` : ''}`, 409);
       }
       if (result.reports?.length) p.pageLayout.result = result.reports;
+      if (lateOf && Array.isArray(result.labels)) p.pageLayout.labels = result.labels;   // [hwpx-cowork] 2026-12-25 늦은 구역 나눔의 이름표 = 실제로 나뉜 문단의 글
       // 되돌릴 때는 옮겨 간 중첩 주소만 쓴다(없어진 주소는 싣지 않는다 — 글상자 수천 개가 본문으로 옮겨진 문서)
       // [hwpx-cowork] 아무 주소도 옮기지 않은 반영(스타일 들여오기·여러 문단 서식, 용지·쪽 번호 등 — 2026-11-18)은 옮김표를 싣지 않고 주소 다시 매김도 건너뛴다:
       // 표 칸이 2,400개인 문서에서 제자리 옮김표(중첩 주소 2,400줄)가 제안마다 meta.json 에 100KB 씩 쌓였다
@@ -5511,7 +5593,9 @@ export class Service {
       // [hwpx-cowork] 2026-12-18 styles(들여오기·정의)도 — 구역 구성을 바꾸지 않는다. 샘플 30개 평가(W1): 한 호출의 styles{import, apply_now}·paper·page_number 가
       // 한 제안으로 묶이면 이 예외에서 빠져 뒤 예시 넣기가 모두 STALE(12건, 실패한 dry_run 14번) — tests/agency_bundle_follow.test.mjs
       // [hwpx-cowork] 2026-12-19 L1 page_default(영역 표지의 쪽 설정 — 서버가 첫 내용 op 앞에 낸다)도 같은 붙임 복사다(빼면 뒤 예시 넣기가 모두 STALE '구역 정의·쪽 번호')
-      const copiesExample = (o) => ['paper', 'page_number', 'styles', 'page_default'].includes(o.op)
+      // [hwpx-cowork] 2026-12-24 restyle(여러 문단 서식·조이기)도 — 구역 구성(hp:secPr·머리말·꼬리말·쪽 번호·바탕쪽)을 바꾸지 않는다. 운영 my1l7xlh3e43f3: 첫 빈 문단을 1pt 로 줄이는
+      // format 하나를 paper·page_number 와 함께 냈더니 뒤 예시 넣기 10개가 모두 STALE
+      const copiesExample = (o) => ['paper', 'page_number', 'styles', 'page_default', 'restyle'].includes(o.op)
         || (o.op === 'section' && (o.page_parts_from || o.setup_from) && Object.keys(o).every((k) => ['op', 'section', 'page_parts_from', 'setup_from', 'fit'].includes(k)));
       if (agencySkillOn() && p.rid != null && state?.v === 2 && ops.every(o => isAgencyInsertion(o) || copiesExample(o))) {
         const nextParts = pageLayoutState(doc, []).parts;
@@ -5534,7 +5618,7 @@ export class Service {
       if (!range) throw new ServiceError('STALE', `서식을 바꿀 원문이 달라졌습니다(제안 ${p.pid} — 문단 ${ref} 에서 ${quote(p.find)} 를 찾지 못함 — ${findMiss(this._text(doc, ref), p.find, p.occurrence || 1)})`, 409);   // [hwpx-cowork] 2026-12-11 오류 자리
       const expectedFingerprint = this._formatExpectedFingerprint(doc, p, ref, range);
       const result = this._engine(() => doc.formatRange(ref, { ...p.format, start: range.start, end: range.end, expectedFingerprint }));
-      if (!result.changed) throw new ServiceError('SAME', `이미 제안한 서식입니다(제안 ${p.pid} — 문단 ${ref} ${range.start}~${range.end} 은 이미 그 서식)`, 409);
+      if (!result.changed && !hasGoneKey(p.format)) throw new ServiceError('SAME', `이미 제안한 서식입니다(제안 ${p.pid} — 문단 ${ref} ${range.start}~${range.end} 은 이미 그 서식)`, 409);
       p.formatUndo = { ...result.undo, after: result.after, start: range.start, end: range.end, format: p.format }; p.changeIds = []; p.appliedFinal = true;
       ctx.formatting = true; ctx.changed.add(ref);
     } else if (p.type === 'replace' && p.field) {
@@ -5728,7 +5812,7 @@ export class Service {
       const insLines = p.type === 'insert' ? this._paraLines(MT.xmlSafe(p.text), afterRef, p) : null;
       if (insLines) {
         // 여러 문단 넣기(줄마다 새 문단 — _paraLines). 실시간 '고친 글만'이면 _insertLines 가 바로 수락한다
-        const ins = this._insertLines(ctx, afterRef, insLines, { author, finalMode });
+        const ins = this._insertLines(ctx, afterRef, insLines, { author, finalMode, shape: leadShapeOf(meta, p, afterRef) });
         p.insertedRef = ins.refs[0]; p.split = { refs: ins.refs, lines: insLines, changeIds: ins.changeIds, final: !!finalMode };
         p.changeIds = ins.changeIds;
         if (finalMode) p.appliedFinal = true;
@@ -5739,7 +5823,11 @@ export class Service {
         // 끝에 있을 수 있어 넣기 전후 변경 목록을 견줘 changeIds 에 넣는다: 되돌리기·거절이 빈 줄 없이 문단째 거둔다)
         const brk = this._breakTracking(meta, doc);
         const before = brk ? new Set(doc.changes().map((c) => c.id)) : null;
-        const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, insText, { author, format: p.format, runs: p.runs, skipSpacerModel: true, ...(brk ? { trackBreak: true } : {}) }));
+        const lead = leadShapeOf(meta, p, afterRef); const shapeOut = hasOwnShape(p) ? {} : null;
+        const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, insText, { author, format: p.format, runs: p.runs, skipSpacerModel: true, ...(lead ? { shape: lead } : {}), ...(shapeOut ? { shapeOut } : {}), ...(brk ? { trackBreak: true } : {}) }));
+        // 제 서식을 입기 전의 모양을 남긴다(다음 스타일 없는 문단이 잇는다 — leadShapeOf). 스타일을 줬으면 그 스타일의 모양
+        delete p.baseShape;
+        if (shapeOut) { const st = p.format?.styleId != null ? styleDefinitions(doc).find((x) => String(x.id) === String(p.format.styleId)) : null; p.baseShape = st && !['CHAR', 'CHARACTER'].includes(st.type) ? { paraPr: String(st.paraPrId), styleId: String(st.id), charPr: String(st.charPrId) } : shapeOut; }
         const nb = parseRef(newRef).body;
         this._remapRefs(meta, pr.sec, (i) => (i >= nb ? i + 1 : i));
         p.insertedRef = newRef;
@@ -5809,7 +5897,7 @@ export class Service {
         const bb = this._insertObjectBlanks(doc, pr, p.table.blanks?.before, { author, brk });   // [hwpx-cowork] 2026-12-10 §39.2 표 앞 빈 문단(단위 줄 앞)
         const unit = p.table.unit ? this._engine(() => insertUnitParagraph(doc, pr.sec, pr.body + bb.length, p.table.unit, { author, trackBreak: brk })) : null;
         const like = p.table.like ? shiftTableKey(p.table.like, pr.sec, pr.body, (unit ? 1 : 0) + bb.length) : null;
-        const res = this._engine(() => doc.insertTableAfter(pr.sec, pr.body + bb.length + (unit ? 1 : 0), { rows: p.table.rows, headerRows: p.table.headerRows, caption: p.table.caption, like, conv: p.table.conv || null }, { author, ...(brk ? { trackBreak: true } : {}) }));
+        const res = this._engine(() => doc.insertTableAfter(pr.sec, pr.body + bb.length + (unit ? 1 : 0), { rows: p.table.rows, headerRows: p.table.headerRows, caption: p.table.caption, like, conv: p.table.conv || null, merges: p.table.merges || likeMerges }, { author, ...(brk ? { trackBreak: true } : {}) }));
         // 병합(2026-11-20 §20): 준 merges, 없고 like 표와 크기가 같으면 그 표의 병합. 표 고치기의 merge(테두리·글 규칙 그대로)로 — 넣은 표라 변경 추적 없이
         const merges = p.table.merges || likeMerges;
         if (merges?.length && res.tableKey) {
@@ -5828,7 +5916,7 @@ export class Service {
           totalRow: p.table.totalRow, lastLabel: p.table.rows.at(-1)[0], imageOf: (name) => this._cellMakers(ctx).images(p.table.pictureAids?.[name]) }));
         if (p.table.pageBreakBefore && !p.table.look?.page_break_before && res.ref) this._engine(() => doc.formatRange(res.ref, { start: 0, end: doc.inspectFormatting(res.ref).length, paragraph: { pageBreakBefore: true } }));
         // [hwpx-cowork] 2026-12-04 같은 호출에서 만든 표의 후속 고치기(edits) — 넣은 표라 변경 추적 없이(표 넣기 되돌리기가 표째 거둔다)
-        if (p.table.edits?.length && res.tableKey) this._engine(() => doc.editTable(res.tableKey, p.table.edits));
+        if (p.table.edits?.length && res.tableKey) this._engine(() => doc.editTable(res.tableKey, p.table.edits, { freshCaption: p.table.caption ?? null }));   // freshCaption: 그림 번호로 세게 한 새 표의 캡션을 그림 캡션 꼴로(2026-12-25)
         const notes = p.table.notes ? this._engine(() => attachNotes(doc, res.ref, p.table.notes, { kind: 'table', author, trackBreak: brk })) : null;
         const ba = this._insertObjectBlanks(doc, parseRef(notes?.ref || res.ref), p.table.blanks?.after, { author, brk });   // 표 뒤 빈 문단(주석 뒤)
         const shift = (res.bodyShift || (res.captionRef ? 2 : 1)) + (unit ? 1 : 0) + (notes?.ref ? 1 : 0) + bb.length + ba.length;
@@ -6131,6 +6219,7 @@ export class Service {
     if (p.split) { p.split.changeIds = []; delete p.split.moved; }   // 없어진 번호를 남기지 않는다(다시 매김이 다른 변경 번호로 옮겨 놓지 않게)
     delete p.appliedRange; delete p.appliedFinal; delete p.autoAccepted; delete p.insertedGone;
     delete p.formatUndo; delete p.formatBefore; delete p.formatAfterFingerprint;
+    delete p.baseShape;
     if (p.type !== 'replace') { p.insertedRef = null; p.captionRef = null; if (p.type !== 'table_edit') p.tableKey = null; delete p.binId; delete p.replaced; delete p.tableUndo; delete p.tocUndo; }
     ctx.dirty = true;
     // 같은 커밋에서 쪽 구성을 반영한 뒤 다른 제안을 되돌렸으면 그 쪽 구성은 사본으로 되돌리지 않는다(_finish — 아래 _applyCore 끝과 같은 까닭)
@@ -6227,7 +6316,7 @@ export class Service {
     ctx.opCount = (ctx.opCount || 0) + 1;   // [hwpx-cowork] 2026-12-10 서식 묶음 되돌리기 사본(_sealBundles)
     const ap = p.gid != null ? meta.proposals.find((x) => x.gid === p.gid && x.pid !== p.pid && x.status === 'applied') : null;
     p.status = ap ? 'superseded' : 'pending'; if (ap) p.supersededBy = ap.pid;
-    p.changeIds = []; delete p.insertedRef; delete p.captionRef; if (p.type !== 'table_edit') delete p.tableKey; delete p.binId; delete p.replaced; delete p.insertedGone; delete p.tableUndo; delete p.tocUndo; delete p.tocResult; delete p.objectUndo; delete p.childSnapshot;
+    p.changeIds = []; delete p.insertedRef; delete p.baseShape; delete p.captionRef; if (p.type !== 'table_edit') delete p.tableKey; delete p.binId; delete p.replaced; delete p.insertedGone; delete p.tableUndo; delete p.tocUndo; delete p.tocResult; delete p.objectUndo; delete p.childSnapshot;
     // 대상 문단이 그새 통째로 지워졌으면(refGone — ref 는 이제 다음 문단을 가리킨다) 다시 연 제안은 적용하지 못한다(GONE)
     if (p.refGone) { p.lost = true; delete p.refGone; }
     // 거절·복구 전에 남은 '수정본에 반영' 기록(adoptedBy·adopted — 거절할 때 편집기 글은 되돌렸다, §9.7)은 낡았다: 다시 연 제안은 '남음'에서
@@ -6914,7 +7003,10 @@ export class Service {
     if (!a) {
       // [hwpx-cowork] 2026-12-11 오류 자리: 이 문서에 있는 첨부(aid 「이름」)를 함께
       const list = meta.attachments || [];
-      throw new ServiceError('NO_ATTACHMENT', `첨부가 없습니다: ${aid} — ${list.length ? `이 문서의 첨부: ${someOf(list.slice().reverse(), 8, (x) => `${x.aid} ${quote(x.name, 30)}`)}` : '이 문서에는 첨부가 없습니다'}`, 404);
+      // [hwpx-cowork] 2026-12-25 'template' 은 첨부 번호가 아니라 이 문서의 빈 서식을 가리키는 이름이다(insert_document 의 원본 — server/mcp2/service.js _templateSources). 2차 운영 실험 E4:
+      // 모델이 그 내용을 보려고 read(view='attachment', id='template') 를 냈다가 '첨부가 없습니다'만 받았다 — 무엇인지와 같은 내용을 보는 길을 알린다(기관 서식 켬일 때만 있는 이름)
+      const template = String(aid) === 'template' && agencySkillOn() ? " 'template' 은 첨부 번호가 아니라 이 문서의 빈 서식(스타일·쪽 설정만 든 빈 문서, 본문은 s0/p0 한 문단)을 가리키는 이름이다 — 맡은 요청의 edit 에서 {op:'insert_document', after, attachment_id:'template', new_section:true, fill:[…]} 의 원본으로만 쓴다(서버가 그때 붙인다). 그 스타일은 read(view='styles'), 쪽 설정은 read(view='page') 가 보여 준다." : '';
+      throw new ServiceError('NO_ATTACHMENT', `첨부가 없습니다: ${aid} — ${list.length ? `이 문서의 첨부: ${someOf(list.slice().reverse(), 8, (x) => `${x.aid} ${quote(x.name, 30)}`)}` : '이 문서에는 첨부가 없습니다'}${template ? `.${template}` : ''}`, 404);
     }
     return a;
   }
@@ -8584,6 +8676,41 @@ export class Service {
         + (agencySkillOn() ? ' 같은 요청의 뼈대·예시 넣기(skeleton·insert_document)와 paper·page_number·styles·section{page_parts_from|setup_from} 만 든 제안은 바뀐 구역 구성을 따라간다.' : ''),
       `고치는 법: 조판 부호(code)만 든 제안은 구역 구성이 바뀌어도 반영되므로 쪽 번호·새 번호 같은 code op 는 같은 호출의 맨 뒤에 낸다.${agencySkillOn() ? ' 새 구역은 split_section 대신 뼈대·예시 넣기의 new_section 칸으로 싣는다(그래야 뒤 뼈대 넣기가 따라간다).' : ''} 지금 문서에서 다시 낼 때는 read(view='page')로 구역을 읽는다.`,
     ].filter(Boolean).join(' ');
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-25(4) 늦은 구역 나눔을 해 본다 — 반영 흉내 안에서만 부른다(server/page-estimate.js _simulateAll 이 그 제안의 차례에 문서를 떠 두고 건너뛴 뒤, 나머지를 모두 반영하고 부른다).
+   * at = 이 제안이 [모두 반영]의 차례에서 반영될 시점의 문서(그때까지의 제안만 든 사본 — 여기서 고친다, 버리는 사본), final = 이 요청의 제안을 모두 반영한 사본(모델이 read(dry_run_id) 로 본 모습),
+   * back = Map(끝 사본 주소 → 그 시점 주소), origin = Map(그 시점 주소 → 지금 문서 주소).
+   * 모델이 준 before_ref 는 끝 사본의 주소다. 이 제안보다 뒤에 반영되는 제안(차례 새로 고침이 만드는 목차 줄 등)이 그 앞에 문단을 넣으면 두 주소가 다르므로 그 시점의 주소로 옮겨 적는다 —
+   * 옮기지 않던 때는 목차 줄 수만큼 어긋난 문단 앞에서 나뉘었다(운영 4차 E4: 모델이 s0/p138 을 s0/p113 으로 스스로 바꿔 냈다). 기대 상태·닻·이름표는 그 시점의 문서에서 정한다
+   */
+  _probeLate(ctx, p, at, { back, origin = null, final, author } = {}) {
+    const agency = agencySkillOn();
+    const head = (ref) => { let s = ''; try { s = String(final.text(ref, 'final') ?? '').replace(/\s+/g, ' ').trim(); } catch { s = ''; } return s ? ` ${quote(s, 30)}` : ''; };
+    let ops = p.pageLayout.ops.map((o) => {
+      if (!(o.op === 'split_section' && o.late === true)) return o;
+      const { via: _via, ...rest } = o;
+      const to = back.get(rest.before_ref);
+      if (to) return to === rest.before_ref ? rest : { ...rest, before_ref: to };
+      const m = /^s(\d+)\/p(\d+)$/.exec(String(rest.before_ref)); const sec = m ? final.sections[Number(m[1])] : null;
+      if (sec?.bodyParas[Number(m[2])]) throw new ServiceError('PAGE_LAYOUT', `구역 나눔 위치 before_ref ${quote(rest.before_ref)}${head(rest.before_ref)} 는 이 구역 나눔보다 뒤에 반영되는 제안(차례 새로 고침 등)이 만드는 문단이다 — 구역은 차례를 새로 고치기 전에 나뉘므로 차례 밖의 본문 문단 주소를 준다`);
+      const n = sec ? sec.bodyParas.length : 0;
+      const span = !sec ? `이 문서의 구역은 s0~s${final.sections.length - 1}` : n < 2 ? `s${m[1]} 의 본문 문단은 p0 하나라 나눌 자리가 없다` : `s${m[1]} 는 p1~p${n - 1} 앞에서 나눌 수 있습니다 — p0 앞은 이미 구역 시작`;
+      throw new ServiceError('PAGE_LAYOUT', `구역 나눔 위치가 본문 문단 범위 밖입니다: before_ref ${quote(rest.before_ref)}(넣기를 반영한 뒤 ${span}). 이 요청의 넣기를 모두 반영한 사본에도 없는 주소다 — read(view='pages'|'text', dry_run_id) 가 보여 준 주소로 낸다.`);
+    });
+    if (origin) ops = anchorLateSplits(at, ops, origin);
+    const state = { ...pageLayoutState(at, ops, agency), shape: pagePartsShape(at) };
+    const dry = this._engine(() => editPageLayout(at, ops, { attachmentBytes: (aid) => this._layoutAttachment(ctx, aid), documentOf: (aid, op, o) => this._layoutDocument(ctx, aid, op, o), fillOps: this._fillOpsFor?.(ctx, author), author, agencySkill: agency }));
+    p.pageLayout.ops = ops; p.pageLayout.state = state; p.pageLayout.labels = dry.labels; p.pageLayout.late = true; p.status = 'applied';
+  }
+
+  /** [hwpx-cowork] 2026-12-25 늦은 구역 나눔 제안의 STALE 글 — 기대한 문서(이 요청의 앞 제안들을 모두 반영한 모습)와 지금이 어떻게 다른지 */
+  _lateStaleMessage(p, doc, { unfound = false } = {}) {
+    const want = p.pageLayout?.state?.shape; const now = pagePartsShape(doc);
+    const changed = [describeParaCounts(want, now), describePartsChange(want, now)].filter(Boolean).join(' · ');
+    // unfound(2026-12-25(3)) = 닻에서 나눌 문단까지의 글이 해 볼 때와 달라 그 문단을 다시 찾지 못했다(문서의 다른 곳만 바뀐 것은 따라간다)
+    return `이 구역 나눔 제안(#${p.pid})은 이 요청의 앞 제안들을 모두 반영한 문서의 문단 주소를 씁니다 — 지금 문서가 그 모습과 다릅니다${changed ? `(다른 것: ${changed})` : ''}.${unfound ? ' 나눌 문단과 그 앞쪽 문단들이 그때와 달라 나눌 자리를 다시 찾지 못했습니다.' : ''} 앞 제안 가운데 거절하거나 거둔 것이 있거나 그 사이 문서가 바뀌었습니다. 이 제안을 거절하고, 지금 문서를 읽어 나눌 문단 주소로 다시 요청하세요.`;
   }
 
   /** [hwpx-cowork] 2026-12-11 쪽 구성 제안의 나머지 STALE 글(문단 수·머리말 자리·옮길 개체) — 무엇이 바뀌었는지와 다시 읽을 보기를 싣는다 */

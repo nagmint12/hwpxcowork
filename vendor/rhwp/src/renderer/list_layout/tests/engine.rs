@@ -1,4 +1,6 @@
-//! 엔진 연결의 시험 — 문서 모델로 지은 작은 표를 진짜 줄 층으로 짠다. 값의 근거는 한/글 2022 실측(자리마다 시험지 이름)이다.
+//! 엔진 연결의 시험 — 문서 모델로 지은 작은 표를 진짜 줄 층으로 짠다. 값의 근거는 한/글 2022 실측(자리마다 시험지 이름)이고, 문서 전체의
+//! 대조는 `replayTable` 을 한/글 실측과 견주는 도구가 맡는다.
+use crate::renderer::list_layout::facts::to_axis;
 use super::super::facts::{cell_padding, list_axis};
 use super::super::*;
 use crate::model::control::{Bookmark, Control, Field, FieldType, GuideResidue};
@@ -1002,7 +1004,7 @@ fn a_drawn_caption_brings_its_rows() {
     let json = serde_json::to_value(&top).unwrap();
     let names: Vec<_> = json.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(names, ["caption", "frame", "record"]);
-    let whole = WholeTable { table: top, size: (1, 2), shape: Default::default() };
+    let whole = WholeTable { table: top, size: (1, 2), setup: Default::default(), shape: Default::default() };
     let packed: WholeTable = bincode::deserialize(&bincode::serialize(&whole).unwrap()).unwrap();
     assert_eq!(packed, whole);
 }
@@ -1010,10 +1012,10 @@ fn a_drawn_caption_brings_its_rows() {
 // 캡션이 옛 셈의 높이로 덮여도 고리가 멈춘 것은 0 이어야 하는 셈에 남는다. 줄 층이 못 짓는 문단은 세지 않는다.
 #[test]
 fn a_stalled_caption_is_counted() {
-    use super::super::engine::finished_caption;
+    use super::super::engine::finished_list;
     let counted = |laid| {
         reset_tallies();
-        assert!(finished_caption(laid).is_none());
+        assert!(finished_list(laid).is_none());
         let found = tallies().iter().find(|(_, n)| *n > 0).map(|(name, _)| *name);
         reset_tallies();
         found
@@ -1030,8 +1032,6 @@ fn replay_tells_the_same_story_as_the_layout() {
     let styles = styles();
     let cx = cx(&styles);
     let t = table(vec![vec![text("가"), text("나"), text("다")]]);
-    let mut host = text("");
-    insert(&mut host, 0, Control::Table(Box::new(t.clone())));
     let step = |a, force| ReplayStep { a, force };
     // 첫 행도 못 두는 한도 → 같은 자리에서 다시 → 이어 놓기.
     let steps = [
@@ -1040,11 +1040,8 @@ fn replay_tells_the_same_story_as_the_layout() {
         step(Some(50_000), true),
         step(None, true),
     ];
-    let out = replay(&cx, &host, 0, &t, &steps);
-    assert_eq!(
-        (&out["v"], &out["refused"]),
-        (&serde_json::json!(1), &serde_json::Value::Null)
-    );
+    let out = replay(&cx, &t, &steps);
+    assert_eq!(out["v"], 1);
     let got: Vec<_> = out["steps"]
         .as_array()
         .unwrap()
@@ -1068,50 +1065,22 @@ fn replay_tells_the_same_story_as_the_layout() {
         out["steps"][2]["table"]["record"]["next"],
         serde_json::Value::Null
     );
-
-    // 세로쓰기 칸은 아직 받지 않는다.
-    let mut vertical = t.clone();
-    vertical.cells[0].text_direction = 1;
-    assert_eq!(
-        replay(&cx, &host, 0, &vertical, &steps)["refused"],
-        "vertical_cell"
-    );
 }
 
+/// 어떤 표든 짠다. 글자 자리가 글과 맞지 않는 문단이 들어 줄을 못 지으면 선언 크기의 빈 틀을 둔다 — 고리가 스스로 멈춘 것은 아니라 세지 않는다.
 #[test]
-fn measure_lays_the_whole_table_or_names_the_reason() {
+fn measure_lays_every_table() {
     let styles = styles();
     let cx = cx(&styles);
     let mut t = table(vec![vec![text("가")]]);
     t.common.treat_as_char = true;
-    let host = text("");
-    let scope = |mask: u16| RouteScope {
-        site: TableSite::Body,
-        mask: RouteMask(mask),
-        columns: 1,
-        styles: Some(&styles),
-        ..Default::default()
-    };
-    let made = measure(&cx, &host, 0, &t, scope(kind::INLINE_TEXT))
-        .ok()
-        .unwrap();
-    assert_eq!(
-        (made.route, made.whole.table.record.piece.h, made.whole.size),
-        (
-            TableRoute::Record(kind::INLINE_TEXT),
-            1_282,
-            (20_000, 1_282)
-        )
-    );
-    let refused = |t: &Table, mask| {
-        measure(&cx, &host, 0, t, scope(mask))
-            .err()
-            .map(Reason::name)
-    };
-    assert_eq!(refused(&t, 0), Some("kind_off"));
-    // 글자 자리가 글과 맞지 않는 문단은 저장 줄이 있어도 못 받는다 — 글을 고친 뒤 길이 바뀌지 않게.
+    let made = measure(&cx, &t);
+    assert_eq!((made.whole.table.record.piece.h, made.whole.size), (1_282, (20_000, 1_282)));
+    reset_tallies();
     t.cells[0].paragraphs[0].char_offsets = vec![0, 0];
-    assert_eq!(refused(&t, kind::INLINE_TEXT), Some("line_unfit"));
+    let bent = measure(&cx, &t);
+    assert!(bent.whole.table.record.contents.is_empty() && bent.whole.table.record.piece.rows.len() == 1);
+    assert!(tallies().iter().all(|(_, count)| *count == 0), "{:?}", tallies());
 }
 
 // 글자 없이 개체만 든 문단: 떠 있는 개체 뒤의 글자처럼 그림, 한 줄에 안 드는 그림 둘. 한글 줄 나눔 단위와 상관없이 같다.
@@ -1247,7 +1216,7 @@ fn a_table_that_cannot_be_laid_inside_a_text_box_leaves_the_box_as_written() {
     nested.cells[0].paragraphs.push(text(""));
     insert(&mut nested.cells[0].paragraphs[1], 0, Control::Table(Box::new(whole.clone())));
     let mut plain = [0; 2];
-    for (name, inner, laid) in [("글만", None, false), ("보통", Some(good()), true), ("넓음", Some(wide), false), ("밖", Some(outside), false), ("큼", Some(whole), false), ("빔", Some(empty), false), ("안쪽", Some(nested), false)] {
+    for (name, inner, laid) in [("글만", None, false), ("보통", Some(good()), true), ("넓음", Some(wide), false), ("밖", Some(outside), false), ("큼", Some(whole), false), ("빔", Some(empty), false), ("안쪽", Some(nested), true)] {
         if let Some(inner) = &inner {
             assert_eq!(table_spec(inner, &styles).is_ok(), matches!(name, "보통" | "빔" | "안쪽"), "{name}");
         }

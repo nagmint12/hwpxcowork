@@ -1,6 +1,6 @@
 // 오른쪽 패널 탭(V3_SPEC §5.1): 검토 · 변경 요청 · AI 작업 · 변경 추적 · 첨부 · 이력
 // 탭 id: review · cr · ai · change · attach · history (PANEL_TABS). 탭 머리줄까지 통째로 쓰려면 <PanelTabs/>.
-import { ref, reactive, computed, watch, inject, onMounted, nextTick, defineAsyncComponent, h } from '/vendor/vue.esm-browser.prod.js';
+import { ref, reactive, computed, watch, inject, onMounted, onBeforeUnmount, nextTick, defineAsyncComponent, h } from '/vendor/vue.esm-browser.prod.js';
 import { state, api, toast, toastError, fmt, fmtShort, fmtSize, clip, kindLabel, presetLabel, STATUS_LABEL, KIND_ICON, copyText, fmtStamp, downloadName, milestoneAt, workEnv, agentEnvName } from './util.js';
 import {
   Composer, ResultView, MemoEditor, AttachChips, DropZone, InlineConfirm, RequestActions, RequestActivity, agentPrompt, groupChanges,
@@ -185,16 +185,18 @@ export const ReviewTab = {
 // ───────── 변경 추적(공유 문서) — 교체(지움+넣음)는 한 묶음으로 수락·거절 ─────────
 export const ChangeTab = {
   components: { InlineConfirm, CollabHost, Hint },
-  template: `<div class="tab-change" ref="root"><CollabHost/>
+  template: `<div class="tab-change" ref="root" style="overflow-anchor:none"><CollabHost/>
     <div class="row filt"><button class="small" v-if="canDecide" @click="askAll=true" :disabled="!d.s.changes.length || busy">모두 수락</button>
       <span class="muted chg-count" v-if="groups.length" :title="'변경 ' + d.s.changes.length + '개'">{{ groups.length }}건</span><Hint text="교체(지움+넣음)는 함께 수락·거절됩니다. 표·그림·차트·도형 변경은 개체째 수락·거절됩니다. 문단 지움·문단 넣음은 문단 나눔(¶)과 그 문단 글이 함께 수락·거절됩니다(거절하면 지운 문단이 제 줄로 돌아오고, 넣은 문단은 빈 줄 없이 사라집니다). 한글에서도 검토 > 변경 내용으로 처리할 수 있습니다"/></div>
     <InlineConfirm v-if="askAll" message="변경 추적을 모두 수락할까요?" ok-label="모두 수락" :busy="busy" @ok="acceptAll" @cancel="askAll=false"/>
-    <div class="card chg" v-for="g in groups" :key="g.key" :class="{pair: g.items.length > 1, active: isActive(g)}" :data-ids="g.ids.join(',')" @click="pick(g, $event)">
+    <div ref="topMark" v-if="win.from > 0" style="height:1px"></div>
+    <div class="card chg" v-for="g in shown" :key="g.key" :class="{pair: g.items.length > 1, active: isActive(g)}" :data-ids="g.ids.join(',')" @click="pick(g, $event)">
       <div class="head"><b>{{ g.items.map((x) => '#' + x.id).join('·') }}</b><span class="pill" :class="g.cls">{{ g.kind }}</span>
         <span class="chg-who" :style="{color: color(g.author)}">{{ g.author }}</span><span class="muted">{{ fmtShort(g.date) }}</span><span class="spacer"></span>
         <span class="ref" :title="d.placeWords ? d.placeWords(g.ref) : g.ref" @click="go(g)">{{ refName(d, g.ref) }}</span></div>
       <div class="chg-body difftext" :title="g.tip || null"><del v-if="g.del">{{ g.delText }}</del><span class="muted" v-if="g.del && g.ins"> → </span><ins v-if="g.ins">{{ g.insText }}</ins></div>
       <div class="actions" v-if="canDecide"><button class="small primary chg-accept" :disabled="busy" title="이 변경을 문서에 확정합니다" @click="resolve(g, 'accept')">수락</button><button class="small chg-reject" :disabled="busy" title="이 변경을 되돌립니다" @click="resolve(g, 'reject')">거절</button></div></div>
+    <div ref="endMark" v-if="win.to < groups.length" style="height:1px"></div>
     <p class="muted" v-if="!groups.length">변경 추적 없음</p></div>`,
   setup() {
     const d = inject('doc'); const askAll = ref(false); const busy = ref(false);
@@ -219,6 +221,32 @@ export const ChangeTab = {
     const go = (g) => focusIn(d, { ref: g.ref, start: g.start, end: g.end });
     // 편집기에서 누른 변경 추적 강조(d.s.active kind 'change' — web/editor.js 가 이 탭으로 옮긴다) ↔ 그 묶음 카드
     const root = ref(null);
+    // 2026-12-27 카드는 보이는 언저리만 그린다(변경 2만 개 = 카드 1만 장·화면 요소 15만 개라 탭을 여는 데 2.4초) — 위·아래 표지가 가까워지면 더 그린다
+    const PAGE = 100; const win = reactive({ from: 0, to: PAGE }); const topMark = ref(null); const endMark = ref(null);
+    const shown = computed(() => groups.value.slice(win.from, win.to));
+    let eye = null; let scroller = null;
+    const more = (up) => {
+      if (!up) { win.to = Math.min(groups.value.length, win.to + PAGE); return; }
+      // 위에 더 그리면 보던 카드가 밀리지 않게 그만큼 굴린다
+      const first = root.value?.querySelector('.card.chg'); const y = first?.getBoundingClientRect().top ?? 0;
+      win.from = Math.max(0, win.from - PAGE);
+      nextTick(() => { if (first?.isConnected && scroller) scroller.scrollTop += first.getBoundingClientRect().top - y; });
+    };
+    const watchMarks = () => {
+      if (!root.value || typeof IntersectionObserver === 'undefined') return;
+      if (!eye) {
+        for (scroller = root.value.parentElement; scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY);) scroller = scroller.parentElement;
+        eye = new IntersectionObserver((list) => { for (const e of list) if (e.isIntersecting) more(e.target === topMark.value); }, { root: scroller, rootMargin: '600px 0px' });
+      }
+      // 다시 지켜보면 지금 보이는지 곧바로 알려 준다 — 한 번에 모자라면 이어서 더 그린다
+      eye.disconnect(); for (const el of [topMark.value, endMark.value]) if (el) eye.observe(el);
+    };
+    watch(() => [win.from, win.to, groups.value.length], () => {
+      const n = groups.value.length; if (win.from >= n && n) win.from = Math.max(0, n - PAGE); if (win.to < win.from + PAGE) win.to = win.from + PAGE;
+      nextTick(watchMarks);
+    });
+    onMounted(watchMarks);
+    onBeforeUnmount(() => eye?.disconnect());
     const isActive = (g) => d.s.active?.kind === 'change' && g.ids.includes(Number(d.s.active.id));
     function pick(g, e) {
       if (e?.target?.closest?.('button, .ref, .confirm-row')) return;
@@ -227,6 +255,8 @@ export const ChangeTab = {
     }
     function showActive() {
       const a = d.s.active; if (a?.kind !== 'change') return;
+      const i = groups.value.findIndex((g) => g.ids.includes(Number(a.id)));
+      if (i >= 0 && (i < win.from || i >= win.to)) { win.from = Math.max(0, i - PAGE / 2); win.to = i + PAGE / 2; }
       nextTick(() => {
         const el = [...(root.value?.querySelectorAll('.card.chg') || [])].find((x) => String(x.dataset.ids || '').split(',').includes(String(Number(a.id))));
         el?.scrollIntoView({ block: 'nearest' });
@@ -241,7 +271,7 @@ export const ChangeTab = {
       try { const r = await api(`${d.base}/changes/accept-all`, { method: 'POST' }); await d.refresh(); toast(`변경을 모두 수락했습니다${r?.accepted != null ? ` (${r.accepted}건)` : ''}`); askAll.value = false; }
       catch (e) { toastError(e); } finally { busy.value = false; }
     }
-    return { d, refName, root, askAll, busy, canDecide, groups, go, isActive, pick, resolve, acceptAll, fmtShort, color: (n) => colorOf(d, n) };
+    return { d, refName, root, askAll, busy, canDecide, groups, shown, win, topMark, endMark, go, isActive, pick, resolve, acceptAll, fmtShort, color: (n) => colorOf(d, n) };
   },
 };
 

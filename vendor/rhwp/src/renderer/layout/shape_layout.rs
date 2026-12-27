@@ -16,7 +16,6 @@ use super::super::composer::{
     ComposedParagraph, ParagraphBox,
 };
 use super::super::page_layout::LayoutRect;
-use super::super::pagination::PageItem;
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{
@@ -272,22 +271,6 @@ fn textbox_contains_non_tac_picture(text_box: &TextBox) -> bool {
     })
 }
 
-fn textbox_vpos_origin_hu(common: &CommonObjAttr, matrix_positioned: bool) -> Option<i32> {
-    if matrix_positioned || common.treat_as_char {
-        return None;
-    }
-    if !matches!(common.vert_rel_to, VertRelTo::Paper | VertRelTo::Page)
-        || !matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
-    {
-        return None;
-    }
-
-    let origin = crate::renderer::float_placement::signed_hwpunit(common.vertical_offset);
-    // 쪽 오프셋이 상자 자체 높이 안에 있으면 저장 줄 vpos를 쪽 좌표로 단정할 수 없다.
-    // 이 경우 첫 줄의 상자 내부 여백을 보존한다. 쪽 좌표가 분명한 오프셋만 재기저화한다.
-    (origin > 0 && origin >= common.height as i32).then_some(origin)
-}
-
 /// 세로쓰기 글자 하나의 그리기 꼴과 세로 전진.
 pub(super) struct VerticalGlyph {
     pub render: char,
@@ -345,16 +328,6 @@ pub(super) fn vertical_glyph(ch: char, style: &TextStyle, text_direction: u8) ->
     vglyph(ch, 0.0, style.font_size * 0.5, style.font_size * 0.5)
 }
 
-fn normalize_textbox_vpos_hu(vertical_pos: i32, origin_hu: Option<i32>) -> i32 {
-    match origin_hu {
-        Some(origin) if origin > 0 && vertical_pos >= origin => vertical_pos - origin,
-        _ => vertical_pos,
-    }
-}
-
-fn textbox_vpos_px(vertical_pos: i32, origin_hu: Option<i32>, dpi: f64) -> f64 {
-    hwpunit_to_px(normalize_textbox_vpos_hu(vertical_pos, origin_hu), dpi)
-}
 
 /// #1681 편람 글상자에 도입된 경험적 보정을 텍스트가 있는 글상자에만 유지한다.
 /// 글상자 포함 여부와 비인쇄 여부는 별개이며 이 조건은 포맷의 일반 비인쇄 규칙이 아니다.
@@ -736,6 +709,7 @@ pub(crate) fn normalized_single_line_inline_textbox_host(
         host,
         styles,
         dpi,
+        false,
         &crate::storage::Unbounded,
     ) {
         Ok(value) => value,
@@ -749,6 +723,7 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
     host: &Paragraph,
     styles: &ResolvedStyleSet,
     dpi: f64,
+    grown_common: bool,
     storage: &S,
 ) -> Result<Option<Paragraph>, S::Error> {
     crate::storage::with_optional(|failure| {
@@ -760,6 +735,10 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
         };
         let common = shape.common();
         let attr = shape.shape_attr();
+        // [hwpx-cowork] 2026-12-25 HWPX 를 읽으면 개체 공통 높이도 자란 값(curSz)이다. 적힌 높이는 원래 크기에 남아 있다(공개 문서 `2025_행정업무운영_편람_최종_` 10/26:
+        // sz 2,400 · curSz 4,066, 한/글은 글이 한 줄에 들어 2,400 — 뒤 표가 1,667 아래에서 시작해 쪽이 하나 늘었다). 떠 있는 표를 새 길로 놓는 문서만 본다
+        // (`grown_common`) — 끈 결과를 바꾸지 않는다.
+        let declared = if grown_common && common.height == attr.current_height { attr.original_height } else { common.height };
         let drawing = shape.drawing()?;
         let text_box = drawing.text_box.as_ref()?;
         let [paragraph] = text_box.paragraphs.as_slice() else {
@@ -770,7 +749,7 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
         if !host.text.is_empty()
             || host.stored_text_partition_is_dirty()
             || host.cell_format_vpos_dirty
-            || host_line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+            || host_line.is_built()
             || !common.treat_as_char
             || common.size_protect
             || drawing.caption.is_some()
@@ -786,8 +765,8 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
             || (attr.render_sx - 1.0).abs() > 1e-6
             || attr.original_width != common.width
             || attr.current_width != common.width
-            || attr.original_height != common.height
-            || attr.current_height <= common.height
+            || attr.original_height != declared
+            || attr.current_height <= declared
             || attr.current_height > i32::MAX as u32
             || (attr.render_sy - f64::from(attr.current_height) / f64::from(attr.original_height))
                 .abs()
@@ -811,7 +790,7 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
             || first.text_start != 0
             || paragraph.line_segs.iter().any(|line| {
                 line.line_height <= 0
-                    || line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                    || line.is_built()
             })
             || paragraph.line_seg_text_start(paragraph.line_segs.len() - 1)
                 >= paragraph.char_offsets.last().copied()?.saturating_add(1)
@@ -855,7 +834,7 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
         let height = first
             .line_height
             .checked_add(padding)?
-            .max(common.height as i32);
+            .max(declared as i32);
         if inner_width <= 0.0
             || !width.is_finite()
             || width > inner_width
@@ -874,6 +853,9 @@ pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
         shape.drawing_mut()?.text_box.as_mut()?.paragraphs[0].replace_line_segs(
             crate::storage::optional(storage.collect([single_line]), failure)?,
         );
+        if declared != common.height {
+            shape.common_mut().height = height as u32;
+        }
         let attr = shape.shape_attr_mut();
         attr.current_height = height as u32;
         attr.render_sy = f64::from(height) / f64::from(attr.original_height);
@@ -1024,10 +1006,13 @@ impl LayoutEngine {
     ) -> std::collections::HashMap<(usize, usize), Vec<Paragraph>> {
         use crate::model::shape::ShapeObject;
 
-        // 1단계: 오버플로우 문단 수집 (소스 텍스트박스에서)
-        let mut overflow_paras: Vec<(i32, Vec<Paragraph>)> = Vec::new(); // (target_sw, paragraphs)
-                                                                         // 빈 텍스트박스 수집 (타겟 후보)
-        let mut empty_targets: Vec<(usize, usize, i32)> = Vec::new(); // (para_idx, ctrl_idx, inner_sw)
+        // [hwpx-cowork] 넘어간 문단과 받을 상자의 판정은 `list_layout/site.rs` 한 곳이다.
+        use crate::renderer::list_layout::{linked_box_overflow, overflow_target, EmptyBox};
+
+        // 1단계: 오버플로우 문단 수집 (소스 텍스트박스에서) — (다음 상자의 번호, target_sw, paragraphs)
+        let mut overflow_paras: Vec<(u32, i32, Vec<Paragraph>)> = Vec::new();
+        // 빈 텍스트박스 수집 (타겟 후보)
+        let mut empty_targets: Vec<EmptyBox> = Vec::new();
 
         for &(_, pi, ci, _, _) in shape_items {
             let para = match paragraphs.get(pi) {
@@ -1050,6 +1035,11 @@ impl LayoutEngine {
                 None => continue,
             };
 
+            // [hwpx-cowork] 2026-12-26 사슬째 짠 글상자는 제 몫을 스스로 안다.
+            if self.linked_paints.borrow().contains_key(&(pi, ci)) {
+                continue;
+            }
+
             // 텍스트가 있는 문단 수
             let has_text = tb.paragraphs.iter().any(|p| !p.text.is_empty());
             if !has_text {
@@ -1061,58 +1051,27 @@ impl LayoutEngine {
                     .and_then(|p| p.line_segs.first())
                     .map(|ls| ls.segment_width)
                     .unwrap_or(0);
-                empty_targets.push((pi, ci, inner_sw));
+                empty_targets.push(EmptyBox { at: (pi, ci), width: inner_sw, id: tb.live_link.id });
                 continue;
             }
 
             // 오버플로우 감지: 첫 문단의 sw와 다른 sw를 가진 문단 찾기
-            let first_sw = tb
-                .paragraphs
-                .first()
-                .and_then(|p| p.line_segs.first())
-                .map(|ls| ls.segment_width)
-                .unwrap_or(0);
-            let mut max_vpos_end: i32 = 0;
-            let mut overflow_idx: Option<usize> = None;
-            for (tpi, tp) in tb.paragraphs.iter().enumerate() {
-                if let Some(first_ls) = tp.line_segs.first() {
-                    if tpi > 0
-                        && first_ls.segment_width != first_sw
-                        && first_ls.vertical_pos < max_vpos_end
-                    {
-                        overflow_idx = Some(tpi);
-                        break;
-                    }
-                    if let Some(last_ls) = tp.line_segs.last() {
-                        let end = last_ls.vertical_pos.saturating_add(last_ls.line_height);
-                        if end > max_vpos_end {
-                            max_vpos_end = end;
-                        }
-                    }
-                }
-            }
-            if let Some(oi) = overflow_idx {
+            if let Some(oi) = linked_box_overflow(tb) {
                 let target_sw = tb.paragraphs[oi]
                     .line_segs
                     .first()
                     .map(|ls| ls.segment_width)
                     .unwrap_or(0);
                 let overflow: Vec<Paragraph> = tb.paragraphs[oi..].to_vec();
-                overflow_paras.push((target_sw, overflow));
+                overflow_paras.push((tb.live_link.next, target_sw, overflow));
             }
         }
 
         // 2단계: 오버플로우 문단을 빈 텍스트박스에 매핑 (sw 매칭)
         let mut result = std::collections::HashMap::new();
-        for (target_sw, paras) in overflow_paras {
-            // sw가 가장 가까운 빈 텍스트박스 찾기
-            let best = empty_targets
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, _, esw))| (target_sw - *esw).abs());
-            if let Some((idx, &(pi, ci, _))) = best {
-                result.insert((pi, ci), paras);
-                empty_targets.remove(idx);
+        for (next, target_sw, paras) in overflow_paras {
+            if let Some(idx) = overflow_target(&empty_targets, next, target_sw) {
+                result.insert(empty_targets.remove(idx).at, paras);
             }
         }
         result
@@ -1337,7 +1296,11 @@ impl LayoutEngine {
         // 부동 글상자의 내용 하한은 원점을 정하기 전에 확정한다. 아래 정렬,
         // 쪽 안 제한, 캡션과 실제 paint가 같은 높이·같은 글줄을 소비한다.
         // 묶음/셀의 직접 배치는 각 로컬·아핀 프레임의 소유를 유지한다.
-        let prepared_textbox = if !extract_shape_transform(shape.shape_attr()).has_transform() {
+        // [hwpx-cowork] 2026-12-26 연결된 글상자는 자라지 않고, 다음 상자로 넘어간 문단이 제 목록에 남아 있어 다시 짜면 그 글까지 이 상자에 그린다.
+        let linked = shape.drawing().and_then(|drawing| drawing.text_box.as_ref()).is_some_and(|text| {
+            crate::renderer::list_layout::is_linked(text)
+        });
+        let prepared_textbox = if !linked && !extract_shape_transform(shape.shape_attr()).has_transform() {
             overlay_textbox::prepare(shape, shape_w, shape_h, styles, self.dpi)
         } else {
             None
@@ -2343,26 +2306,45 @@ impl LayoutEngine {
                 } else {
                     compound_rectangle::append_border(tree, &mut node, &rect.drawing);
                 }
+                // [hwpx-cowork] 2026-12-26 표가 든 글상자는 켜면 새 고리로 짜서 그린다(11단계). 묶음 안의 글상자와 연결된 글상자가 넘긴 글을 받는 상자는 옛 길이다.
+                let boxed = !matrix_positioned
+                    && inherited_group_origin.is_none()
+                    && !overflow_map.contains_key(&(para_index, control_index))
+                    && self.paint_text_box(
+                        tree,
+                        &mut node,
+                        rect,
+                        &super::record_paint::text_box::BoxAt {
+                            bounds: BoundingBox::new(render_x, render_y, render_w, render_h),
+                            section: section_index,
+                            para: para_index,
+                            control: control_index,
+                            parents: parent_cell_path,
+                        },
+                        styles,
+                        bin_data_content,
+                    );
                 // TextBox가 있으면 자식으로 텍스트 레이아웃
-                self.layout_textbox_content(
-                    tree,
-                    &mut node,
-                    &rect.drawing,
-                    render_x,
-                    render_y,
-                    render_w,
-                    render_h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    overflow_map,
-                    parent_cell_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
+                if !boxed {
+                    self.layout_textbox_content(
+                        tree,
+                        &mut node,
+                        &rect.drawing,
+                        render_x,
+                        render_y,
+                        render_w,
+                        render_h,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        overflow_map,
+                        parent_cell_path,
+                        shape.common().treat_as_char,
+                        matrix_positioned,
+                    );
+                }
                 // [hwpx-cowork] 2026-11-04 크기 고정(protect=1) 글상자는 넘친 글을 상자 경계에서
                 // 잘라 그린다(한/글 textbox 검정 b015·b019·b093~95·b153·c168·h190). 글 영역 clip 을
                 // 상자 세로 범위로 되돌린다(relax_textbox_clip_to_content 가 넓힌 것을 좁힘).
@@ -2724,7 +2706,6 @@ impl LayoutEngine {
                     parent_cell_path,
                     shape.common().treat_as_char,
                     matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
                 );
                 parent.children.push(node);
             }
@@ -2990,7 +2971,6 @@ impl LayoutEngine {
                     parent_cell_path,
                     shape.common().treat_as_char,
                     matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
                 );
                 parent.children.push(node);
             }
@@ -3058,7 +3038,6 @@ impl LayoutEngine {
                     parent_cell_path,
                     shape.common().treat_as_char,
                     matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
                 );
                 parent.children.push(node);
             }
@@ -3876,7 +3855,7 @@ impl LayoutEngine {
     /// 편집용 bbox는 원래 표시 영역과 겹치는 줄의 잉크만 포함한다.
     /// 영역 밖 후속 줄은 새로 수용하지 않는다. Print는 독립 도형 경계를
     /// 별도 소비하며 명시적인 원본 paint clip을 덮어쓰지 않는다.
-    fn settle_textbox_clip(textbox_node: &mut RenderNode, shape_bounds: BoundingBox) {
+    pub(super) fn settle_textbox_clip(textbox_node: &mut RenderNode, shape_bounds: BoundingBox) {
         if textbox_node.paint_clip.is_none() {
             textbox_node.print_clip_bbox = Some(shape_bounds);
         }
@@ -3975,7 +3954,6 @@ impl LayoutEngine {
         parent_cell_path: &[CellPathEntry],
         parent_treat_as_char: bool,
         matrix_positioned: bool,
-        textbox_vpos_origin_hu: Option<i32>,
     ) {
         let text_box = match &drawing.text_box {
             Some(tb) => tb,
@@ -4173,20 +4151,6 @@ impl LayoutEngine {
             .as_deref()
             .unwrap_or(&text_box.paragraphs);
 
-        // [#5721] page-기준 vpos 재기저화(origin 빼기)는 저장 vpos 스트림 **전체**가
-        // page 좌표일 때만 유효하다. box 좌표 스트림(첫 문단 vpos 가 origin 미만)
-        // 에서 줄 단위로 발동하면, origin 을 우연히 넘는 뒤쪽 문단만 재기저화되어
-        // 순서가 꺾인다 — 2568129 글상자 실측: 제목 표 문단 vpos 228.6px(17145HU) 가
-        // origin(~199px) 을 넘어 29.4px 로 내려앉아 앞의 발신처 표(110.3px) **위**에
-        // 그려졌다. 첫 유효 vpos 가 origin 이상인 스트림에만 origin 을 유지한다.
-        let textbox_vpos_origin_hu = textbox_vpos_origin_hu.filter(|origin| {
-            textbox_paragraphs
-                .iter()
-                .find_map(|p| p.line_segs.first())
-                .map(|seg| seg.vertical_pos >= *origin)
-                .unwrap_or(false)
-        });
-
         // 빈 텍스트박스에 오버플로우 문단이 매핑되어 있는지 확인 (가로/세로 공통)
         let key = (para_index, control_index);
         if let Some(overflow_paras) = overflow_map.get(&key) {
@@ -4216,11 +4180,7 @@ impl LayoutEngine {
                     let para = &overflow_paras[tb_para_idx];
                     if let Some(first_ls) = para.line_segs.first() {
                         let vpos_y = inner_area.y
-                            + textbox_vpos_px(
-                                first_ls.vertical_pos,
-                                textbox_vpos_origin_hu,
-                                self.dpi,
-                            );
+                            + hwpunit_to_px(first_ls.vertical_pos, self.dpi);
                         para_y = vpos_y.max(para_y);
                     }
                     let para_col_area = LayoutRect {
@@ -4287,31 +4247,7 @@ impl LayoutEngine {
         // 오버플로우 감지 (가로/세로 공통): 텍스트박스 내 문단의 line_segs에서
         // vpos가 리셋(이전 문단보다 감소)되고 sw가 변경되면
         // 해당 문단은 다른 텍스트박스(연결된 글상자)에 속함
-        let first_sw = textbox_paragraphs
-            .first()
-            .and_then(|p| p.line_segs.first())
-            .map(|ls| ls.segment_width)
-            .unwrap_or(0);
-        let mut max_vpos_end: i32 = 0;
-        let mut overflow_start_idx: Option<usize> = None;
-        for (pi, para) in textbox_paragraphs.iter().enumerate() {
-            if let Some(first_ls) = para.line_segs.first() {
-                let sw = first_ls.segment_width;
-                let vpos = first_ls.vertical_pos;
-                // sw가 변경되고 vpos가 이전 최대치보다 작으면 오버플로우
-                if pi > 0 && sw != first_sw && vpos < max_vpos_end {
-                    overflow_start_idx = Some(pi);
-                    break;
-                }
-                // 이 문단의 마지막 line_seg의 끝 위치 추적
-                if let Some(last_ls) = para.line_segs.last() {
-                    let end = last_ls.vertical_pos.saturating_add(last_ls.line_height);
-                    if end > max_vpos_end {
-                        max_vpos_end = end;
-                    }
-                }
-            }
-        }
+        let overflow_start_idx = crate::renderer::list_layout::linked_box_overflow(text_box);
 
         // 현재 텍스트박스에 속하는 문단만 사용
         let para_count = overflow_start_idx.unwrap_or(textbox_paragraphs.len());
@@ -4353,7 +4289,7 @@ impl LayoutEngine {
 
         // [hwpx-cowork] X1: 글상자 목록의 줄 간격·격자 계산과 grid_top_pad은 자동 높이와 같은 결과다.
         let textbox_grid = if self.profile.get().hwpx_container() && !matrix_positioned
-            && textbox_vpos_origin_hu.is_none() && overflow_start_idx.is_none()
+            && overflow_start_idx.is_none()
             && reflowed_textbox_paragraphs.is_none()
         {
             crate::renderer::composer::prepare_textbox_grid(
@@ -4484,7 +4420,7 @@ impl LayoutEngine {
                         .iter()
                         .flat_map(|p| p.line_segs.last())
                         .map(|ls| {
-                            textbox_vpos_px(ls.vertical_pos, textbox_vpos_origin_hu, self.dpi)
+                            hwpunit_to_px(ls.vertical_pos, self.dpi)
                                 + hwpunit_to_px(ls.line_height, self.dpi)
                         })
                         .last()
@@ -4510,13 +4446,13 @@ impl LayoutEngine {
                         }
                     }
 
-                    for para in &textbox_paragraphs[..para_count] {
+                    // 앞 문단까지의 저장 흐름 끝(px). 표의 원점은 첫 줄이 아니라 문단 위다.
+                    let mut flow_end = 0.0f64;
+                    for (index, para) in textbox_paragraphs[..para_count].iter().enumerate() {
                         let para_vpos = para
                             .line_segs
                             .first()
-                            .map(|ls| {
-                                normalize_textbox_vpos_hu(ls.vertical_pos, textbox_vpos_origin_hu)
-                            })
+                            .map(|ls| ls.vertical_pos)
                             .unwrap_or(0);
                         for ctrl in &para.controls {
                             let common = match ctrl {
@@ -4535,6 +4471,22 @@ impl LayoutEngine {
                                 total_content_height =
                                     total_content_height.max(hwpunit_to_px(bottom, self.dpi));
                             }
+                        }
+                        // [hwpx-cowork] 2026-12-26 떠 있는 표도 내용이다. 자리차지 표에 밀린 첫 줄은 저장 자리가 표 아래이므로 띠를 되돌려 문단 위를 찾는다 —
+                        // 그리기의 `hc_para_tops` 와 같은 셈이다. 빼먹으면 표가 (표 끝 − 글 끝)의 절반이나 전부만큼 내려간다(한/글 2022 시험지 `t01_tb`
+                        // only-tb: 가운데 +2,441 · 아래 +4,886).
+                        if let Some(bottom) = self.floating_table_bottom(para, styles) {
+                            let line = para.line_segs.first().map_or(flow_end, |ls| hwpunit_to_px(ls.vertical_pos, self.dpi));
+                            let band = composed_paras.get(index).and_then(|composed| {
+                                self.cell_host_topbottom_band_bottom(para, composed, styles)
+                            });
+                            let top = band.map_or(line, |band| (line - band).max(flow_end));
+                            total_content_height = total_content_height.max(top + bottom);
+                        }
+                        if let Some(ls) = para.line_segs.last() {
+                            let end = hwpunit_to_px(ls.vertical_pos, self.dpi)
+                                + hwpunit_to_px(ls.line_height.saturating_add(ls.line_spacing), self.dpi);
+                            flow_end = flow_end.max(end);
                         }
                         // [#5820 축2] 저장 lineseg 가 없는 문단(기계생성 로고 줄)은
                         // TAC 인라인 개체 높이가 곧 그 줄의 콘텐츠 높이다 — 제외하면
@@ -4761,7 +4713,7 @@ impl LayoutEngine {
             } else if let Some(first_ls) = para.line_segs.first() {
                 let vpos_y = inner_area.y
                     + vert_offset
-                    + textbox_vpos_px(first_ls.vertical_pos, textbox_vpos_origin_hu, self.dpi);
+                    + hwpunit_to_px(first_ls.vertical_pos, self.dpi);
                 para_y = vpos_y.max(para_y);
                 hc_para_tops.push(match host_band {
                     Some(band) => (para_y - band).max(flow_top),
@@ -4878,6 +4830,14 @@ impl LayoutEngine {
                 .iter()
                 .map(|node| node.bbox.y + node.bbox.height - inner_area.y)
                 .fold(empty_table_flow_bottom, f64::max);
+            // [hwpx-cowork] 2026-12-26 떠 있는 표는 이 뒤에 그려져 마디가 아직 없다 — 앵커로 쓸 문단 위에서 잰다(한/글 2022 시험지 `t01_tb` 의 글 앞·어울림·오른 정렬·캡션).
+            let flow_bottom = textbox_paragraphs[..para_count]
+                .iter()
+                .zip(&hc_para_tops)
+                .filter_map(|(para, top)| {
+                    Some(top - inner_area.y + self.floating_table_bottom(para, styles)?)
+                })
+                .fold(flow_bottom, f64::max);
             let free_space =
                 (inner_area.height - content_height_for_align.max(flow_bottom)).max(0.0);
             vert_offset = match text_box.vertical_align {
@@ -4972,36 +4932,18 @@ impl LayoutEngine {
                         .map(|(idx, _)| idx)
                 }))
                 .unwrap_or(0);
-            // 개체가 놓인 줄의 y — 저장 사다리의 그 줄 `vertical_pos` 를 따른다.
-            let mut inline_obj_y = if inline_line_idx > 0 {
-                para.line_segs
-                    .get(inline_line_idx)
-                    .map(|seg| {
-                        inner_area.y
-                            + vert_offset
-                            + textbox_vpos_px(seg.vertical_pos, textbox_vpos_origin_hu, self.dpi)
-                    })
-                    .unwrap_or(para_start_y)
-            } else {
-                para_start_y
+            // [hwpx-cowork] 2026-12-27 개체가 놓인 줄의 y = 글이 놓인 자리(`paragraph_origins`) + 그 줄까지의 거리. 목록의 처음에서 센 자리로
+            // 재면, 앞에 줄 기록이 없는 문단이 있을 때 글만 내려가고 개체는 제 줄 위에 남는다(한/글 2022 시험지 `n11_text_box`).
+            let line_top = |li: usize| {
+                let first = para.line_segs.first()?.vertical_pos;
+                Some(para_start_y + hwpunit_to_px(para.line_segs.get(li)?.vertical_pos - first, self.dpi))
             };
+            let mut inline_obj_y = line_top(inline_line_idx).unwrap_or(para_start_y);
 
             // 문단 시작 위치로 inline_y 갱신 (이전 문단보다 앞으로 가지 않도록)
             inline_y = inline_y.max(para_start_y);
             // [hwpx-cowork] 2026-11-26 R8C: 같은 문단 위아래 그림끼리의 쌓기 — [왼, 오른, 아래끝] px.
             let mut tb_topbottom_stack: Vec<(f64, f64, f64)> = Vec::new();
-            // [hwpx-cowork] 저장 첫 줄이 이 문단 첫머리 자리차지 개체에 밀려 내려갔으면 문단 기준
-            // 떠 있는 개체의 세로 원점은 그 첫 줄이 아니라 문단 위다(`stored_head_float_pushdown_hu`).
-            let stored_head_float_pushdown_px = if pi < composed_paras.len() {
-                crate::renderer::layout::stored_head_float_pushdown_hu(
-                    pi.checked_sub(1).and_then(|i| textbox_paragraphs.get(i)),
-                    para,
-                )
-                .map(|hu| hwpunit_to_px(hu, self.dpi))
-                .unwrap_or(0.0)
-            } else {
-                0.0
-            };
 
             // 인라인(treat_as_char) 컨트롤의 총 너비를 먼저 계산하여 정렬에 사용
             let mut total_inline_width = 0.0f64;
@@ -5316,19 +5258,7 @@ impl LayoutEngine {
                         Alignment::Right => inner_area.x + (inner_area.width - total).max(0.0),
                         _ => inner_area.x,
                     });
-                    let y = para
-                        .line_segs
-                        .get(li)
-                        .map(|seg| {
-                            inner_area.y
-                                + vert_offset
-                                + textbox_vpos_px(
-                                    seg.vertical_pos,
-                                    textbox_vpos_origin_hu,
-                                    self.dpi,
-                                )
-                        })
-                        .unwrap_or(cursor_y);
+                    let y = line_top(li).unwrap_or(cursor_y);
                     line_y.push(y);
                     line_h.push(h);
                     cursor_y = y + hwpunit_to_px(line.line_height + line.line_spacing, self.dpi);
@@ -5366,6 +5296,16 @@ impl LayoutEngine {
                     }
                 };
 
+                // [hwpx-cowork] 2026-12-26 각주·미주 번호와 한 줄에 선 그림·도형은 번호를 놓은 줄 그리기가 정한 자리에 그린다(칸과 같다). 위의 줄 계획은 번호 폭을 넣지 않고 정렬해,
+                // 가운데·오른쪽 정렬이면 나중에 그린 개체가 제 번호를 덮었다(한/글 2022: 개체 바로 오른쪽 — 시험지 `n11_text_box`).
+                let noted_left = super::table_host_notes::has_notes(para)
+                    .then(|| {
+                        let mut path = parent_cell_path.to_vec();
+                        path.push(CellPathEntry { control_index, cell_index: 0, cell_para_index: pi, text_direction: 0 });
+                        let own = CellContext { in_textbox: true, parent_para_index: para_index, path };
+                        tree.noted_picture_left((section_index, para_index, ctrl_idx_in_para), Some(&own))
+                    })
+                    .flatten();
                 match ctrl {
                     Control::Shape(shape) => {
                         let child_common = shape.as_ref().common();
@@ -5376,8 +5316,8 @@ impl LayoutEngine {
                         let (child_x, child_y) = if child_common.treat_as_char {
                             // 인라인 도형: 텍스트 내 삽입 위치까지의 advance를 반영하여 배치
                             advance_to_control(&mut inline_x);
-                            let x = inline_x;
-                            inline_x += child_w;
+                            let x = noted_left.unwrap_or(inline_x);
+                            inline_x = x + child_w;
                             (x, inline_obj_y)
                         } else if let Some(origin) =
                             self.hc_page_escaped_origin(child_common, child_w, child_h)
@@ -5392,7 +5332,7 @@ impl LayoutEngine {
                                 child_common.vert_rel_to,
                                 crate::model::shape::VertRelTo::Para
                             ) {
-                                para_start_y - stored_head_float_pushdown_px
+                                para_start_y
                             } else {
                                 base_y
                             };
@@ -5477,6 +5417,7 @@ impl LayoutEngine {
                         if pic.common.treat_as_char {
                             // 인라인 이미지: 텍스트 내 삽입 위치까지의 advance를 반영하여 배치
                             advance_to_control(&mut inline_x);
+                            inline_x = noted_left.unwrap_or(inline_x);
                             let pic_w = hwpunit_to_px(pic.common.width as i32, self.dpi);
                             let pic_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
                             // [Task #477] 도형 컨테이너 폭 초과 시 비율 유지 클램프
@@ -5630,21 +5571,11 @@ impl LayoutEngine {
                             }
                         } else {
                             // 절대 위치 이미지
-                            // [hwpx-cowork] 첫 줄이 이 그림에 밀린 문단이면 문단 위가 원점이다.
-                            let pic_anchor_y = if stored_head_float_pushdown_px > 0.0
-                                && matches!(
-                                    pic.common.vert_rel_to,
-                                    crate::model::shape::VertRelTo::Para
-                                ) {
-                                para_start_y - stored_head_float_pushdown_px
-                            } else {
-                                inline_y
-                            };
                             let pic_container = LayoutRect {
                                 x: inner_area.x,
-                                y: pic_anchor_y,
+                                y: inline_y,
                                 width: inner_area.width,
-                                height: (inner_area.height - (pic_anchor_y - inner_area.y)).max(0.0),
+                                height: (inner_area.height - (inline_y - inner_area.y)).max(0.0),
                             };
                             // [Task #1151 v4] 글상자 내부 picture (absolute) — section/para/control 전달.
                             self.layout_picture(
@@ -6385,196 +6316,6 @@ impl LayoutEngine {
         })
     }
 
-    /// TopAndBottom 모드 글상자들의 앵커 문단별 예약 높이 계산
-    /// 각 (앵커 문단 인덱스, 글상자 하단 y) 쌍을 반환
-    /// 앵커 문단 이전 문단은 글상자 위에, 앵커 문단부터는 글상자 아래에 배치됨
-    /// [hwpx-cowork] 그릇(글상자·표 칸, 여러 겹) 안에서 세로 쪽·종이 기준으로 그릇을 벗어난 자리차지
-    /// 개체의 세로 띠(위, 아래 px). 한/글은 이 개체를 본문 개체처럼 다뤄 띠와 겹치는 본문 줄을 띠
-    /// 아래로 민다(조판 회귀 2026-11-03 글상자·글상자 칸·칸 시험지, 한/글 쪽 그림: 쪽 위 → 구역 첫
-    /// 문단부터 6000 아래, 쪽 가운데·종이 가운데 → 띠에 걸린 뒤 문단만 띠 아래, 쪽 아래·종이 위 →
-    /// 본문 줄과 안 겹쳐 그대로). 본문(겉) 개체는 종전 `calculate_shape_reserved_heights` 가 맡는다.
-    pub(crate) fn hc_nested_escaped_bands(
-        &self,
-        paragraphs: &[Paragraph],
-        items: &[PageItem],
-        col_area: &LayoutRect,
-        body_area: &LayoutRect,
-    ) -> Vec<(f64, f64)> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for item in items {
-            let pi = match item {
-                PageItem::FullParagraph { para_index, .. }
-                | PageItem::PartialParagraph { para_index, .. }
-                | PageItem::Table { para_index, .. }
-                | PageItem::Shape { para_index, .. } => *para_index,
-                _ => continue,
-            };
-            if pi >= self.endnote_para_base.get() || !seen.insert(pi) {
-                continue;
-            }
-            let Some(para) = paragraphs.get(pi) else {
-                continue;
-            };
-            // [hwpx-cowork] 2026-11-26 R6A: 개체 고르기·띠 셈은 쪽 나눔과 같은 함수(`float_placement::nested_escaped_page_objects`·
-            // `nested_escaped_page_band` — 칸·글상자 안에서 쪽 기준으로 놓이는 개체). 용지 = 실제 쪽 크기.
-            let paper = LayoutRect {
-                x: 0.0,
-                y: 0.0,
-                width: self.current_paper_width.get(),
-                height: self.current_page_height.get(),
-            };
-            for ctrl in &para.controls {
-                for common in crate::renderer::float_placement::nested_escaped_page_objects(ctrl) {
-                    if let Some(band) = crate::renderer::float_placement::nested_escaped_page_band(
-                        common, col_area, body_area, &paper, self.dpi,
-                    ) {
-                        out.push(band);
-                    }
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        out
-    }
-
-    pub(crate) fn calculate_shape_reserved_heights(
-        &self,
-        paragraphs: &[Paragraph],
-        items: &[PageItem],
-        col_area: &LayoutRect,
-        body_area: &LayoutRect,
-    ) -> Vec<(usize, f64)> {
-        use crate::model::shape::TextWrap;
-
-        let mut result: Vec<(usize, f64)> = Vec::new();
-
-        for item in items {
-            let (para_index, control_index) = match item {
-                PageItem::Shape {
-                    para_index,
-                    control_index,
-                } => (para_index, control_index),
-                PageItem::Table {
-                    para_index,
-                    control_index,
-                } => (para_index, control_index),
-                _ => continue,
-            };
-            {
-                let para = match paragraphs.get(*para_index) {
-                    Some(p) => p,
-                    None => continue,
-                };
-                let ctrl = match para.controls.get(*control_index) {
-                    Some(c) => c,
-                    None => continue,
-                };
-                let common = match ctrl {
-                    Control::Shape(s) => s.common(),
-                    Control::Table(t) if !t.common.treat_as_char => &t.common,
-                    Control::Picture(p) if !p.common.treat_as_char => &p.common,
-                    _ => continue,
-                };
-
-                if col_area.width < body_area.width {
-                    if let Some(bottom) = crate::renderer::float_placement::stored_square_top_band(
-                        para, ctrl, body_area, self.dpi,
-                    ) {
-                        result.push((*para_index, bottom));
-                        continue;
-                    }
-                }
-                if !matches!(common.text_wrap, TextWrap::TopAndBottom) {
-                    continue;
-                }
-
-                // 글자처럼 취급(인라인)은 LineSeg가 이미 높이를 포함하므로 예약 불필요
-                if common.treat_as_char {
-                    continue;
-                }
-
-                // vert=Para: 문단 상대 위치 표/도형은 shape_reserved 제외
-                // 이 개체들은 앵커 문단의 y_offset에 따라 배치되므로
-                // 미리 공간을 예약하면 y_offset이 이중으로 밀려남
-                if matches!(common.vert_rel_to, crate::model::shape::VertRelTo::Para) {
-                    continue;
-                }
-
-                // [#7696] 쪽·종이 기준 자리차지 그림·도형은 앵커 문단에서 점프하는 예약이 아니라
-                // 세로 밴드로 계상한다 — 밴드 안에서 시작하는 문단만 밴드 아래로 간다
-                // (`ObjectPlacementFrame::page_anchored_topbottom_band`, 조판과 같은 계산).
-                if matches!(ctrl, Control::Picture(_) | Control::Shape(_)) {
-                    continue;
-                }
-                // [hwpx-cowork] 저장 줄 없는 문단의 쪽 기준 자리차지 표도 같은 띠(조판이 정한
-                // `page_band_flow_starts`)로 계상한다 — 단 하나일 때만(조판 `section.rs` 의 같은 술어).
-                if col_area.width + 0.5 >= body_area.width
-                    && crate::renderer::float_placement::page_band_table(para).is_some()
-                {
-                    continue;
-                }
-
-                // 수평 겹침 확인
-                if !self.check_horizontal_overlap(common, col_area, body_area) {
-                    continue;
-                }
-
-                // 하단 y 좌표 계산
-                // Table: common.height는 실제 렌더링 높이(셀 콘텐츠 포함)보다 작을 수 있음
-                // 셀 내 LINE_SEG 기반 실제 높이를 사용하여 보정
-                let effective_common = if let Control::Table(t) = ctrl {
-                    let measured_h = crate::renderer::float_placement::table_reserved_height_hu(t);
-                    if measured_h > common.height {
-                        let mut c = common.clone();
-                        c.height = measured_h;
-                        Some(c)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                let effective_ref = effective_common.as_ref().unwrap_or(common);
-                let (bottom_y, shape_y) = if let Control::Table(table) = ctrl {
-                    let (ref_y, ref_h) = match common.vert_rel_to {
-                        VertRelTo::Page => (body_area.y, body_area.height),
-                        VertRelTo::Paper => (0.0, self.current_page_height.get()),
-                        VertRelTo::Para => unreachable!("문단 기준 표는 위에서 제외됨"),
-                    };
-                    let (top, bottom) =
-                        crate::renderer::float_placement::absolute_table_vertical_geometry(
-                            table,
-                            ref_y,
-                            ref_h,
-                            hwpunit_to_px(effective_ref.height as i32, self.dpi),
-                            self.dpi,
-                        );
-                    (bottom, top)
-                } else {
-                    self.calc_shape_bottom_y(ctrl, effective_ref, col_area, body_area)
-                };
-
-                // 본문 시작 근처만 고려 (페이지 하단 개체는 제외)
-                let threshold_y = col_area.y + col_area.height / 3.0;
-                if shape_y > threshold_y {
-                    continue;
-                }
-
-                // 같은 앵커 문단에 여러 글상자가 있으면 최대 하단 y 사용
-                if let Some(existing) = result.iter_mut().find(|(pi, _)| *pi == *para_index) {
-                    if bottom_y > existing.1 {
-                        existing.1 = bottom_y;
-                    }
-                } else {
-                    result.push((*para_index, bottom_y));
-                }
-            }
-        }
-
-        result
-    }
-
     /// [#6266] 양식 개체의 좌상단 좌표 — `calc_shape_bottom_y` 와
     /// `check_horizontal_overlap` 이 쓰는 것과 같은 기준·정렬 산식이다.
     fn form_object_origin(
@@ -6635,180 +6376,6 @@ impl LayoutEngine {
         (x, y)
     }
 
-    /// TopAndBottom 개체의 하단 y 좌표와 상단 y 좌표를 계산 (pub(crate) — Task #901 Stage 8 flow-around)
-    pub(crate) fn calc_shape_bottom_y(
-        &self,
-        control: &Control,
-        common: &CommonObjAttr,
-        col_area: &LayoutRect,
-        body_area: &LayoutRect,
-    ) -> (f64, f64) {
-        use crate::model::shape::VertRelTo;
-        // [hwpx-cowork] 2026-11-26 R5A: 세로 오프셋은 vertical_offset(`vertical_offset_hu`).
-        let v_offset = hwpunit_to_px(
-            crate::renderer::object_alignment::vertical_offset_hu(common, self.extend_vert_limit.get()),
-            self.dpi,
-        );
-        // [hwpx-cowork] 2026-11-25: 도형의 평행 그림자 몫(위 + 아래)도 띠 높이(조판 `page_anchored_topbottom_band` 와 같은 값).
-        let shape_h = hwpunit_to_px(
-            common.height as i32 + crate::renderer::float_shape_shadow_tb_hu(control),
-            self.dpi,
-        );
-        let (ref_y, ref_h) = match common.vert_rel_to {
-            VertRelTo::Paper => (0.0_f64, body_area.y + body_area.height + body_area.y),
-            VertRelTo::Page => (body_area.y, body_area.height),
-            VertRelTo::Para => (col_area.y, col_area.height),
-        };
-        let margin_top = if matches!(control, Control::Shape(_)) {
-            hwpunit_to_px(
-                crate::renderer::float_placement::topbottom_shape_top_margin_hu(common),
-                self.dpi,
-            )
-        } else {
-            0.0
-        };
-        // [hwpx-cowork] 2026-11-26 R5A: 정렬은 자리 식 하나(개체 정렬 `aligned_origin`).
-        let shape_y = margin_top
-            + crate::renderer::object_alignment::aligned_origin(
-                ref_y,
-                ref_h,
-                shape_h,
-                crate::renderer::object_alignment::Edge::vertical(
-                    crate::renderer::float_placement::effective_vert_align(
-                        common.vert_rel_to,
-                        common.layout_vert_align(),
-                    ),
-                ),
-                v_offset,
-            );
-        // 캡션의 간격과 실제 글줄 상자를 포함한 프레임 뒤에 본문 여백을 둔다.
-        let frame_h = if let Control::Shape(shape) = control {
-            captioned_shape_height_px(shape_h, &shape_caption_for_layout(shape), self.dpi)
-        } else {
-            shape_h
-        };
-        let margin_bottom = hwpunit_to_px(common.margin.bottom as i32, self.dpi);
-        (shape_y + frame_h + margin_bottom, shape_y)
-    }
-
-    /// 다단 레이아웃에서 body_area 전체에 걸치는 TopAndBottom 개체의 예약 높이 계산
-    /// 모든 단의 items를 순회하여 body_area 너비와 동일하거나 큰 개체만 반환
-    pub(crate) fn calculate_body_wide_shape_reserved(
-        &self,
-        paragraphs: &[Paragraph],
-        column_contents: &[super::super::pagination::ColumnContent],
-        body_area: &LayoutRect,
-    ) -> Vec<(usize, f64)> {
-        use crate::model::shape::TextWrap;
-
-        let mut result: Vec<(usize, f64)> = Vec::new();
-
-        for col_content in column_contents {
-            for item in &col_content.items {
-                let (para_index, control_index) = match item {
-                    super::super::pagination::PageItem::Shape {
-                        para_index,
-                        control_index,
-                    } => (para_index, control_index),
-                    super::super::pagination::PageItem::Table {
-                        para_index,
-                        control_index,
-                    } => (para_index, control_index),
-                    _ => continue,
-                };
-                let para = match paragraphs.get(*para_index) {
-                    Some(p) => p,
-                    None => continue,
-                };
-                let ctrl = match para.controls.get(*control_index) {
-                    Some(c) => c,
-                    None => continue,
-                };
-                let common = match ctrl {
-                    Control::Shape(s) => s.common(),
-                    Control::Table(t) if !t.common.treat_as_char => &t.common,
-                    Control::Picture(p) if !p.common.treat_as_char => &p.common,
-                    _ => continue,
-                };
-                if let Some(bottom) = crate::renderer::float_placement::stored_square_top_band(
-                    para, ctrl, body_area, self.dpi,
-                ) {
-                    result.push((*para_index, bottom));
-                    continue;
-                }
-                if !matches!(common.text_wrap, TextWrap::TopAndBottom) || common.treat_as_char {
-                    continue;
-                }
-                // body_area 너비의 80% 이상 차지하는 개체만 (2단에 걸치는 개체)
-                let shape_w = hwpunit_to_px(common.width as i32, self.dpi);
-                if shape_w < body_area.width * 0.8 {
-                    continue;
-                }
-                let (bottom_y, shape_y) = if let Control::Table(table) = ctrl {
-                    if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
-                        let (ref_y, ref_h) = if common.vert_rel_to == VertRelTo::Page {
-                            (body_area.y, body_area.height)
-                        } else {
-                            (0.0, self.current_page_height.get())
-                        };
-                        let (top, bottom) =
-                            crate::renderer::float_placement::absolute_table_vertical_geometry(
-                                table,
-                                ref_y,
-                                ref_h,
-                                hwpunit_to_px(common.height as i32, self.dpi),
-                                self.dpi,
-                            );
-                        (bottom, top)
-                    } else {
-                        // [hwpx-cowork] 2026-12-22 ups093: 문단 기준 표의 상자는 바깥 위 여백 뒤에서 시작한다 — 조판
-                        // `compute_body_wide_top_reserve_for_para` 와 같은 셈.
-                        let (bottom, top) =
-                            self.calc_shape_bottom_y(ctrl, common, body_area, body_area);
-                        let outer_top = if common.vert_rel_to == VertRelTo::Para {
-                            hwpunit_to_px(common.margin.top as i32, self.dpi)
-                        } else {
-                            0.0
-                        };
-                        (bottom + outer_top, top)
-                    }
-                } else {
-                    self.calc_shape_bottom_y(ctrl, common, body_area, body_area)
-                };
-                // 머리말에만 있는 용지 기준 개체는 모든 단의 본문을 밀지 않는다.
-                // 위 여백·캡션을 반영한 최종 프레임 끝으로 판정한다.
-                if common.vert_rel_to == VertRelTo::Paper && bottom_y <= body_area.y {
-                    continue;
-                }
-                let threshold_y = body_area.y + body_area.height / 3.0;
-                if shape_y > threshold_y {
-                    continue;
-                }
-                if let Some(existing) = result.iter_mut().find(|(pi, _)| *pi == *para_index) {
-                    if bottom_y > existing.1 {
-                        existing.1 = bottom_y;
-                    }
-                } else {
-                    result.push((*para_index, bottom_y));
-                }
-            }
-        }
-
-        result
-    }
-
-    /// 개체가 단 영역과 수평으로 겹치는지 확인
-    pub(crate) fn check_horizontal_overlap(
-        &self,
-        common: &CommonObjAttr,
-        col_area: &LayoutRect,
-        body_area: &LayoutRect,
-    ) -> bool {
-        // [hwpx-cowork] 2026-11-26 R6A: 쪽 나눔과 같은 함수(정렬은 개체 정렬 `aligned_origin` — R5A).
-        crate::renderer::float_placement::object_overlaps_column_horizontally(
-            common, col_area, body_area, self.dpi,
-        )
-    }
 }
 
 #[cfg(test)]
@@ -6977,5 +6544,38 @@ mod hwpx_geometry_draw_box_tests {
     fn non_finite_composed_translation_is_zero() {
         let b = draw(&rect(f64::NAN, 0.0, (7200.0, 0.0)));
         assert_eq!((b.0, b.1), (10.0, 20.0));
+    }
+
+    /// [hwpx-cowork] 2026-12-25 HWPX 에서 읽은 글상자는 공통 높이까지 자란 값이다. 글이 한 줄에 들면 적힌 높이(원래 크기)로 줄고, 놓인 줄도 그렇다. 묻지 않으면 전과 같다.
+    #[test]
+    fn a_grown_inline_textbox_whose_text_fits_one_line_shrinks_to_its_written_height() {
+        use crate::model::{paragraph::LineSeg, shape::TextBox};
+        let row = |y: i32, start: u32| LineSeg {
+            vertical_pos: y, text_start: start, line_height: 1_250, text_height: 1_250, line_spacing: 1_000, segment_width: 9_532, tag: 393_216, ..Default::default()
+        };
+        let mut rect = RectangleShape::default();
+        rect.common.treat_as_char = true;
+        (rect.common.width, rect.common.height) = (10_100, 4_066);
+        let own = &mut rect.drawing.shape_attr;
+        (own.original_width, own.original_height, own.current_width, own.current_height) = (10_100, 2_400, 10_100, 4_066);
+        (own.render_sx, own.render_sy) = (1.0, 4_066.0 / 2_400.0);
+        let text = Paragraph {
+            text: "검토 의견".into(), char_offsets: (0..5).collect(), char_count: 6, line_segs: vec![row(0, 0), row(2_250, 3)], ..Default::default()
+        };
+        rect.drawing.text_box =
+            Some(TextBox { margin_left: 283, margin_right: 283, margin_top: 283, margin_bottom: 283, paragraphs: vec![text], ..Default::default() });
+        let line = LineSeg { line_height: 4_066, text_height: 4_066, line_spacing: -124, segment_width: 39_684, tag: 393_216, ..Default::default() };
+        let host = Paragraph { controls: vec![Control::Shape(Box::new(ShapeObject::Rectangle(rect)))], line_segs: vec![line], ..Default::default() };
+        let styles = ResolvedStyleSet {
+            para_styles: vec![Default::default()], char_styles: vec![Default::default()], ..Default::default()
+        };
+        let run = |grown: bool| {
+            let made = normalized_single_line_inline_textbox_host_with_storage(&host, &styles, 96.0, grown, &crate::storage::Unbounded);
+            match made { Ok(made) => made, Err(never) => match never {} }
+        };
+        assert!(run(false).is_none());
+        let made = run(true).expect("줄어든 문단");
+        let Control::Shape(shape) = &made.controls[0] else { panic!() };
+        assert_eq!((shape.common().height, shape.shape_attr().current_height, made.line_segs[0].line_height), (2_400, 2_400, 2_400));
     }
 }

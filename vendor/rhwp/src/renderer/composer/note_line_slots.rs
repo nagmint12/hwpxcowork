@@ -1,7 +1,6 @@
 //! 주석 제어의 원시 줄 소속과 그 줄에서의 표시 경계를 함께 계산한다.
 
 use super::{control_slot_line_index, stored_line_box_height, ComposedParagraph, Paragraph};
-use crate::model::paragraph::LineSeg;
 
 #[derive(Default)]
 pub(crate) struct NoteLine {
@@ -16,32 +15,48 @@ pub(crate) struct NoteLineSlots {
 }
 
 impl NoteLineSlots {
-    pub fn new(composed: &ComposedParagraph, source: Option<&Paragraph>) -> Self {
+    /// `recorded` = 기록으로 그리는 칸 문단. 그 줄 배열은 조판이 끊은 원시 자리 그대로라 새로 지은 줄도 원시 자리로 가른다.
+    pub fn new(composed: &ComposedParagraph, source: Option<&Paragraph>, recorded: bool) -> Self {
         let mut lines: Vec<NoteLine> = composed.lines.iter().map(|_| NoteLine::default()).collect();
         if lines.is_empty() || composed.footnote_positions.is_empty() {
             return Self { lines };
         }
+        // [hwpx-cowork] 2026-12-26 줄 끝에 딱 걸린 번호는 다음 줄 첫 글자와 글자 번호가 같다. 한/글 2022 는 번호를 앞 줄 끝에 그린다(시험지 `n03_edge`
+        // q·s: 41자 뒤, `n06_body` 의 3): 48자 뒤 — 다음 줄의 원시 시작 = 번호 뒤). 부호 자리는 줄 안 개체의 자리(`record_paint/objects.rs seats`)와 같은 자로 잰다.
+        // 기록이 없는 문단은 새로 지은 줄도 그릴 줄과 같은 자리에서 끊겼을 때만 원시 자리로 가른다(줄을 다시 나누었으면 지금까지처럼 글자 번호로).
+        let same_breaks = |para: &&Paragraph| {
+            composed.lines.len() == para.line_segs.len()
+                && composed.lines.iter().enumerate().all(|(index, line)| {
+                    let start = para.line_seg_text_start(index);
+                    line.char_start == para.char_offsets.partition_point(|&offset| offset < start)
+                })
+        };
+        let built = |para: &&Paragraph| {
+            para.line_segs.iter().any(|seg| seg.is_built()) && same_breaks(para)
+        };
+        let marks = source
+            .filter(|para| if recorded { composed.lines.len() == para.line_segs.len() } else { built(para) })
+            .map(|para| (para, super::build_line::control_marks(para)));
         // 줄을 새로 분할했거나 서로 다른 출처의 사다리를 섞었으면 원시 줄을 투영하지 않는다.
         let stored = source.filter(|para| {
-            composed.lines.len() == para.line_segs.len()
+            same_breaks(para)
                 && composed
                     .frame_geometry
                     .as_ref()
                     .is_none_or(|frame| frame.stored_partition)
-                && composed.lines.iter().zip(&para.line_segs).enumerate().all(
-                    |(index, (line, seg))| {
-                        seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                            && line.line_height == stored_line_box_height(seg)
-                            && line.segment_width == seg.segment_width
-                            && line.char_start
-                                == para.char_offsets.partition_point(|&offset| {
-                                    offset < para.line_seg_text_start(index)
-                                })
-                    },
-                )
+                && composed.lines.iter().zip(&para.line_segs).all(|(line, seg)| {
+                    !seg.is_built()
+                        && line.line_height == stored_line_box_height(seg)
+                        && line.segment_width == seg.segment_width
+                })
         });
         for &(position, number, control) in &composed.footnote_positions {
-            let stored_owner = stored.and_then(|para| control_slot_line_index(para, control));
+            let stored_owner = match &marks {
+                Some((para, marks)) => marks.get(control).and_then(|mark| {
+                    (0..para.line_segs.len()).rfind(|&line| para.line_seg_text_start(line) <= *mark)
+                }),
+                None => stored.and_then(|para| control_slot_line_index(para, control)),
+            };
             let Some(owner) = stored_owner.or_else(|| {
                 composed
                     .lines

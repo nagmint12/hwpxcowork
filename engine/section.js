@@ -99,6 +99,9 @@ export class Section {
     return s;
   }
 
+  /** [hwpx-cowork] 2026-12-27 부분 다시 읽기를 할 수 있는 구역인가(_partial 의 첫 조건 — engine/text-batch.js 가 나눠 쓸지 정한다) */
+  get canPartial() { const s = this._shape; return PARTIAL && !!s?.uniform && s.bodyFrames != null && s.root?.close != null && s.index === this.index; }
+
   /** 전체 읽기 → { tokens, paras, bodyParas, shape } (this 는 건드리지 않는다) */
   _full(xml) {
     const b = builder(xml, this.index, scan(xml), 0, 0);

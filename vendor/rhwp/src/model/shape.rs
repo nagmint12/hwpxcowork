@@ -564,8 +564,81 @@ pub struct TextBox {
     pub max_width: HwpUnit,
     /// LIST_HEADER 레코드의 파싱된 필드 이후 추가 바이트 (라운드트립 보존용)
     pub raw_list_header_extra: Vec<u8>,
+    /// [hwpx-cowork] HWPX `subList` 의 연결 번호. HWP 의 것은 `raw_list_header_extra` 에 있어 [`TextBox::list_link`] 로 읽는다.
+    #[serde(skip)]
+    pub hwpx_link: Option<BoxLink>,
+    /// [hwpx-cowork] 지금 문서에서 정말 이어지는 연결(`DocumentCore::settle_box_links`, 쪽을 나눌 때마다). 받는 상자를 지웠거나 베낀 상자면 0 이다.
+    #[serde(skip)]
+    pub live_link: BoxLink,
+    /// [hwpx-cowork] 사슬째 짠 연결된 글상자(`list_layout::lay_linked_boxes`)의 높이 — 자라지 않으면 0. 쪽을 나눌 때마다 정하고, 사슬을 못 짰거나 연결되지 않았으면 없다.
+    #[serde(skip)]
+    pub linked_height: Option<i32>,
+    /// [hwpx-cowork] 저장 사본에서만 선다 — 파일에 적을 연결 번호(`document_core::queries::record_save`). 없으면 파일이 적은 번호([`TextBox::list_link`])를 그대로 적는다.
+    #[serde(skip)]
+    pub saved_link: Option<BoxLink>,
     /// 문단 리스트
     pub paragraphs: Vec<Paragraph>,
+}
+
+/// [hwpx-cowork] 2026-12-26 연결된 글상자의 번호 — 이 목록의 것과, 넘친 글이 이어지는 다음 상자의 것. 0 은 없음이다. 연결된 글상자의 글은 모두 첫 상자의
+/// 목록에 들어 있고 뒤 상자의 목록은 비어 있다(공개 문서 BookReview: 9 → 8 · 10 → 11).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BoxLink {
+    pub id: u32,
+    pub next: u32,
+}
+
+impl TextBox {
+    /// 파일이 적은 연결 번호. 모르면(HML·HWP3, 새로 만든 상자) `None`. HWP5 는 LIST_HEADER 의 글상자 속성 뒤 8바이트다(BookReview 의 HWP·HWPX 두 판을 견줌).
+    pub(crate) fn list_link(&self) -> Option<BoxLink> {
+        let word = |at: usize| Some(u32::from_le_bytes(self.raw_list_header_extra.get(at..at + 4)?.try_into().ok()?));
+        self.hwpx_link.or_else(|| Some(BoxLink { id: word(0)?, next: word(4)? }))
+    }
+}
+
+/// [hwpx-cowork] 2026-12-26 연결된 다음 글상자로 넘어간 문단의 첫 번호(없으면 `None`). 그 문단부터는 이 상자에 그리지 않으므로, 잘못 알면 글과 표가 통째로 안 보인다.
+/// 그리기(`shape_layout.rs`)·캐럿 이동(`doc_tree_nav.rs`)·높이 셈(`textbox_autogrow.rs`)이 [`lowest_next_line`] 한 자를 쓴다.
+///
+/// 넘어간 글은 줄 폭이 첫 문단과 다르고 자리가 앞 줄보다 위로 되돌아간다. 전에는 앞 줄 글자의 아래끝과 견주었는데, 줄 간격이 글자보다 낮은 문단(80%, 고정 9pt) 뒤의 줄과 낮은 표만
+/// 든 문단 뒤의 줄은 넘치지 않아도 그보다 위에 있다. 거기에 폭이 다른 줄(홀로 선 자리차지 표의 폭 0, 어울림 표 옆의 좁은 줄)이 오면 그 문단부터 끝까지 사라졌다(한/글 2022 가 저장한
+/// 시험지 `q6_seg` 열 사례 가운데 넷).
+///
+/// 파일의 연결 번호([`TextBox::list_link`])로 가르지 않는다: 예전 판이 저장한 연결된 글상자는 번호가 모두 0 이라, 번호를 따르면 넘어간 글이 앞 상자 밖으로 잘린다. 공개 글상자
+/// 8,556(HWPX 5,335 · HWP 3,221)에서 이 꼴은 BookReview 의 둘뿐이고 둘 다 정말로 이어져 있다. 본문 밖 목록(11단계)을 켜면 연결된 상자를 사슬째 짜므로 번호가 먼저다
+/// (`renderer::list_layout::linked_box_overflow`) — 번호를 모르거나 사슬을 못 짰을 때만 이 줄의 꼴로 본다.
+pub(crate) fn linked_box_overflow(paragraphs: &[Paragraph]) -> Option<usize> {
+    let first_width = paragraphs.first().and_then(|p| p.line_segs.first()).map_or(0, |seg| seg.segment_width);
+    let mut end = 0;
+    for (index, para) in paragraphs.iter().enumerate() {
+        let Some(first) = para.line_segs.first() else { continue };
+        if index > 0 && first.segment_width != first_width && first.vertical_pos < end {
+            return Some(index);
+        }
+        end = end.max(lowest_next_line(para));
+    }
+    None
+}
+
+/// [hwpx-cowork] 2026-12-26 같은 상자에서 이 문단 다음 줄이 올 수 있는 가장 위 자리. 줄 간격이 음수이면 그만큼 올라오고, 자리차지 개체만 든 문단의 줄(폭 0)은 자리를 차지하지 않아 다음
+/// 줄이 개체 아래끝에서 시작한다. 줄이 없으면 0.
+pub(crate) fn lowest_next_line(para: &Paragraph) -> i32 {
+    let Some(last) = para.line_segs.last() else { return 0 };
+    let object = |control: &crate::model::control::Control| {
+        use crate::model::control::Control;
+        let common = match control {
+            Control::Table(table) => &table.common,
+            Control::Picture(picture) => &picture.common,
+            Control::Shape(shape) => shape.common(),
+            _ => return None,
+        };
+        (!common.treat_as_char && common.text_wrap == TextWrap::TopAndBottom).then_some(common.height)
+    };
+    let own = last.line_height.saturating_add(last.line_spacing.min(0));
+    let own = match para.controls.iter().filter_map(object).max().filter(|_| last.segment_width == 0) {
+        Some(height) => own.min(i32::try_from(height).unwrap_or(i32::MAX)),
+        None => own,
+    };
+    last.vertical_pos.saturating_add(own)
 }
 
 /// 그리기 개체 종류
@@ -952,10 +1025,10 @@ pub struct RectangleShape {
 }
 
 /// [hwpx-cowork] 2026-11-23 글맵시 모양 번호(HWP5 SHAPE_COMPONENT_TEXTART·한/글 문서모델 `$tat`) 0..54 → HWPX `textShape`. 한/글 2022 TextArtCreate(Shape n)로 하나씩
-/// 만들어 다시 저장한 값(artifacts/clipboard-pure-20261123/textart-shapes/shape-names.json); 한/글 복사본의 `tp.ts` 도 같은 번호
+/// 만들어 다시 저장한 값; 한/글 복사본의 `tp.ts` 도 같은 번호
 /// (RECTANGLE = 42, runs/textart).
 pub const TEXTART_SHAPE_NAMES: [&str; 55] = ["PARALLELOGRAM", "INVERTED_PARALLELOGRAM", "INVERTED_UPWARD_CASCADE", "INVERTED_DOWNWARD_CASCADE", "UPWARD_CASCADE", "DOWNWARD_CASCADE", "REDUCE_RIGHT", "REDUCE_LEFT", "ISOSCELES_TRAPEZOID", "INVERTED_ISOSCELES_TRAPEZOID", "TOP_RIBBON_RECTANGLE", "BOTTOM_RIBBON_RECTANGLE", "CHEVRON_DOWN", "CHEVRON", "BOW_TIE", "HEXAGON", "WAVE1", "WAVE2", "WAVE3", "WAVE4", "LEFT_TILT_CYLINDER", "RIGHT_TILT_CYLINDER", "BOTTOM_WIDE_CYLINDER", "TOP_WIDE_CYLINDER", "THIN_CURVE_UP1", "THIN_CURVE_UP2", "THIN_CURVE_DOWN1", "THIN_CURVE_DOWN2", "INVERSED_FINGERNAIL", "FINGERNAIL", "GINKO_LEAF1", "GINKO_LEAF2", "INFLATE_RIGHT", "INFLATE_LEFT", "INFLATE_UP_CONVEX", "INFLATE_BOTTOM_CONVEX", "DEFLATE_TOP", "DEFLATE_BOTTOM", "DEFLATE", "INFLATE", "INFLATE_TOP", "INFLATE_BOTTOM", "RECTANGLE", "LEFT_CYLINDER", "CYLINDER", "RIGHT_CYLINDER", "CIRCLE", "CURVE_DOWN", "ARCH_UP", "ARCH_DOWN", "SINGLE_LINE_CIRCLE1", "SINGLE_LINE_CIRCLE2", "TRIPLE_LINE_CIRCLE1", "TRIPLE_LINE_CIRCLE2", "DOUBLE_LINE_CIRCLE"];
-/// 글맵시 정렬(AlignType 0..4)·글꼴 종류(FontType 0..2) — 같은 방법으로 쟀다(artifacts/clipboard-pure-20261123/textart-attrs).
+/// 글맵시 정렬(AlignType 0..4)·글꼴 종류(FontType 0..2) — 같은 방법으로 쟀다.
 /// 글꼴 종류 2 를 한/글은 `HTF` 로 쓴다(철자 그대로). 0 이면 속성을 쓰지 않는다.
 pub const TEXTART_ALIGN_NAMES: [&str; 5] = ["LEFT", "RIGHT", "CENTER", "FULL", "TABLE"];
 pub const TEXTART_FONT_TYPE_NAMES: [&str; 3] = ["", "TTF", "HTF"];

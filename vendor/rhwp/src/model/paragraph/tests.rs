@@ -477,7 +477,6 @@ fn split_publishes_fresh_rows_without_old_suffix_or_source_positions() {
         char_offsets: vec![0, 1, 2, 3],
         line_segs: vec![LineSeg::default(), LineSeg::default()],
         layout_only_fill_lines: 1,
-        source_line_seg_vertical_pos: Some(vec![10, 20]),
         ..Default::default()
     };
 
@@ -485,7 +484,6 @@ fn split_publishes_fresh_rows_without_old_suffix_or_source_positions() {
     assert_eq!(para.line_segs.len(), 1);
     assert_eq!(para.serializable_line_segs().len(), 1);
     assert_eq!(para.layout_only_fill_lines, 0);
-    assert!(para.source_line_seg_vertical_pos.is_none());
     assert_eq!(new_para.serializable_line_segs().len(), 1);
 }
 
@@ -731,7 +729,6 @@ fn merge_publishes_fresh_rows_without_old_suffix_or_source_positions() {
         char_offsets: vec![0, 1],
         line_segs: vec![LineSeg::default(), LineSeg::default()],
         layout_only_fill_lines: 1,
-        source_line_seg_vertical_pos: Some(vec![10, 20]),
         ..Default::default()
     };
     let second = Paragraph {
@@ -745,7 +742,6 @@ fn merge_publishes_fresh_rows_without_old_suffix_or_source_positions() {
     assert_eq!(first.line_segs.len(), 1);
     assert_eq!(first.serializable_line_segs().len(), 1);
     assert_eq!(first.layout_only_fill_lines, 0);
-    assert!(first.source_line_seg_vertical_pos.is_none());
 }
 
 #[test]
@@ -1758,7 +1754,7 @@ fn deleting_all_highlighted_text_drops_the_markpen_pair() {
 
 // [hwpx-cowork] 2026-12-15 문단 합치기 되돌리기 — '가나[새 번호]다라' 문단을 앞 문단에 합쳤다가 합친 자리에서 다시 가르면
 // [새 번호] 부호는 그 글(뒤 문단)과 함께 돌아가야 한다. 예전에는 '옮기는 개체'가 아니라 앞 문단 끝에 남았다
-// (한/글 2022 대조 codes_hangul_all p7 끝 Delete 뒤 되돌리기 — artifacts/caret-codes-20261215/save-cmp).
+// (한/글 2022 대조 codes_hangul_all p7 끝 Delete 뒤 되돌리기).
 #[test]
 fn test_merge_then_split_returns_code_after_split_point() {
     use crate::model::control::NewNumber;
@@ -1814,7 +1810,7 @@ fn test_split_keeps_code_before_split_point() {
 }
 
 // [hwpx-cowork] 2026-12-15 메모·누름틀 안 Enter(필드가 두 문단에 걸침) 뒤 합치면 다시 한 문단 안 필드다
-// (한/글 2022 대조 codes_hangul_all p7 메모 안·p11 빈 누름틀 안 Enter → Ctrl+Z — artifacts/caret-codes-20261215/save-cmp r5).
+// (한/글 2022 대조 codes_hangul_all p7 메모 안·p11 빈 누름틀 안 Enter → Ctrl+Z).
 fn split_field_pair(field_type: FieldType, front_text: &str, back_text: &str, end_at: usize) -> (Paragraph, Paragraph) {
     use crate::model::control::Field;
     let n = front_text.chars().count();
@@ -1833,7 +1829,7 @@ fn split_field_pair(field_type: FieldType, front_text: &str, back_text: &str, en
         char_count: m + 8 + 1,
         char_offsets: (0..m).map(|i| if (i as usize) < end_at { i } else { i + 8 }).collect(),
         char_shapes: vec![CharShapeRef { start_pos: 0, char_shape_id: 1 }],
-        orphan_field_ends: vec![OrphanFieldEnd { char_idx: end_at, begin_id_ref: 77, field_id: 78, begin_ctrl_id: 0, memo_index: 0 }],
+        orphan_field_ends: vec![OrphanFieldEnd { controls_before: None, char_idx: end_at, begin_id_ref: 77, field_id: 78, begin_ctrl_id: 0, memo_index: 0 }],
         ..Default::default()
     };
     (front, back)

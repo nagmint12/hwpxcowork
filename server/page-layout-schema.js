@@ -22,10 +22,18 @@ export const SectionOpSchemaV3 = SectionOpSchema.extend({
   fit,
   setup_from: sourceSection.optional().describe('예시 구역(HWP·HWPX 첨부 또는 묶음)의 용지·여백·쪽 번호 시작·머리말·꼬리말·바탕쪽·쪽 번호를 대상 구역에 한 번에 입힌다. 안쪽 section은 원본, 바깥은 대상이다.'),
 });
+// [hwpx-cowork] 2026-12-25 구역 나눔의 자리 — 문서에 있는 문단, 또는 이 요청이 넣는 문단(넣기를 모두 반영한 사본의 주소). 운영 실험 E4 여섯 건 가운데 다섯이 새로 쓴 부록 앞에서
+// 나누려고 사본 주소를 냈다가 거절됐다(기관 서식 지침도 '그 구역에 들 내용을 넣은 뒤 split_section' 이라고 한다). 설명은 read(view='guide', id='page') 의 꼴에 그대로 실린다
+export const SplitSectionOpSchema = z.object({ op: z.literal('split_section'), before_ref: z.string().regex(/^s\d+\/p[1-9]\d*$/)
+  .describe("이 문단부터 새 구역(그 구역의 용지·머리말은 뒤 op 의 section 번호로). 문서에 있는 본문 문단 주소, 또는 이 요청이 새로 넣는 문단이면 그 넣기를 모두 반영한 사본의 주소(read(view='text'|'pages', dry_run_id) 가 보여 준 주소) — 그때는 앞 제안들이 반영된 뒤에 나뉜다") }).strict();
+// late = 서버만 다는 표지(server/mcp2/ops.js prepareOps): before_ref 가 이 요청의 앞 제안들을 반영한 뒤의 주소다 — 제안이 기대는 상태(구역 구성·문단 수)를 그 시점의 것으로 적는다(engine/page-layout.js layoutOpsRefs)
+// via = 그 문단의 닻(2026-12-25(3) — engine/page-layout.js anchorLateSplits): anchor = 그 문단 앞쪽에서 가장 가까운, 지금 문서에 이미 있는 문단 · skip = 닻에서 그 문단까지의 거리 · near = 그 사이 글의 지문.
+// 닻은 대기 중에 보통 주소처럼 따라 옮겨지고(remapLayoutOps) 반영할 때 닻 + 거리로 그 문단을 다시 찾는다(resolveLateSplits) — 이것도 서버만 단다
+const SplitSectionStoredSchema = SplitSectionOpSchema.extend({ late: z.literal(true).optional(), via: z.object({ anchor: z.string().regex(/^s\d+\/p\d+$/), skip: z.number().int().min(0).max(1000000), near: z.string().max(64) }).strict().optional() }).strict();
 export const PageLayoutOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('paper'), section, fit, width_mm: z.number().min(40).max(1200).optional(), height_mm: z.number().min(40).max(1200).optional(), orientation: z.enum(['portrait', 'landscape']).optional(), margins: z.object(Object.fromEntries(['left', 'right', 'top', 'bottom', 'header', 'footer', 'gutter'].map(k => [k, z.number().min(0).max(300).optional()]))).strict().optional() }).strict(),
   SectionOpSchema,
-  z.object({ op: z.literal('split_section'), before_ref: z.string().regex(/^s\d+\/p[1-9]\d*$/) }).strict(),
+  SplitSectionOpSchema,
   z.object({ op: z.literal('merge_section'), section }).strict().describe('이 구역 뒤의 구역을 합친다. 앞 구역의 쪽 설정을 사용하며 뒤 구역의 머리말·꼬리말·쪽 번호 정의를 제거한다'),
   z.object({ op: z.enum(['header', 'footer']), section, apply_to: apply.optional(), text: text.optional(), style, clear: z.boolean().optional() }).strict(),
   z.object({ op: z.literal('page_number'), section, position: z.enum(['NONE', 'TOP_LEFT', 'TOP_CENTER', 'TOP_RIGHT', 'BOTTOM_LEFT', 'BOTTOM_CENTER', 'BOTTOM_RIGHT', 'OUTSIDE_TOP', 'OUTSIDE_BOTTOM', 'INSIDE_TOP', 'INSIDE_BOTTOM']).optional(), format: z.enum(['DIGIT', 'CIRCLED_DIGIT', 'ROMAN_CAPITAL', 'ROMAN_SMALL', 'LATIN_CAPITAL', 'LATIN_SMALL']).optional(), side_char: z.string().max(1).optional(), start: z.number().int().min(0).max(65535).optional(), clear: z.boolean().optional() }).strict(),
@@ -87,7 +95,7 @@ export const StylesOpSchemaV3 = StylesOpSchema.extend({
 export const RestyleOpSchema = z.object({
   op: z.literal('restyle'),
   at: z.array(z.union([z.string().min(1).max(200), tableTarget, styleTarget])).min(1).max(5000),
-  style: styleName.optional(), char: CharFormatSchema.optional(), paragraph: ParagraphFormatSchema.extend({ tabs: styleParagraphFields.tabs, pageBreakBefore: z.boolean().optional() }).strict().optional(),   // [hwpx-cowork] 2026-12-10 문단 서식의 탭·쪽 나눔(본문 문단 — formatParagraphs)
+  style: styleName.optional(), char: CharFormatSchema.optional(), paragraph: ParagraphFormatSchema.extend({ tabs: styleParagraphFields.tabs, pageBreakBefore: z.boolean().optional() }).strict().optional(),   // [hwpx-cowork] 2026-12-10 문단 서식의 탭·쪽 나눔(본문 문단 — formatParagraphs) — server/format-schema.js ParagraphFormatSchemaV2 와 같은 칸(한쪽에만 더하면 범위 대상의 저장이 꼴 오류로 멈춘다)
   // [hwpx-cowork] 2026-12-10 쪽 맞추기 조이기(v3 op tighten 의 안쪽 꼴 — engine/formatting.js tightenParagraphs): 문단마다 기준에서 허용 범위 안으로
   tighten: z.object({ line: z.number().min(1).max(500).optional(), lineDown: z.number().min(0).max(100).optional(), condense: z.number().int().min(90).max(100).optional() }).strict().optional(),
   keepLook: z.boolean().optional(),   // [hwpx-cowork] 2026-12-21 스타일 이름만(v3 format keep_look — engine/formatting.js formatParagraphs)
@@ -205,7 +213,7 @@ export const SkeletonOpSchema = z.object({
 // [hwpx-cowork] 2026-12-19 L1 영역 표지의 쪽 설정 기본 — 서버(server/mcp2/ops.js prepareOps)만 내는 안쪽 op(모델 입력으로는 받지 않는다 — parseOps). engine/page-layout.js page_default
 const PageDefaultOpSchema = z.object({ op: z.literal('page_default'), section: z.literal(0).optional(), attachment_id: z.string().min(1).max(100), resource: z.string().max(200).optional(),
   from: z.string().regex(/^s\d+\/p\d+$/), region: z.number().int().min(1).optional(), fit }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SectionOpSchema ? SectionOpSchemaV3 : o), ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema, PageDefaultOpSchema]);
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SectionOpSchema ? SectionOpSchemaV3 : o === SplitSectionOpSchema ? SplitSectionStoredSchema : o), ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema, PageDefaultOpSchema]);
 // [hwpx-cowork] 2026-12-03 기관 서식 skill 이 꺼졌을 때(기본 — server/agency-flag.js) 모델 입력의 꼴 검사(server/mcp2/ops.js parseOps) = 기능 전 꼴 그대로:
 // styles 의 import 는 'standard' 만·apply_now 없음, insert_document 는 after·attachment_id 만, table_like 없음
 const InsertDocumentOpSchemaBase = z.object({
@@ -213,7 +221,8 @@ const InsertDocumentOpSchemaBase = z.object({
   after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
   attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과)'),
 }).strict();
-export const StructureOpSchemaBase = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchemaBase, FigureEditOpSchema, CodeOpSchema, InsertCodedOpSchema]);
+export { SplitSectionStoredSchema };
+export const StructureOpSchemaBase = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SplitSectionOpSchema ? SplitSectionStoredSchema : o), ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchemaBase, FigureEditOpSchema, CodeOpSchema, InsertCodedOpSchema]);
 // [hwpx-cowork] 2026-12-04 직접 제안에서도 뼈대·외부 본보기 표의 후속 편집을 v3 표 편집과 같은 명세로 검사한다.
 export const normalizePageLayoutOps = ops => z.array(StructureOpSchema).min(1).max(200).parse(ops).map(op => {
   if (op.op === 'skeleton' && op.edits) return { ...op, edits: op.edits.map(e => ({ ...e, ops: normalizeTableOps(e.ops) })) };

@@ -235,7 +235,7 @@ impl MergedNoteRefill {
             _ => None,
         });
         let (ci, note) = notes.next()?;
-        if notes.next().is_some() || crate::renderer::stored_footnote_is_bodyless(note) {
+        if notes.next().is_some() {
             return None;
         }
         let marker_is_on_last_line = if para.line_segs.is_empty() {
@@ -423,9 +423,9 @@ impl MergedNoteRefill {
         } else {
             px_to_hwpunit(st.footnote_separator_overhead, dpi)
         };
-        // [hwpx-cowork] 2026-11-28 주석: 이 쪽에서 앞 각주가 쪼개져 나머지가 다음 쪽을 기다리면
+        // [hwpx-cowork] 2026-11-28: 이 쪽에서 앞 각주가 쪼개져 나머지가 다음 쪽을 기다리면
         // 이 각주도 넣지 않고 다음 쪽 대기.
-        if st.has_deferred_body_footnotes() || !st.deferred_next_page_footnotes.is_empty() {
+        if st.has_deferred_body_footnotes() || !st.deferred_next_page_footnotes.is_empty() || st.has_record_notes() {
             self.defer_whole(st, page, para_idx, control, note.number, content);
             return Ok(None);
         }

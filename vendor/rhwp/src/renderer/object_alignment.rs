@@ -18,38 +18,6 @@ use crate::renderer::hwpunit_to_px;
 #[path = "object_geometry/draw_frame.rs"]
 pub(crate) mod draw_frame;
 
-/// [hwpx-cowork] 2026-11-28 구조 정리 K5i( — occupied_box 차지 상자): 블록 표 빈 앵커 호스트
-/// (`typeset/table/block/computed_host_frame.rs` `resolve_with`)가 쓰는 표 상자(px, 단 상대). 옮기기 전 그 몸통의 식·더하는 차례
-/// 그대로(결과 그대로) — 2단계에서 `para_object_box_hu` 기록 `ObjectBox`)을 읽게 바꾼다.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ComputedHostTableBox {
-    /// 표 위끝 = 원점 + 표 앞 간격 + 세로 오프셋(부호 있음).
-    pub(crate) table_top: f64,
-    /// 흐름 끝 = 위끝 + 측정 높이 + 표 뒤 간격.
-    pub(crate) table_end: f64,
-    /// 바깥 상자 위끝 = 위끝 − 바깥 위 여백.
-    pub(crate) outer_box_top: f64,
-    /// 바깥 상자 아래끝 = 위끝 + 측정 높이 + 바깥 아래 여백.
-    pub(crate) outer_box_bottom: f64,
-}
-
-pub(crate) fn computed_host_table_box(
-    table: &crate::model::table::Table,
-    origin: f64,
-    spacing_before: f64,
-    effective_height: f64,
-    spacing_after: f64,
-    dpi: f64,
-) -> ComputedHostTableBox {
-    let table_top = origin
-        + spacing_before
-        + hwpunit_to_px(crate::renderer::float_placement::signed_hwpunit(table.common.vertical_offset), dpi);
-    let table_end = table_top + effective_height + spacing_after;
-    let outer_box_top = table_top - hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
-    let outer_box_bottom = table_top + effective_height + hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi);
-    ComputedHostTableBox { table_top, table_end, outer_box_top, outer_box_bottom }
-}
-
 /// 상자 둘레 네 변(px).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Sides {
@@ -159,26 +127,6 @@ impl OccupiedBox {
         Self::with_body(&b, width, height, dpi)
     }
 
-    /// 표: 조판한 크기(px) + 차지 상자 기록의 둘레 몫(표 바깥 여백 + 캡션). 표에는 그림 추가 몫이 없다.
-    pub(crate) fn table(
-        table: &crate::model::table::Table,
-        width: f64,
-        height: f64,
-        caption_height: f64,
-        dpi: f64,
-    ) -> Self {
-        let caption_hu = crate::renderer::px_to_hwpunit(caption_height, dpi);
-        let b = box_from_parts(
-            &table.common,
-            table_margins(table),
-            (0, 0),
-            table.caption.as_ref(),
-            Some(caption_hu),
-            (0, 0, 0, 0),
-            false,
-        );
-        Self::with_body(&b, width, height, dpi)
-    }
 }
 
 /// vertical_offset: 조판이 쓰는 세로 오프셋(HU). 글자처럼 아님 · 문단 기준 · 본문 제한 · 음수 · 호환 `extendVertLimitToPageMargins`
@@ -384,7 +332,7 @@ pub(crate) fn object_box_hu(
 /// 바깥 높이. 칸·글상자 흐름의 측정(`HeightMeasurer::non_inline_control_flow_height`)과 그리기 띠
 /// (`LayoutEngine::non_inline_control_flow_height_of` · 글상자 `hc_object_band` · 저장 앵커 `stored_head_float_pushdown_hu`)가 이 값
 /// 하나를 읽는다 — 종전에는 측정만 캡션을 세어(K11b) 행은 캡션만큼 컸는데 그리기는 글을 캡션 위에 놓았다(한/글 2022 재저장 실측
-/// `artifacts/codes-audit-20261202/5-anchor-caption.md` M2·M3·M6·M7). 기록 생산자가 받지 않는 개체(수식)는 sz + 바깥 여백.
+/// 앵커·캡션 시험지). 기록 생산자가 받지 않는 개체(수식)는 sz + 바깥 여백.
 pub(crate) fn object_flow_box_height_px(
     control: &crate::model::control::Control,
     common: &CommonObjAttr,

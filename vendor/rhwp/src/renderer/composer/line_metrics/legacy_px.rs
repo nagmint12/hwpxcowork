@@ -109,7 +109,7 @@ pub(crate) fn tac_object_stack_line_metrics_with_storage<S: crate::storage::Stor
     storage: &S,
 ) -> Result<Option<Vec<(f64, f64)>>, S::Error> {
     use crate::model::control::Control;
-    if !para_has_no_stored_line_segs(para) {
+    if !para.lines_are_built() {
         return Ok(None);
     }
     let objs: Vec<(f64, f64)> = storage.collect(para.controls.iter().filter_map(|c| {

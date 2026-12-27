@@ -1,7 +1,5 @@
-// [hwpx-cowork] 2026-12-20 H2-overflow — 좁은 칸 줄 바뀜(server/layout-worker.js cellWrapsOf → 서식 점검 넘침 갈래 cell_wrap, 막지 않는다) ·
-// 홀로 남은 제목: 다음 쪽 앞머리 빈 문단의 쪽 나눔(server/mcp2/page-facts.js orphanHeads lead).
-// 근거: 재시험 18·19(표지 기관명 '서울특별 / 시', 요건 표 좁은 첫 열 '입 / 지'·'권 / 리 / 관 / 계', 서명란 '㈜세이프엣 / 지' — 어느 점검에도 안 잡힘 ·
-// 장 간지 절 목록 끝 줄이 홀로 남은 제목으로 잡힘). 글은 모두 지어낸 것이다(실제 문서를 싣지 않는다)
+// [hwpx-cowork] 2026-12-20 H2-overflow — 좁은 칸 줄 바뀜(server/layout-worker.js cellWrapsOf → 서식 점검 넘침 갈래 cell_wrap, 막지 않는다).
+// 근거: 재시험 18·19(표지 기관명 '서울특별 / 시', 요건 표 좁은 첫 열 '입 / 지'·'권 / 리 / 관 / 계', 서명란 '㈜세이프엣 / 지' — 어느 점검에도 안 잡힘). 글은 모두 지어낸 것이다(실제 문서를 싣지 않는다)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { HwpxDoc } from '../engine/doc.js';
 import { containerFromBytesSync, docBytesSync } from '../engine/toc.js';
 import { LayoutChecker } from '../server/layout-check.js';
-import { orphanHeads } from '../server/mcp2/page-facts.js';
 import { addSparse, BLOCKING, checkLine } from '../server/format-check.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,7 +59,7 @@ test('addSparse: 좁은 칸 줄 바뀜은 넘침 갈래 항목 하나(막지 않
     { page: 0, ref: 's0/p3#t0', row: 3, col: 0, text: '권리관계', n: 4, lines: 4, most: 1, least: 1, widthMm: 6.5, sizePt: 10, kind: 'stack', fresh: true },
     { page: 4, ref: 's0/p9#t0', row: 0, col: 1, text: '서울특별시', n: 5, lines: 2, most: 4, least: 1, widthMm: 40.1, sizePt: 23, kind: 'split' },
   ];
-  const out = addSparse(base, [], [], cells);
+  const out = addSparse(base, [], cells);
   const items = out.items.filter((x) => x.kind === 'cell_wrap');
   assert.equal(items.length, 1);
   assert.equal(items[0].group, 'overflow'); assert.equal(items[0].count, 3); assert.deepEqual(items[0].refs, ['s0/p3#t0', 's0/p9#t0']); assert.equal(items[0].fresh, true);
@@ -71,44 +68,8 @@ test('addSparse: 좁은 칸 줄 바뀜은 넘침 갈래 항목 하나(막지 않
   assert.equal(BLOCKING.has('cell_wrap'), false);
   assert.equal(out.counts.overflow, 1); assert.equal(out.blocking, 0);
   assert.match(checkLine(out), /^넘침 1\(좁은 칸에서 글이 한두 자씩 갈려 줄이 바뀐 칸 3곳\(표 2개\)\)/);
-  assert.equal(addSparse(base, [], [], []), base, '없으면 그대로');
-  assert.equal(addSparse(base, [], [], cells.map(({ fresh, ...c }) => c)).items[0].fresh, undefined);
-});
-
-// pageSlice 꼴: 쪽 0 끝에 한 줄 제목 L(구역 0 문단 5), 쪽 1 = 빈 문단(6) 다음 글(7)
-const runAt = (sec, para, y, text) => ({ secIdx: sec, paraIdx: para, parentParaIdx: null, x: 10, y, h: 10, text });
-function pages() {
-  const p0 = { paras: [[0, 4, 0], [0, 5, 0]], content: new Set(['0/4', '0/5']), body: [runAt(0, 4, 10, '앞 글'), runAt(0, 5, 900, '3. 가상 역할')] };
-  const p1 = { paras: [[0, 6, 0], [0, 7, 0]], content: new Set(['0/7']), body: [runAt(0, 6, 10, ''), runAt(0, 7, 30, '본문 글')] };
-  return [p0, p1];
-}
-test('orphanHeads: 다음 쪽 앞머리 빈 문단이 쪽 나눔이면 세지 않는다 · 아니면 센다(lead 에 그 문단들)', () => {
-  const h = orphanHeads(pages());
-  assert.equal(h.length, 1); assert.deepEqual(h[0].lead, [6, 7]);
-  assert.equal(orphanHeads(pages(), (s, p) => (p === 6 ? { pageBreakBefore: true } : null)).length, 0, '빈 문단의 앞에서 쪽 나눔');
-  assert.equal(orphanHeads(pages(), (s, p) => (p === 7 ? { pageBreakBefore: true } : null)).length, 0, '다음 글의 쪽 나눔(예전 셈)');
-});
-
-test('작업자: 제목 뒤 빈 문단에 쪽 나누기(pageBreak="1")가 있고 글은 그 뒤 → heads 없음(운영 판은 1개 — 오탐)', { timeout: 120000 }, async () => {
-  const mk = (brk) => {
-    const doc = blank();
-    const lines = Array.from({ length: 34 }, (_, i) => `가상 본문 한 줄 ${i + 1}`);
-    doc.insertFinalParagraphsAfter(0, 0, [...lines, '3. 가상 기관별 역할', '', '가상 다음 장 본문']); fin(doc);
-    if (brk) {
-      const x = doc.sections[0].xml; const rec = doc.sections[0].bodyParas[36];
-      const head = x.slice(rec.start, x.indexOf('>', rec.start) + 1);
-      doc.sections[0].load(x.slice(0, rec.start) + head.replace(/\spageBreak="0"/, ' pageBreak="1"') + x.slice(rec.start + head.length));
-    }
-    return new Uint8Array(docBytesSync(fin(doc)));
-  };
-  const lc = new LayoutChecker();
-  try {
-    const r = await lc.estimate([{ bytes: mk(true) }], { sparseBelow: 0.15, waitMs: 60000 });
-    assert.equal(r.ok, true, JSON.stringify(r));
-    const [brk] = r.results;
-    assert.ok(brk.pages >= 2, JSON.stringify(brk));
-    assert.equal(brk.heads, undefined, `빈 문단의 쪽 나누기 = 서식이 정한 새 쪽: ${JSON.stringify(brk.heads)}`);
-  } finally { await lc.stop(); }
+  assert.equal(addSparse(base, [], []), base, '없으면 그대로');
+  assert.equal(addSparse(base, [], cells.map(({ fresh, ...c }) => c)).items[0].fresh, undefined);
 });
 
 test('영수증: dry_run 서식 점검에 좁은 칸 줄 바뀜(넘침, 막지 않음) · 이 요청이 새로 만든 칸은 fresh · 지금 문서에 있던 칸은 fresh 아님', { timeout: 180000 }, async (t) => {

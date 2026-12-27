@@ -8,8 +8,7 @@ use super::metrics::FormattedParagraph;
 use crate::model::{
     compatibility::FlowOptions,
     control::Control,
-    page::{ColumnDirection, ColumnType},
-    paragraph::{ColumnBreakType, LineSeg, Paragraph},
+    paragraph::Paragraph,
     style::{HeadType, LineSpacingType},
 };
 use crate::renderer::{
@@ -208,43 +207,12 @@ pub(crate) fn line_cell(rule: LineGridRule, line: LineGridLine) -> LineCell {
 
 // [hwpx-cowork] 2026-11-28 단 K7(결과 그대로): `is_plain_column_text` 는 단 다시 채우기 쪽
 // `typeset/section/column_text.rs` 로 옮겼다(몸통 그대로). 옛 이름은 이 다시 내보내기가 살린다.
-pub(in crate::renderer::typeset) use crate::renderer::typeset::section::column_text::is_plain_column_text;
-
-pub(in crate::renderer::typeset) fn has_equal_newspaper_columns(paragraphs: &[Paragraph]) -> bool {
-    paragraphs.iter().rev().find_map(|para| {
-        para.controls.iter().find_map(|control| match control {
-            Control::ColumnDef(def) => Some(def),
-            _ => None,
-        })
-    }).is_some_and(|def| {
-        def.column_count == 2
-            && def.column_type == ColumnType::Normal
-            && def.same_width
-            && def.direction == ColumnDirection::LeftToRight
-    })
-}
 
 pub(in crate::renderer::typeset) fn at_height<S: Storage>(
     st: &TypesetState,
     current_height: f64,
-    newspaper: bool,
     natural: &FormattedParagraph,
     para: &Paragraph,
-    paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    storage: &S,
-) -> Result<Option<FormattedParagraph>, S::Error> {
-    at_height_with_following(st, current_height, newspaper, natural, para, None, paragraphs, styles, dpi, storage)
-}
-
-pub(super) fn at_height_with_following<S: Storage>(
-    st: &TypesetState,
-    current_height: f64,
-    newspaper: bool,
-    natural: &FormattedParagraph,
-    para: &Paragraph,
-    following: Option<&Paragraph>,
     paragraphs: &[Paragraph],
     styles: &ResolvedStyleSet,
     dpi: f64,
@@ -260,41 +228,20 @@ pub(super) fn at_height_with_following<S: Storage>(
     let rule = LineGridRule::for_paragraph(step, styles.flow_options, Some(style));
     let hu = |px: f64| crate::renderer::px_to_hwpunit(px, dpi);
     if rule.grid <= 0
-        || (st.col_count != 1 && !newspaper)
+        || st.col_count != 1
         || !matches!(style.head_type, HeadType::None)
         || st.current_endnote_flow
         || st.wrap_around_cs >= 0
-        || natural.square_host_plan.is_some()
-        || natural.host_composition.is_some()
         || natural.tac_outer_margin_v_px != 0.0
     {
         return Ok(None);
     }
-    // [hwpx-cowork] X1: the line-grid rule consumes the formatter's
-    // natural rows. A trusted saved ladder can also certify their pitch.
-    let uses_stored_lines = !para.has_no_stored_line_segs()
-        && !natural.stored_ladder_is_filler
+    // [hwpx-cowork] consumes the formatter's natural rows. 2026-12-27: 저장된 세로 위치로 칸을 확인하지 않는다 — 한/글은 그 자리를 읽지 않고 줄마다 칸을 센다(시험지 `b2_grid` 를 다시 저장한 것:
+    // 구역 첫 문단이 1,980 만 나아가 떠 있는 표가 450 위에 섰다).
+    let uses_stored_lines = !para.lines_are_built()
         && (0..para.line_segs.len()).all(|i| {
             !crate::renderer::composer::line_metrics_regenerated(para, i)
         });
-    // Compare across paragraph boundaries only when the next origin has no
-    // spacing or grid alignment of its own. Line ownership stays with the
-    // formatter in both cases.
-    let saved_successor = following.and_then(|next| {
-        let first = next.line_segs.first()?;
-        let last = para.line_segs.last()?;
-        let next_style = styles.para_styles.get(next.para_shape_id as usize)?;
-        (uses_stored_lines
-            && next.column_type == ColumnBreakType::None
-            && natural.spacing_after == 0.0 && next_style.spacing_before == 0.0
-            && (rule.base_on_grid || !next_style.snap_to_line_grid)
-            && !crate::renderer::composer::line_metrics_regenerated(next, 0)
-            && first.vertical_pos > last.vertical_pos
-            && first.column_start == last.column_start
-            && first.segment_width == last.segment_width)
-            .then_some(first)
-    });
-
     let mut paint = match &natural.computed_paragraph {
         Some(c) => crate::storage::try_clone(c, storage)?,
         None => crate::renderer::composer::compose_paragraph_in_context_with_storage(
@@ -320,46 +267,12 @@ pub(super) fn at_height_with_following<S: Storage>(
     let mut spacings = storage.vec(paint.lines.len())?;
     let mut extras = storage.vec(paint.lines.len())?;
     let mut advance = 0.0;
-    let mut confirmed_grid_pitch = false;
-    for (index, line) in paint.lines.iter_mut().enumerate() {
-        // [hwpx-cowork] 2026-11-26 R6C: 줄마다 줄 간격·격자 계산 한 식(`line_cell`) — 본체·칸·줄 위 덧붙임.
+    for line in &mut paint.lines {
+        // [hwpx-cowork] 2026-11-26: 줄마다 한 식(`line_cell`) — 본체·칸·줄 위 덧붙임.
         let cell = line_cell(
             rule,
             LineGridLine::of_style(line.line_height, line.line_spacing, line.baseline_distance, style, dpi),
         );
-        if uses_stored_lines {
-            // [hwpx-cowork] X1: 한/글 2022 재저장본에서 격자 줄 칸은
-            // 같은 쪽 저장 vertpos의 차이에 남는다(x1storedgrid-resaved_hangul.json).
-            // 원본 글 위치와 메트릭, 인접한 줄 기록이 맞을 때만 본문에 적용한다.
-            let seg = &para.line_segs[index];
-            let shape_flags = LineSeg::TAG_SINGLE_SEGMENT_LINE
-                | LineSeg::TAG_EMPTY_SEGMENT
-                | LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-            let text_start = para.line_seg_text_start(index);
-            if seg.tag & shape_flags != LineSeg::TAG_SINGLE_SEGMENT_LINE
-                || seg.column_start != 0
-                || seg.segment_width <= 0
-                || seg.line_height != line.line_height
-                || seg.line_spacing != line.line_spacing
-                || seg.baseline_distance != line.baseline_distance
-                || line.char_start != para.char_offsets.partition_point(|&pos| pos < text_start)
-            {
-                return Ok(None);
-            }
-            if let Some(next) = para.line_segs.get(index + 1).or(saved_successor) {
-                let at_flow_reset = if newspaper {
-                    next.vertical_pos < seg.vertical_pos
-                } else {
-                    next.vertical_pos == 0 && seg.vertical_pos != 0
-                };
-                if !at_flow_reset {
-                    if next.vertical_pos.checked_sub(seg.vertical_pos) != Some(cell.pitch) {
-                        return Ok(None);
-                    }
-                    confirmed_grid_pitch |= cell.pitch != seg.line_height.saturating_add(seg.line_spacing);
-                }
-            }
-        }
         heights.push(px(cell.body));
         spacings.push(px(cell.pitch - cell.body));
         // 한/글 저장 글높이 1100HU는 그대로이고, 180%의 다음 줄 위끝은 2400HU.
@@ -370,38 +283,20 @@ pub(super) fn at_height_with_following<S: Storage>(
     // [hwpx-cowork] 2026-11-26 R6C: 문단 위·아래 간격은 기본 갈래만 격자 배수로 올린다(둘째 갈래는 그대로).
     let snap_spacing = |v: i32| if rule.base_on_grid { v } else { ceil_grid(v) };
     let before = snap_spacing(hu(natural.spacing_before));
-    // [hwpx-cowork] X1: 줄은 띠 원점과 단 진행값을 합친 쪽 본문 격자로 올린다.
-    let origin = current_height + if newspaper { st.current_zone_y_offset } else { 0.0 };
-    // [hwpx-cowork] 2026-11-26 R6C: 첫 줄 위끝을 격자 배수로 올리는 것(G(앞 흐름 끝))은 기본 갈래만이다. 둘째 갈래(MS_WORD)는
+    // [hwpx-cowork] 2026-11-26 R6C: 첫 줄 위끝을 격자 배수로 올리는 것(카드 A-06 — G(앞 흐름 끝))은 기본 갈래만이다. 둘째 갈래(MS_WORD)는
     // 앞 흐름 끝 그대로 — 한/글 2022 값 r6cvposg: 고정 800 두 줄(끝 1600) 뒤 격자 비율 100 문단 첫 줄 vpos 1600(G 면 2400).
     let lead = if rule.base_on_grid {
         before
     } else {
-        hu(column_alignment(origin, step, dpi)).saturating_add(before)
+        hu(column_alignment(current_height, step, dpi)).saturating_add(before)
     };
-    if uses_stored_lines && !confirmed_grid_pitch
-        && !(newspaper && paint.lines.len() == 1
-            && para.line_segs[0].vertical_pos == hu(current_height).saturating_add(lead))
-    {
-        return Ok(None);
-    }
-    let (spacing_before, spacing_after) = if uses_stored_lines && !newspaper {
-        // 저장 문단의 앞뒤 간격은 본문 배치가 선택한 값을 그대로 사용한다.
-        (natural.spacing_before, natural.spacing_after)
-    } else {
-        (px(lead), px(snap_spacing(hu(natural.spacing_after))))
-    };
+    let (spacing_before, spacing_after) = (px(lead), px(snap_spacing(hu(natural.spacing_after))));
     paint.grid_spacing = Some((spacing_before, spacing_after));
     paint.line_top_extra = extras;
     let last_gap = *spacings.last().expect("nonempty grid lines");
     Ok(Some(FormattedParagraph {
-        stored_ladder_is_filler: false,
         exact_reflow_text_box: !uses_stored_lines || natural.exact_reflow_text_box,
         computed_paragraph: Some(paint),
-        tail_line_remaining_width: None,
-        computed_host_lines: None,
-        host_composition: None,
-        square_host_plan: None,
         total_height: spacing_before + advance + spacing_after,
         line_heights: heights,
         line_spacings: spacings,

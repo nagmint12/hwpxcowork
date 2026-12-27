@@ -29,19 +29,6 @@ impl<'a> RowEnding<'a> {
     }
 }
 
-/// 분배 폭은 글리프 크기를 바꾸지 않고 뒤 상자의 원점을 전진시킨다.
-/// 문단 끝·작성 개행과 폭 부족으로 생긴 자동 줄바꿈을 구분한다.
-pub(super) fn gaps(
-    row: &[InlineFlowBox],
-    ending: RowEnding<'_>,
-    alignment: Alignment,
-    spare: f64,
-) -> Vec<f64> {
-    match gaps_with_storage(row, ending, alignment, spare, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
 pub(super) fn gaps_with_storage<S: crate::storage::Storage>(
     row: &[InlineFlowBox],
     ending: RowEnding<'_>,

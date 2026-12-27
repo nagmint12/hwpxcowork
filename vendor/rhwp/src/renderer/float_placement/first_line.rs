@@ -8,13 +8,4 @@ pub struct FloatPushedFirstLine {
     pub spacing_before: f64,
 }
 
-impl FloatPushedFirstLine {
-    pub(crate) fn spacing(spacing_before: f64) -> Self {
-        Self {
-            origin: None,
-            spacing_before,
-        }
-    }
-}
-
 crate::storage::clone_copy!(FloatPushedFirstLine);

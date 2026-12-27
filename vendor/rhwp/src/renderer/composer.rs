@@ -25,33 +25,26 @@ mod vertical_cell_lines;
 pub(crate) use inline_table_frame::{
     inline_table_needs_reflow_measurement, inline_table_needs_reflow_measurement_with_storage,
     inline_table_width_cache_is_stale, inline_table_width_cache_is_stale_with_storage,
-    measured_inline_table_whole_height, measured_reflow_inline_table,
-    measured_reflow_inline_table_with_storage, reflow_inline_table_heights, reflow_inline_table_heights_with_storage,
+    measured_inline_table_whole_height,
+    measured_reflow_inline_table_with_storage, reflow_inline_table_heights_with_storage,
     alias_reflow_tables, measure_tac_table_with_storage, reflow_table_memo_scope,
 };
 pub(crate) use nested_table_frames::{
-    recompose_cell_lines_with_nested_tables, recompose_cell_lines_with_nested_tables_with_storage,
+    recompose_cell_lines_with_nested_tables,
     table_cells_have_no_stored_lines,
 };
 pub(crate) use vertical_cell_lines::compose_vertical_cell_lines;
 mod inline_frame_admission;
-pub(crate) use inline_frame_admission::reflow_overfull_terminal_inline_table;
 mod inline_picture_metrics;
 mod resolved_fields;
 pub(crate) mod stored_margin_context;
 mod stored_marker_frames;
-mod stored_tac_host_frame;
 mod stored_word_tail;
 pub(crate) use inline_picture_metrics::{
     inline_picture_ascent_ratio, inline_picture_occupied_size_hu, inline_picture_size_hu,
 };
-pub(crate) use stored_tac_host_frame::stored_tac_host_frame;
-pub(crate) use stored_word_tail::{
-    project_current_body_box_rows, project_current_body_box_rows_with_storage,
-    project_current_marker_height_rows, project_current_marker_height_rows_with_storage,
-    project_current_source_program_rows, project_current_source_program_rows_with_storage,
-    project_current_source_program_rows_with_scratch, SourceProgramScratch,
-    project_stored_soft_wraps, project_stored_soft_wraps_with_storage,
+pub(crate) use stored_word_tail::{ project_current_body_box_rows_with_storage, project_current_marker_height_rows_with_storage,
+    project_current_source_program_rows_with_scratch, SourceProgramScratch, project_stored_soft_wraps_with_storage,
     projects_current_marker_geometry,
 };
 mod note_line_slots;
@@ -208,7 +201,7 @@ pub(crate) mod stored_row_projection;
 pub(crate) mod supplemental_clusters;
 
 /// 구성된 줄 (LineSeg 기반)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ComposedLine {
     /// 스타일별 텍스트 런 목록
@@ -392,7 +385,7 @@ pub(crate) use line_breaking::{
     bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, font_rise_and_fall, object_row_metrics, text_item_metrics,
     PictureTextMetrics,
     compute_line_spacing_hwp, condense_space_savings_px, object_row_line_spacing_hwp,
-    overflow_space_hang_limit, overflowing_space_cut, paragraph_font_size_px,
+    overflow_space_hang_limit, overflowing_space_cut,
 };
 
 mod picture_anchor_projection;
@@ -403,17 +396,15 @@ pub(crate) use line_breaking::{
     text_word_ranges,
     text_word_ranges_with_storage,
 };
-pub(crate) use line_breaking::host_line_drop; // [hwpx-cowork] 2026-11-28 줄 조각 K5h — computed_host_frame.rs 가 부름
-// [hwpx-cowork] 2026-11-28 줄 조각 K5k: 줄 짓기 들머리(`build_line::*`)·저장 줄 승인(`recut_stored_line`) — 단 채우기 코드가
-// 부를 이름(K5, 부르는 자리 바꾸기는 K5p).
+// [hwpx-cowork] 2026-11-28: 줄 짓기 들머리(`build_line::*`)·저장 줄 승인(`recut_stored_line`) — 단 채우기가
+// 부를 이름.
 #[allow(unused_imports)] // K5p 가 부르기 전까지 쓰는 곳 없음
 pub(crate) use line_breaking::{build_line, recut_stored_line};
 pub mod lineseg_compare;
 
 pub(crate) use line_breaking::{
-    control_owns_body_band, is_line_end_forbidden, is_line_start_forbidden,
-    layout_container_picture_band, layout_float_host_in_frame_with_storage, layout_paragraph_in_frame,
-    layout_paragraph_in_frame_with_storage, layout_picture_anchor_in_frame, layout_picture_band,
+    control_owns_body_band, is_line_start_forbidden,
+    layout_container_picture_band, layout_picture_anchor_in_frame, layout_picture_band,
     paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
     reflow_line_segs_after_cell_split, reflow_line_segs_after_cell_text_edit,
     reflow_line_segs_in_stored_section, restamp_indentation, row_is_carved_from_box,
@@ -427,9 +418,3 @@ mod re_sample_gen;
 #[cfg(test)]
 mod tests;
 
-/// 공유 프레임이 저장 수식 메트릭을 실제 부분 재조판하는 경로인지 판별한다.
-pub(crate) fn uses_remeasured_equation_frame(para: &Paragraph) -> bool {
-    line_breaking::remeasured_equation_start_row(para).is_some()
-        && line_breaking::supports_cached_body_frame_controls(para)
-        && !para.stored_text_partition_is_dirty()
-}

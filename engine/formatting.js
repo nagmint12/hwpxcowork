@@ -67,6 +67,8 @@ function id(value, name = '서식 ID') {
   return String(value);
 }
 
+/** [hwpx-cowork] 2026-12-25(9) 없앤 칸 keepWithNext 를 들고 있는 서식인가(12-25 17:07 판이 저장한 제안) — 그것만 들었으면 바꿀 것이 없는 반영으로 본다(오류로 막으면 같은 묶음의 다른 op 까지 반영되지 않는다) */
+export const hasGoneKey = (format) => !!format?.paragraph && typeof format.paragraph === 'object' && 'keepWithNext' in format.paragraph;
 /** 서버·엔진 공용 엄격 검증. range가 없는 순수 format 객체도 검증한다. */
 export function validateFormatSpec(spec) {
   keys(spec, ['start', 'end', 'char', 'paragraph', 'styleId', 'charPrId', 'paraPrId', 'expectedFingerprint'], '서식(format)', FORMAT_SHOWN);
@@ -92,6 +94,9 @@ export function validateFormatSpec(spec) {
       out.char.color = spec.char.color.toUpperCase();
     }
   }
+  // [hwpx-cowork] 2026-12-25(9) '다음 문단과 함께'(keepWithNext) 칸은 없앴다(사용자 결정). 12-25 17:07 판이 저장한 제안에 남은 값은 빼고 읽는다 — 새 입력은 server/format-schema.js 가 거절한다
+  const gone = hasGoneKey(spec);
+  if (gone) { const { keepWithNext: _was, ...paragraph } = spec.paragraph; spec = { ...spec, paragraph }; }
   if (spec.paragraph !== undefined) {
     keys(spec.paragraph, [...PARA_KEYS, ...Object.keys(styleParagraphFields)], '문단모양'); out.paragraph = { ...spec.paragraph };
     for (const [key, schema] of Object.entries(styleParagraphFields)) if (spec.paragraph[key] !== undefined) {
@@ -110,7 +115,7 @@ export function validateFormatSpec(spec) {
       out.paragraph.lineSpacing = { ...ls };
     }
   }
-  if (!['styleId', 'charPrId', 'paraPrId'].some(k => out[k] !== undefined) && !Object.keys(out.char || {}).length && !Object.keys(out.paragraph || {}).length) fail('FORMAT_SPEC', `적용할 서식이 없습니다 — styleId·char·paragraph 가운데 하나에 값을 주세요(받은 키: ${Object.keys(spec).join(', ') || '없음'})`);
+  if (!gone && !['styleId', 'charPrId', 'paraPrId'].some(k => out[k] !== undefined) && !Object.keys(out.char || {}).length && !Object.keys(out.paragraph || {}).length) fail('FORMAT_SPEC', `적용할 서식이 없습니다 — styleId·char·paragraph 가운데 하나에 값을 주세요(받은 키: ${Object.keys(spec).join(', ') || '없음'})`);
   return out;
 }
 
@@ -812,6 +817,15 @@ function paraVariant(header, baseId, patch = {}, modern = true, charId = '0', re
   return xml === src ? String(baseId) : header.addItem('paraProperties', 'paraPr', xml);
 }
 
+// 표준서식의 장·절 제목 스타일(아래 isTitleStyleName 이 쓴다)
+const STANDARD_HEADING_STYLES = ['&본문 1.', '&본문1)'];
+const isStandardHeadingStyle = (name) => STANDARD_HEADING_STYLES.includes(String(name ?? ''));
+// 제목 스타일 이름인가 — 이름에 '제목'·heading·title 이 든 문단 스타일(표·그림 제목, 차례·머리말 스타일은 아님)과 표준서식의 장·절. 좁게 잡는다: '개요 1~7'·개요 문단 모양·'본문 1' 같은 이름은
+// 번호 붙은 본문 줄로도 흔히 쓴다 — 그 뒤에 스타일 없이 넣은 문단은 전처럼 앞 문단 꼴을 잇는다(목록에 줄을 더하는 넣기). 쓰는 곳: engine/doc.js _shapeAfterHeading · server/mcp2/ops.js 의 영수증 알림
+const TITLE_STYLE_NAME = /제목|heading|title/i;
+const NOT_TITLE_STYLE_NAME = /표|그림|캡션|주석|단위|머리말|꼬리말|쪽|차례|목차/;
+export const isTitleStyleName = (name) => { const s = String(name ?? ''); return isStandardHeadingStyle(s) || (TITLE_STYLE_NAME.test(s) && !NOT_TITLE_STYLE_NAME.test(s)); };
+
 // [hwpx-cowork] 2026-11-18: 머리(header.xml)가 같으면 다시 훑지 않는다. 돌려주는 것은 부를 때마다 새 사본이다 — 받은 쪽이 목록을 고쳐도 다음 조회가 오염되지 않는다
 // (tests/formatting_engine.test.mjs '공개 목록 수정에 오염되지 않는다').
 // 문단 모양 301개·453KB 머리인 문서에서 한 번이 70ms 였고, 서식 제안 하나를 만들 때마다 두 번(스타일 번호 확인·사전 검사 사본) 불려
@@ -1156,6 +1170,7 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
   // [hwpx-cowork] 2026-12-21 keepLook: 문단 스타일 이름(styleIDRef)만 달고 문단·글자 모양은 그대로 — 차례에 모을 제목 표시처럼 보이는 꼴을 바꾸지 않을 때(v3 format keep_look)
   if (keepLook && (!paraStyle || styleChange || Object.keys(spec.char || {}).length || Object.keys(spec.paragraph || {}).length)) fail('FORMAT_SPEC', 'keepLook 은 문단 스타일 하나만 받습니다');
   const changesChar = !keepLook && (!!style || Object.keys(spec.char || {}).length > 0);
+  if (!changesPara && !changesChar && hasGoneKey(input)) return { changed: 0, total: new Set(refs).size };
   if (!changesPara && !changesChar) fail('FORMAT_SPEC', '바꿀 서식(스타일·글자모양·문단모양)이 없습니다');
   const modern = modernUnits(doc); const chars = new Map(); const paras = new Map();
   const styledChar = original => { const base = style?.charPrId ?? original; if (!chars.has(base)) chars.set(base, charVariant(header, base, spec.char)); return chars.get(base); };
@@ -1402,11 +1417,17 @@ const baseChar = (x) => { const t = /^<hh:charPr\b[^>]*>/.exec(x)?.[0] ?? ''; re
 // 글꼴 참조 번호 → 글꼴 이름(번호가 달라도 같은 이름이면 같은 글꼴 — 30쪽 공고문은 휴먼명조가 한글 목록의 14·15 두 자리에 있다)
 const namedFontRef = (header, xml) => xml.replace(/<hh:fontRef\b[^>]*\/>/, (tag) => tag.replace(/\b(hangul|latin|hanja|japanese|other|symbol|user)="([^"]*)"/g,
   (m, lang, id) => { const font = fontIndex(header).byLang.get(lang.toUpperCase())?.get(id); const face = font ? attrXml(font, 'face') : null; return face == null ? m : `${lang}="@${escapeAttr(face)}"`; }));
-export function sameShapeValues(header, kind, curId, styleId) {
+// [hwpx-cowork] 2026-12-25(6) flow:false = 문단 모양의 흐름 설정(다음 문단과 함께·문단 보호·외톨이 줄·문단 앞 쪽 나눔 — hh:breakSetting 의 네 값)은 견주지 않는다.
+// 보이는 꼴이 아니라 쪽이 넘어갈 때의 동작이다: 서식대로 켜진 '다음 문단과 함께'(표의 단위 줄 engine/captions-notes.js · 표준서식 틀의 장·절 제목 문단)를
+// 서식 점검이 '스타일과 다른 문단 모양을 덧줬다'로 세던 것(4·5차 운영 실험 20건 중 10건 — 모델 입력에는 그 값이 없다)
+const FLOW_ATTRS = /\b(keepWithNext|keepLines|widowOrphan|pageBreakBefore)="[^"]*"/g;
+const withoutFlow = (x) => x.replace(/<hh:breakSetting\b[^>]*>/g, (tag) => tag.replace(FLOW_ATTRS, '$1=""'));
+export function sameShapeValues(header, kind, curId, styleId, { flow = true } = {}) {
   if (curId == null || styleId == null) return false;
   if (String(curId) === String(styleId)) return true;
   const a = header.block(kind, curId); const b = header.block(kind, styleId); if (!a || !b) return false;
-  const A = bareShape(kind, a); const B = bareShape(kind, b);
+  const bare = (x) => (kind === 'paraPr' && !flow ? withoutFlow(bareShape(kind, x)) : bareShape(kind, x));
+  const A = bare(a); const B = bare(b);
   if (kind !== 'charPr') return A === B || tightenedPair(kind, A, B);
   const ca = namedFontRef(header, baseChar(A)); const cb = namedFontRef(header, baseChar(B));
   return ca === cb || tightenedPair(kind, ca, cb);

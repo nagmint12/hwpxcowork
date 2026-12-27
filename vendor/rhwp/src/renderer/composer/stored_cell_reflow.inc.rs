@@ -94,7 +94,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
             && (para.controls.is_empty()
                 || (!stored_geometry_policy.preserve_hwp3_origins
                     && line_breaking::supports_tac_table_band_frame_controls(para)))
-            && crate::renderer::para_has_no_stored_line_segs(para)
+            && para.lines_are_built()
         {
             let mut body = storage.clone_paragraph(para)?;
             body.replace_line_segs(Vec::new());
@@ -153,14 +153,14 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
             == 1;
         let frame_admits_controls = line_breaking::supports_cached_body_frame_controls(para)
         || inline_frame_admission::supports_uncached_inline_host(para)
-        || (crate::renderer::para_has_no_stored_line_segs(para)
+        || (para.lines_are_built()
             && line_breaking::supports_inline_form_frame_controls(para))
         || (justified_kopub_picture
             && para.controls.iter().all(|control| {
                 matches!(control, crate::model::control::Control::Picture(picture)
                     if picture.common.treat_as_char)
             }))
-        || (crate::renderer::para_has_no_stored_line_segs(para)
+        || (para.lines_are_built()
             && (known_square_band
                 || para
                     .controls
@@ -173,7 +173,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
             && line_breaking::supports_tac_table_band_frame_controls(para))
         // 저장 줄 없는 문단의 글앞/글뒤 표·그림·도형은 종이층에 놓여 줄 폭에 중립이다.
         // 개체 없는 저장 줄 없는 문단과 같이 실제 폭 프레임이 줄을 소유한다.
-        || (crate::renderer::para_has_no_stored_line_segs(para)
+        || (para.lines_are_built()
             && (line_breaking::supports_overlay_table_frame_controls(para)
                 || line_breaking::supports_overlay_shape_frame_controls(para)));
     if !paragraph_box.is_usable() || !frame_admits_controls {
@@ -216,7 +216,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
         let stale = stored_geometry_policy.requires_realign
             || (!para.layout_field_values.is_empty()
                 && (para.stored_text_partition_dirty
-                    || crate::renderer::para_has_no_stored_line_segs(para)))
+                    || para.lines_are_built()))
             || rejoinable_word_tail
             || (stored_rows_untrusted && !para.line_segs.is_empty())
             || stored_rows_are_stale_with_storage(composed, para, inner_width_px, styles, storage)?
@@ -261,7 +261,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
                 // cell sizing, including native HWP5 hosts admitted above.
                 let frame_table_heights;
                 let measured_inline_table_heights = if measured_inline_table_heights.is_empty()
-                    && crate::renderer::para_has_no_stored_line_segs(para)
+                    && para.lines_are_built()
                     && line_breaking::supports_tac_table_band_frame_controls(para)
                 {
                     frame_table_heights = reflow_inline_table_heights_with_storage(
@@ -313,7 +313,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
                 // 보존한 앞행의 탭만 남기고 재조판 줄은 현재 TabDef로 계산한다.
                 reconciled.tab_extended.truncate(preserved_tab_count);
                 let uncached_inline_frame = inline_frame_admission::supports_uncached_inline_host(para)
-                    || (crate::renderer::para_has_no_stored_line_segs(para)
+                    || (para.lines_are_built()
                         && line_breaking::supports_inline_form_frame_controls(para));
                 if rejoinable_word_tail || !measured_inline_table_heights.is_empty() || uncached_inline_frame {
                     for control in &mut reconciled.inline_controls {
@@ -327,7 +327,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
                         stored_partition: false,
                     }));
                 }
-                if crate::renderer::para_has_no_stored_line_segs(para) {
+                if para.lines_are_built() {
                     reconciled.horizontal_shaping = line_breaking::compose_horizontal_shaping_handoff(para, &reconciled, styles);
                 }
                 Some(reconciled)
@@ -456,7 +456,7 @@ pub(crate) fn probe_stored_row_disposition(
         && !para
             .line_segs
             .iter()
-            .all(|segment| segment.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+            .all(|segment| segment.is_built());
     if !has_authoritative_rows {
         return StoredRowProbeDisposition::NotApplicable;
     }
@@ -507,21 +507,6 @@ pub(crate) fn probe_stored_row_disposition(
         Some(line_breaking::StoredRowResolution::Stored) => StoredRowProbeDisposition::Admitted,
         Some(line_breaking::StoredRowResolution::Reflowed) => StoredRowProbeDisposition::Rejected,
         None => StoredRowProbeDisposition::Unmodelled,
-    }
-}
-
-/// Project context-resolved source runs onto Frame-computed line boundaries.
-///
-/// Header/footer fields and other model-one/display-many runs keep the marker in
-/// `text` and the rendered value in `display_text`. Re-composing from `Paragraph`
-/// alone cannot recreate document context such as the current filename or page
-/// number, so a strict Frame reflow owns only the partition and row metrics; it
-/// must not erase the already-resolved run payload.
-fn preserve_context_resolved_runs(source: &ComposedParagraph, reflowed: &mut ComposedParagraph) {
-    match preserve_context_resolved_runs_with_storage(source, reflowed, &crate::storage::Unbounded)
-    {
-        Ok(value) => value,
-        Err(never) => match never {},
     }
 }
 
@@ -745,7 +730,7 @@ pub(crate) fn recompose_cell_lines_in_frame_with_storage<S: crate::storage::Stor
             && para
                 .line_segs
                 .iter()
-                .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+                .all(|seg| seg.is_built());
         let has_authoritative_line_segs = !para.line_segs.is_empty() && !has_synthetic_line_segs;
         if para.line_segs.len() >= 2
             && has_synthetic_line_segs
@@ -764,7 +749,7 @@ pub(crate) fn recompose_cell_lines_in_frame_with_storage<S: crate::storage::Stor
         // 생겨(`reflow_zero_height_sections`) 이 갈래를 타지 않으므로 칸 안 표(깊이 ≥ 1)에서만 드러났다.
         // 한/글 2022 재저장(시험지 `scripts/layout-probe-sets/cellpic.mjs`): 깊이 1 표의 그림 문단 줄 vertsize 1329
         // (= 그림 1046 + 바깥 아래 여백 283), 글 줄 vertpos 2209, 표 sz 3591, 바깥 표 4439 — 본문 직속 같은 표(3591)와 같다.
-        let uncached_inline_host = crate::renderer::para_has_no_stored_line_segs(para)
+        let uncached_inline_host = para.lines_are_built()
             && (line_breaking::supports_inline_form_frame_controls(para)
                 || inline_frame_admission::supports_uncached_inline_host(para));
         if (composed.lines.is_empty() && !uncached_inline_host) || !cell_box.is_usable() {
@@ -966,181 +951,3 @@ pub(crate) fn cell_inner_text_width(cell_w: f64, pad_left: f64, pad_right: f64, 
     (cell_w - pad_left - pad_right).max(0.0)
 }
 
-pub(crate) fn shrunk_cell_horizontal_padding(
-    pad_left: f64,
-    pad_right: f64,
-    cell_w: f64,
-    // 칸의 글자 상자 높이(px). 줄바꿈 결과가 여기에 들어가면 여백을 깎지 않는다.
-    inner_height_px: f64,
-    composed_paras: &[ComposedParagraph],
-    paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    preserve_cell_padding: bool,
-    line_wrap_squeeze: bool,
-    stored_geometry_policy: crate::model::provenance::StoredGeometryPolicy,
-    dpi: f64,
-) -> (f64, f64) {
-    // 하한선을 먼저 적용한다. `preserve_cell_padding`(aim=true) 은 "저장된 안 여백을
-    // 임의로 깎지 않는다"는 뜻이지 "줄을 0 폭으로 만든다"는 뜻이 아니다 — 한/글은 aim 과
-    // 무관하게 하한선을 지킨다(셀보호2 는 aim=true 이고 남는 폭 283 인데 sw=1440).
-    let (pad_left, pad_right) = floored_cell_line_width_padding(pad_left, pad_right, cell_w, dpi);
-
-    if preserve_cell_padding {
-        return (pad_left, pad_right);
-    }
-
-    // [#6145] **"한 줄로 입력"(`lineWrap=SQUEEZE`) 칸은 안 여백을 깎지 않는다.**
-    //
-    // 이 규칙은 "글자가 넘치면 여백을 1px 까지 내주어 자리를 만든다"는 뜻인데, SQUEEZE
-    // 칸에서 한/글이 하는 일은 정반대다 — 여백은 그대로 두고 **자간을 줄여** 글자를
-    // 안쪽 폭에 밀어 넣는다. 156607916 6쪽 마지막 열이 그 예로, 저장 lineseg 가
-    // `horzsize=9340`(=93.40pt)를 못박아 두었는데도 여백을 깎아 97.56pt 를 내주는 바람에
-    // 자간이 덜 줄고 글자가 우측 괘선 밖 +0.69pt 로 나갔다(한/글은 −3.02pt 안쪽).
-    if line_wrap_squeeze {
-        return (pad_left, pad_right);
-    }
-
-    // [Task #617] 다중 줄(2 줄 이상) 단락이 line_segs 로 분배 완료된 경우,
-    // HWP 가 가용 폭에 맞춰 자간을 분배하고 줄바꿈을 확정한 상태이므로
-    // 자연 폭 추정으로 다시 깎으면 오버 페인팅. 단일 줄 셀(좁은 수치 셀
-    // 등에서 오버플로우 가능성 있음) 은 종전 휴리스틱으로 보호한다.
-    let any_multiline_distributed = paragraphs.iter().any(|p| p.line_segs.len() >= 2);
-    if !stored_geometry_policy.requires_realign && any_multiline_distributed {
-        return (pad_left, pad_right);
-    }
-
-    let mut max_line_w = 0.0f64;
-    for comp in composed_paras {
-        for line in &comp.lines {
-            let mut w = 0.0;
-            for run in &line.runs {
-                let mut ts = run.text_style(styles);
-                if let Some(overlap) = &run.char_overlap {
-                    w += super::char_overlap::advance(&run.text, overlap, &ts);
-                    continue;
-                }
-                // 자연 폭 측정: 음수 자간을 제거하여 글리프가 서로 겹치지 않는 최소 폭을 얻음
-                if ts.letter_spacing < 0.0 {
-                    ts.letter_spacing = 0.0;
-                }
-                // [Task #555] PUA 옛한글 변환 후 자모 시퀀스 폭 사용.
-                // (estimate_text_width 는 ts.ratio 를 자체 반영함.)
-                w += estimate_text_width(effective_text_for_metrics(run), &ts);
-            }
-            if w > max_line_w {
-                max_line_w = w;
-            }
-        }
-    }
-    let available = (cell_w - pad_left - pad_right).max(0.0);
-    // Task #347: estimate_text_width는 영어 본문(Times New Roman 등) 자연 폭을
-    // 5~15%까지 과대 추정할 수 있어, HWP가 이미 줄바꿈한 본문에서도
-    // padding 축소가 잘못 트리거됨. 15% 이내 초과는 정상으로 보고 미축소.
-    //
-    // [#7413] 이 사전 필터는 **그대로 둔다.** 아래 높이 판정이 "깎지 않아도 되는 칸"을
-    // 걸러내는 일을 하고, 이 필터를 함께 없애면 종전에 깎지 않던 칸까지 새로 깎게 되어
-    // 측정 범위 밖의 동작 확장이 된다(samples 전수 A/B: 변화 174 → 234).
-    let overflow_threshold = available * 1.15;
-    if max_line_w <= overflow_threshold || cell_w <= 2.0 {
-        return (pad_left, pad_right);
-    }
-
-    // [#7413] **줄바꿈으로 해결되는 문단은 깎지 않는다.**
-    //
-    // 종전 조건은 "자연 폭 > 가용 너비 × 1.15" 였다. 그건 "이 문단은 줄바꿈이 필요하다"는
-    // 뜻일 뿐이라, 줄바꿈해도 칸 높이에 들어가는 문단까지 전부 걸렸다. 1.15 는 Task #347 이
-    // 영문 자연 폭 과대 추정을 흡수하려고 둔 값이고 한/글 출력에서 나온 값이 아니다.
-    //
-    // 축소가 실제로 지탱하는 계약은 "칸 안 글자가 칸 밖으로 새지 않는다" 하나다(실측:
-    // 축소를 끄면 samples 전수에서 겹침이 4건 늘고, 그 넷이 전부 줄바꿈 결과가 행 높이를
-    // 넘는 자리다 — 20099369_yeongwol_forms 3쪽 칸 w=41.9/h=43.6 가 2줄 45px 를 요구,
-    // issue5169 12쪽 Cell5 h=59.2 가 4줄 80.3px, Cell51 h=29.4 가 2줄 46.7px).
-    //
-    // 그러므로 묻는 것을 바꾼다 — "줄바꿈한 결과가 칸 높이를 넘는가". 넘지 않으면 줄바꿈이
-    // 답이고 여백은 그대로 둔다. 정본 대조 가능한 10쪽(80168 3쪽·2022 국립국어원 3쪽·
-    // 156160455 1쪽)에서 종전 축소는 전부 한/글에서 멀어지게 하고 있었다.
-    if inner_height_px > 0.0 && available > 0.0 {
-        // 줄 수를 **추정하지 않고 실제로 센다.** `ceil(자연 폭 / 가용 폭)` 은 어절
-        // 줄바꿈이 줄 끝에 남기는 낭비를 반영하지 못해 낙관적이다(issue5169 `Cell5`:
-        // 추정 52.3px vs 실제 4줄 83.2px). 폭 판정을 통과한 칸에서만 도는 경로라
-        // 조합 비용은 그 칸들로 한정된다.
-        // 줄 메트릭의 원본 단위에서 합산한다. 매 줄을 실수로 환산해 더하면
-        // 정확히 들어가는 여러 문단도 누적 오차 때문에 넘침으로 바뀔 수 있다.
-        let mut wrapped_height_hu = 0i64;
-        let mut last_line_spacing_hu = 0i64;
-        let mut stored_fits_fewer_lines = false;
-        for (idx, para) in paragraphs.iter().enumerate() {
-            let mut comp = match composed_paras.get(idx) {
-                Some(c) => c.clone(),
-                None => compose_paragraph_in_context(para, styles),
-            };
-            recompose_cell_lines_in_frame(
-                &mut comp,
-                para,
-                ParagraphBox::content_for_style(
-                    available,
-                    styles.para_styles.get(para.para_shape_id as usize),
-                    dpi,
-                ),
-                styles,
-                dpi,
-                stored_geometry_policy,
-            );
-            // [#7418] 유효한 저장 줄(비합성 LINE_SEG)이 재구성보다 적으면 저장 줄 수를 따른다.
-            // 재정렬 요청은 저장 줄 구성이 무효하다는 뜻이므로 이 증거를 수용하지 않는다.
-            // 이때 여백 유지 여부는 같은 정책으로 재구성한 실제 줄 높이에서 판단한다.
-            let stored_lines = para
-                .line_segs
-                .iter()
-                .filter(|seg| {
-                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                })
-                .count();
-            if !stored_geometry_policy.requires_realign
-                && stored_lines > 0
-                && comp.lines.len() > stored_lines
-            {
-                stored_fits_fewer_lines = true;
-            }
-            for line in &comp.lines {
-                // 실제 줄 피치는 `line_height + line_spacing` 이다. `line_height` 만
-                // 쓰면 줄간격이 빠져 높이를 과소평가한다(20099369 3쪽 칸: 1300 + 390
-                // = 1690 HWPUNIT = 22.53px, 렌더 실측 22.5px).
-                wrapped_height_hu += i64::from(line.line_height) + i64::from(line.line_spacing);
-                last_line_spacing_hu = i64::from(line.line_spacing);
-            }
-        }
-        // [#7418] 칸의 **마지막** 줄 뒤에는 이을 줄이 없어 그 줄간격은 칸을 채우지 않는다 —
-        // 행 높이 측정(`height_measurer`, 칸 마지막 줄의 말미 줄간격 제외)과 같은 규칙.
-        // 70833 pi=83 4행: 3줄 56.0(말미 5.33 포함) > 안높이 55.4 로 여백을 깎아 한/글보다
-        // 5.7px 왼쪽에서 시작하고 줄 끝이 달라졌다. 말미를 빼면 50.7 ≤ 55.4 다.
-        wrapped_height_hu -= last_line_spacing_hu.max(0);
-        let wrapped_height = wrapped_height_hu as f64 * dpi / crate::renderer::HWPUNIT_PER_INCH;
-        if std::env::var_os("RHWP_DIAG_SHRINK").is_some() {
-            println!(
-                "D_SHRINK cell_w={cell_w:.1} avail={available:.1} inner_h={inner_height_px:.15} wrapped_h={wrapped_height:.15} max_line_w={max_line_w:.1}"
-            );
-        }
-        // 줄 피치를 더하고 셀 여백을 빼면 같은 물리 높이가 인접한 f64 값으로 반올림될 수 있다.
-        // 표현 가능한 값 한 단계의 차이는 여백을 축소할 오버플로우가 아니라 연산 오차다.
-        if wrapped_height <= inner_height_px.next_up() && !stored_fits_fewer_lines {
-            return (pad_left, pad_right);
-        }
-    }
-    let min_pad = 1.0;
-    let total_pad = pad_left + pad_right;
-    let max_reducible = (total_pad - 2.0 * min_pad).max(0.0);
-    if max_reducible <= 0.0 {
-        return (pad_left, pad_right);
-    }
-    let deficit = max_line_w - available;
-    let reduction = deficit.min(max_reducible);
-    let new_total = total_pad - reduction;
-    let new_left = if total_pad > 0.0 {
-        pad_left * new_total / total_pad
-    } else {
-        new_total / 2.0
-    };
-    let new_right = new_total - new_left;
-    (new_left, new_right)
-}

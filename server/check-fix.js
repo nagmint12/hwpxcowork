@@ -1,5 +1,5 @@
-// [hwpx-cowork] 2026-12-22 서식 점검의 고침을 그대로 낼 수 있는 꼴(edit 의 patch·ops)로 — 근거: 기관 서식 작성 기록에서 바로 낼 patch 가 함께 온 알림
-// (쪽 끝에 홀로 남은 제목)은 대부분 고쳐졌고, 글로만 온 알림(좁은 칸 줄 바뀜·배경 그림 칸)은 대부분 남았다.
+// [hwpx-cowork] 2026-12-22 서식 점검의 고침을 그대로 낼 수 있는 꼴(edit 의 patch·ops)로 — 근거: 기관 서식 작성 기록에서 바로 낼 patch 가 함께 온 알림은
+// 대부분 고쳐졌고, 글로만 온 알림(좁은 칸 줄 바뀜·배경 그림 칸)은 대부분 남았다.
 // 차례: 점검 항목(모두 반영한 사본의 주소) → 그 표의 출처(이번 호출의 새 표 · 예시에서 넣은 표 · 문서에 있던 표) → 조판 작업자가 후보를 재고 한데 모아 확인
 // (server/check-fix-layout.js) → 확인된 것만 출처의 주소로 옮겨 patch 하나(또는 지금 문서의 op)로.
 //  · 이번 호출의 새 표(table op)      {op:i, append:{edits:[표 고치기 op…]}} — 칸 너비만(새 표의 칸 글 모양은 그 op 로 줄 길이 없다)
@@ -175,8 +175,8 @@ export async function planCheckFixes(service, id, { bytes, meta, wraps = [], img
   for (const [k, t] of targets) { const f = d.facts[k]; if (!f || fixed.has(k)) continue; if (t.kind === 'cell_wrap' && f.fits) Object.assign(t.x, { fits: f.fits, ...(f.fits90 > f.fits ? { fits90: f.fits90 } : {}) }); if (t.kind === 'img_box' && f.cut) Object.assign(t.x, { cut: f.cut, cutChars: f.cutChars }); }
   // 기억에 남는 것(dry_run 항목)은 표·문서를 붙잡지 않게 출처의 이름만
   for (const [k, t] of targets) targets.set(k, { kind: t.kind, ref: t.ref ?? null, o: t.o ? { kind: t.o.kind, group: t.o.group, op: t.o.op ?? null, key: t.o.key, ...(t.o.cols ? { cols: t.o.cols, sized: t.o.sized } : {}), call: t.o.call ? { id: t.o.call.id } : null } : null });
-  const heads = new Set((shown?.heads || []).map((h) => h.text)); const thin = new Set((shown?.sparseSig || []).map(([, g]) => g));
-  return { version, fixes: d.fixes, facts: d.facts, targets, pages: d.after?.pages ?? null, newHeads: (d.after?.heads || []).filter((h) => !heads.has(h.text)), newSparse: (d.after?.sparse || []).filter(([, g]) => !thin.has(g)).map(([p]) => p), partial: !!d.after?.partial, tries: d.tries, ms: Date.now() - t0, layoutMs: d.ms };
+  const thin = new Set((shown?.sparseSig || []).map(([, g]) => g));
+  return { version, fixes: d.fixes, facts: d.facts, targets, pages: d.after?.pages ?? null, newSparse: (d.after?.sparse || []).filter(([, g]) => !thin.has(g)).map(([p]) => p), partial: !!d.after?.partial, tries: d.tries, ms: Date.now() - t0, layoutMs: d.ms };
 }
 
 /** 지금 문서의 주소를 받을 AI 가 읽은 판의 주소로 바꾼 계획(그 판에 없던 문단의 고침은 뺀다 — server/format-check-service.js _refsBack). 기억해 둔 계획은 그대로 둔다 */
@@ -244,9 +244,8 @@ export function checkFixField(plan, { dryRunId = null, saved = false, limits = R
   const direct = !!p.ops && (saved || !dryRunId); const id = p.id || dryRunId; if (!direct && !id) return null;
   const send = direct ? 'edit({ops})' : `edit({dry_run_id:'${id}', patch})`;
   const redo = saved && !direct ? '(저장한 대기 제안을 거두고 고친 것으로 다시 낸다)' : '';
-  const heads = plan.newHeads.length ? ` · 이 고침 뒤 ${plan.newHeads.slice(0, 2).map((h) => `${h.page}쪽 끝에 제목 「${h.text}」이 홀로 남는다`).join(', ')}` : '';
   const thin = plan.newSparse.length ? ` · 이 고침 뒤 ${plan.newSparse.slice(0, 3).join('·')}쪽이 거의 빈다` : '';
   const more = p.more ? ` · ${p.more}곳 더 — 모두는 read(view='check'${id ? `, dry_run_id='${id}'` : ''}) 의 check_fix` : '';
   return { ...(direct ? { ops: p.ops } : { ...(id !== dryRunId || view ? { dry_run_id: id } : {}), patch: p.patch }),
-    note: `${what}이 풀리는 고침(${how}${used.some((f) => f.op === 'text') ? '' : ', 글은 그대로'})${used.some((f) => f.op !== 'text') ? ` — 모두 반영한 사본에 넣고 조판해 확인했다${plan.pages != null ? `(${plan.pages}쪽)` : ''}` : ''}. 그대로 내면 된다: ${send}${redo}, 내지 않아도 저장·완료에는 영향이 없다${heads}${thin}${more}` };
+    note: `${what}이 풀리는 고침(${how}${used.some((f) => f.op === 'text') ? '' : ', 글은 그대로'})${used.some((f) => f.op !== 'text') ? ` — 모두 반영한 사본에 넣고 조판해 확인했다${plan.pages != null ? `(${plan.pages}쪽)` : ''}` : ''}. 그대로 내면 된다: ${send}${redo}, 내지 않아도 저장·완료에는 영향이 없다${thin}${more}` };
 }

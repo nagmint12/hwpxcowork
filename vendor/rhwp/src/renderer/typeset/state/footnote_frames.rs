@@ -46,7 +46,6 @@ impl TypesetState {
         data.current_footnote_height = frame.height;
         data.is_first_footnote_on_page = frame.count == 0;
         data.current_page_has_footnote_separator = frame.separator;
-        data.current_footnote_body_bottom_reserved = false;
     }
 
     pub(in crate::renderer::typeset) fn add_scoped_footnote_height(

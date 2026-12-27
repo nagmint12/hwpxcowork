@@ -5,7 +5,7 @@
 //! 브라우저가 쓸 수 있는 형식은 HTML 이므로, 이 모델을 실으면 설치 없이 웹 → 한글 원본 붙여넣기가 된다.
 //!
 //! 키 이름·열거 순서·스케일은 정방향 모듈(`pack`·`fonts_charpr`·`parapr`·`body`)의 매핑을 그대로
-//! 뒤집었다. 정방향이 읽지 않는 키는 한글 2022 실측 표본(artifacts/clipboard-import-2026-10-28)의
+//! 뒤집었다. 정방향이 읽지 않는 키는 한글 2022 실측 표본의
 //! 기본값을 쓴다. 한글처럼 본문이 실제로 참조하는 서식 항목만 싣는다.
 
 use std::collections::{BTreeMap, HashMap};
@@ -196,7 +196,7 @@ const LINE_WIDTH: [&str; 16] = [
 ];
 // [hwpx-cowork] 2026-11-23 HWP5 무늬 번호 차례(2 = SLASH, 3 = BACK_SLASH — `model/style.rs SolidFill::pattern_from_hwp5`,
 // #8978 한/글 2022 실측). 문서모델도 같은 번호를 쓴다: 3 을 실어 보내면 한/글이 BACK_SLASH 로 받았다
-// (artifacts/clipboard-pure-20261123/runs/fills — 원본 SLASH 도형이 BACK_SLASH 로 붙던 원인).
+// (원본 SLASH 도형이 BACK_SLASH 로 붙던 원인).
 const HATCH_STYLE: [&str; 6] = ["HORIZONTAL", "VERTICAL", "SLASH", "BACK_SLASH", "CROSS", "CROSS_DIAGONAL"];
 const SLASH_TYPE: [&str; 5] =["NONE", "CENTER", "CENTER_BELOW", "CENTER_ABOVE", "ALL"];
 const CENTER_LINE: [&str; 4] = ["NONE", "CROSS", "VERTICAL", "HORIZONTAL"];
@@ -247,7 +247,7 @@ const E_OUTLINE: [&str; 3] = ["NORMAL", "OUTER", "INNER"];
 /// [hwpx-cowork] 2026-11-23 도형·글맵시 그림자 종류는 HWP5 번호 그대로(0 NONE, 1 PARELLEL_LEFTTOP …) —
 /// `model/shape/shadow.rs` 의 공식 이름 15종으로 읽는다. 종전 5종 표는 한/글 HWPX 철자(PARELLEL_*)를 몰라
 /// 그림자 있는 도형을 0(없음)으로 보냈다. 글맵시 실측: ShadowType 1 → PARELLEL_LEFTTOP, 2 → PARELLEL_RIGHTTOP
-/// (artifacts/clipboard-pure-20261123/textart-shadow).
+/// (한/글 2022 실측).
 fn shadow_kind(n: Node) -> i64 {
     i64::from(crate::model::shape::shadow::from_hwpx(attr(n, "type")))
 }
@@ -992,8 +992,9 @@ fn emit_sublist(cx: &mut Ctx, owner: &str, sub: Node, extra: Vec<(&str, J)>) -> 
         .with("td", i(ae(sub, "textDirection", &E_TEXTDIR, 0)))
         .with("lw", i(ae(sub, "lineWrap", &LINE_WRAP, 0)))
         .with("va", i(ae(sub, "vertAlign", &E_VALIGN, 0)))
-        .with("ll", s(match attr(sub, "linkListIDRef") { "0" | "" => "", v => v }))
-        .with("ln", s(match attr(sub, "linkListNextIDRef") { "0" | "" => "", v => v }));
+        // [hwpx-cowork] 2026-12-26 연결된 글상자의 번호는 그 파일 안에서만 뜻이 있어 클립보드에는 싣지 않는다(저장기가 0 만 적던 때와 같은 결과).
+        .with("ll", s(""))
+        .with("ln", s(""));
     for (k, v) in extra {
         head.set(k, v);
     }
@@ -1197,7 +1198,7 @@ fn emit_pic(cx: &mut Ctx, n: Node) -> Result<J, HwpError> {
 }
 
 /// [hwpx-cowork] 2026-11-23 그림 효과(그림자·네온·부드러운 가장자리·반사) — 한/글 2022 가 그림만 복사한 문서모델의
-/// `rc.ef` 꼴(artifacts/clipboard-pure-20261123/fx-ctrl9 — corpus/effects.hwpx 의 그림): 숫자는 HWPX 값 그대로,
+/// `rc.ef` 꼴(corpus/effects.hwpx 의 그림): 숫자는 HWPX 값 그대로,
 /// 열거는 OWPML 차례 번호(alignStyle TOP_LEFT 0 … BOTTOM_LEFT 6, shadow style OUTSIDE 0), 색은 `ec.rgb`.
 /// 종전에는 늘 빈 객체를 실어 웹 → 한/글 에서 효과가 모두 사라졌다.
 const E_EFFECT_ALIGN: [&str; 9] = ["TOP_LEFT", "TOP", "TOP_RIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOM_LEFT", "BOTTOM", "BOTTOM_RIGHT"];
@@ -1636,7 +1637,7 @@ fn emit_group(cx: &mut Ctx, n: Node) -> Result<J,HwpError> {
     // [hwpx-cowork] 2026-11-23 묶음 안 개체의 인스턴스 번호(ii)는 묶음 번호 다음부터 깊이 우선으로 매긴다.
     // 한/글 HWPX 의 자식은 id="0" 이라 `id − 0x3FFFFFFF` 로는 모두 같은 값(1)이 되고, 한/글은 같은 번호의
     // 자식들을 묶음 크기로 늘여 붙였다(시험 문서의 사각형·타원이 묶음 상자 전체로 커짐). 한/글 2022 가 같은
-    // 묶음만 복사한 문서모델은 자식 ii = 묶음 ii + 1, + 2 였다(artifacts/clipboard-pure-20261123/group-exp).
+    // 묶음만 복사한 문서모델은 자식 ii = 묶음 ii + 1, + 2 였다.
     let mut next = match &rc { J::Obj(items) => items.iter().find(|(k,_)| k=="ii").and_then(|(_,v)| if let J::Int(n)=v {Some(*n)} else {None}).unwrap_or(0), _ => 0 } + 1;
     renumber_group_components(&mut components, &mut next);
     rc.set("co",J::Arr(components));o.set("rc",rc);cx.cs[pos].1=o;
@@ -1680,7 +1681,7 @@ fn emit_equation(cx: &mut Ctx, n: Node) -> Result<J, HwpError> {
 
 /// [hwpx-cowork] 2026-11-23 차트 — 한/글 2022 복사본은 차트를 `ci = "$cht"` 개체로 싣고 본체는 차트 OLE 바이너리
 /// (`ch.bi`, 원본 `BinData/oleN.ole` 그대로)다. 미리보기(`ch.pi`)는 없어도 한/글이 OLE 로 차트를 다시 만든다
-/// (`artifacts/clipboard-pure-20261123/chartexp/nopi.hwpx` — Chart/chart1.xml·hp:switch 복원). 대체 OLE 가 없는 차트나
+/// (Chart/chart1.xml·hp:switch 복원). 대체 OLE 가 없는 차트나
 /// 차트가 아닌 OLE 는 문서모델 꼴을 모르므로 빼고 보고한다(None).
 const CI_CHART: i64 = 610_494_580; // b"$cht"
 
@@ -1950,7 +1951,7 @@ fn field_ci(ty: &str, fieldid: i64) -> i64 {
     // [hwpx-cowork] 2026-11-23 HWPX 의 type 철자는 밑줄이 있다(CLICK_HERE·DOC_DATE·USER_INFO·PRIVATE_INFO,
     // 요약은 스키마 철자 SUMMERY — `serializer/hwpx/field.rs field_type_str`). 종전 표는 밑줄 없는 철자만 알아
     // 누름틀이 `%unk` 로 실려 한/글이 붙여넣을 때 누름틀을 통째로 버렸다(시험 문서 docs/manuals/01 —
-    // `artifacts/clipboard-pure-20261123/fieldexp/ci.hwpx`: ci 만 `%clk` 로 고치면 한/글 2022 가 누름틀로 받는다).
+    // 한/글 2022 실측: ci 만 `%clk` 로 고치면 한/글 2022 가 누름틀로 받는다).
     let tag: &[u8; 4] = match ty {
         "MEMO" => b"%%me",
         "TABLEOFCONTENTS" | "TABLE_OF_CONTENTS" | "TOC" => b"%toc",
@@ -1976,7 +1977,7 @@ fn field_ci(ty: &str, fieldid: i64) -> i64 {
 fn field_end_ci(begin: i64) -> i64 {
     let low = begin & 0x00FF_FFFF;
     // [hwpx-cowork] 2026-11-23 한/글 2022 복사본에서 위 바이트 0x08 은 차례·계산식·요약(%toc·%fmu·%smr),
-    // 0 은 누름틀·하이퍼링크·메모였다(artifacts/clipboard-pure-20261123/runs/*/hancom 문서모델).
+    // 0 은 누름틀·하이퍼링크·메모였다(한/글 문서모델).
     if [b"%toc", b"%fmu", b"%smr"].iter().any(|t| begin == i64::from(u32::from_be_bytes(**t))) {
         0x0800_0000 | low
     } else {

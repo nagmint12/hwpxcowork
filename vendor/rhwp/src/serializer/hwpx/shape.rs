@@ -744,6 +744,10 @@ where
             crate::model::table::VerticalAlign::Bottom => "BOTTOM",
             crate::model::table::VerticalAlign::Top => "TOP",
         };
+        // [hwpx-cowork] 2026-12-26 연결된 글상자의 번호. 늘 0 을 적어 연결이 끊겼다 — 그 파일을 한/글로 열면 다음 상자의 글이 모두 앞 상자로 돌아온다. 본문 밖 목록을 켠 저장은 문서에서
+        // 정말 이어지는 번호를 따로 준다(`TextBox::saved_link` — 끊긴 것은 0).
+        let link = tb.saved_link.or_else(|| tb.list_link()).unwrap_or_default();
+        let (link_id, link_next) = (xml_value(storage, link.id)?, xml_value(storage, link.next)?);
 
         start_tag_attrs_with_storage(
             w,
@@ -753,8 +757,8 @@ where
                 ("textDirection", text_direction),
                 ("lineWrap", "BREAK"),
                 ("vertAlign", vert_align),
-                ("linkListIDRef", "0"),
-                ("linkListNextIDRef", "0"),
+                ("linkListIDRef", &link_id),
+                ("linkListNextIDRef", &link_next),
                 ("textWidth", "0"),
                 ("textHeight", "0"),
                 ("hasTextRef", "0"),

@@ -30,10 +30,6 @@ pub(crate) struct CellSpan {
     cells: Arc<[usize]>,
     /// 표 모양(행·열·칸 수) — 칸 번호가 같은 칸을 가리키는지 본다.
     shape: (u16, u16, usize),
-    /// 바꾼 마지막 행의 끝(마지막 행 + 행 병합).
-    end_row: usize,
-    /// 줄·높이·vpos 를 바꾸지 않는 서식(정렬만·밑줄·색 등).
-    neutral: bool,
     /// 번호·개요 문단 모양을 바꿀 수 있는 서식 — 처음 방문을 미루지 않는다(번호는 문서 전체에서 다시 센다).
     eager: bool,
 }
@@ -171,7 +167,7 @@ impl DocumentCore {
                 (false, numbering)
             }
         };
-        let span = CellSpan { section, para, control, cells: cells.into(), shape, end_row, neutral, eager };
+        let span = CellSpan { section, para, control, cells: cells.into(), shape, eager };
         let history = BodyFormat(Some(Arc::new(Mutex::new(RangeChange {
             start: (section, para, 0),
             end: (section, para, 0),
@@ -207,10 +203,6 @@ impl DocumentCore {
         // 이 명령의 칸 서식 이벤트는 표를 품은 문단 하나로 적는다(종전 칸 서식 이벤트의 문단 번호와 같다).
         let events = RangeEvents::default();
         self.range_event_log.push((self.event_log.len(), events.clone()));
-        // 바꾸기 전 쪽 나눔에서 씨앗을 잡는다 — 아직 아무 칸도 바꾸지 않았다.
-        let seed = (!span.eager)
-            .then(|| self.cell_format_seed(span.section, span.para, span.control, span.cells[0]))
-            .flatten();
         self.interactive_layout.ranges.push(RangePass {
             history: history.clone(),
             forward,
@@ -222,18 +214,13 @@ impl DocumentCore {
             cell_visited: Default::default(),
             cell_next: 0,
         });
-        if !seed.is_some_and(|seed| self.publish_cell_format_window(seed, span.neutral, span.end_row)) {
-            // 행 창 대상 표가 아니거나(중첩·여러 구역·검증 모드 등) 번호 문단 모양을 바꿀 수 있다 — 지금 모두 적용하고
-            // 종전처럼 구역 쪽 나눔(번호는 문서 전체에서 다시 센다).
-            self.finish_cell_range_passes();
-            if span.eager {
-                self.rebuild_resolved_styles();
-            }
-            self.mark_section_dirty_from(span.section, span.para);
-            self.paginate_if_needed();
-            return;
+        // 번호 문단 모양을 바꿀 수 있어 지금 모든 칸을 고치고 구역 쪽 나눔을 한다(번호는 문서 전체에서 다시 센다).
+        self.finish_cell_range_passes();
+        if span.eager {
+            self.rebuild_resolved_styles();
         }
-        self.prepare_format_page(focus);
+        self.mark_section_dirty_from(span.section, span.para);
+        self.paginate_if_needed();
     }
 
     /// 표 칸 범위 명령이 아직 방문하지 않은 칸이 있다.
@@ -252,7 +239,6 @@ impl DocumentCore {
     // [hwpx-cowork] 쪽 그림보다 캐럿·줄 조회가 먼저 올 수 있다. 요청 칸과 같은 쪽의
     // 미완 서식을 그림과 같이 적용한다. 다른 쪽의 칸은 여전히 처음 읽힐 때 처리한다.
     pub(crate) fn prepare_cell_geometry_at(&mut self, s: usize, p: usize, c: usize, cell: usize, cp: usize, offset: usize) {
-        self.prepare_column_cell(s, p, c, cell); // [hwpx-cowork] 열을 지운 뒤에는 앞쪽 변동까지 반영한 커서를 얻는다.
         if !self.cell_range_pending() {
             return;
         }
@@ -266,7 +252,7 @@ impl DocumentCore {
 
     // [hwpx-cowork] 경로형 조회에서도 칸 범위 명령을 소유한 맨 바깥 칸을 먼저 반영한다.
     pub(crate) fn prepare_cell_geometry_by_path(&mut self, s: usize, p: usize, path: &str, offset: usize) -> Result<(), HwpError> {
-        if self.cell_range_pending() || self.column_layout_pending() {
+        if self.cell_range_pending() {
             if let Some(&(control, cell, cp)) = Self::parse_cell_path(path)?.first() {
                 self.prepare_cell_geometry_at(s, p, control, cell, cp, offset);
             }
@@ -412,7 +398,7 @@ impl DocumentCore {
                         // [hwpx-cowork] 2026-12-10 한/글 2022 실측(셀 블록 진하게·글자 크기·장평 등):
                         // 빈 칸 문단도 글자 모양을 받는다(그 칸에 새로 쓰는 글이 그 모양). 종전에는
                         // 빈 문단을 건너뛰었다. 빈 문단의 범위 경계는 (0, 끝)이라 0..0 으로 맞는다.
-                        // 근거 artifacts/cell-block-hangul-20261210/compare-before.txt .
+                        // 근거: 한/글 2022 실측.
                         let old_spaces = stored_layout.then(|| SpaceStyleUsage::paragraph_ids(para));
                         let base_ids = para.char_shape_ids_in_range(0, len);
                         let before = self.document.doc_info.char_shapes.len();
@@ -596,18 +582,6 @@ impl DocumentCore {
             self.resolve_cells(s, p, c, 0..n);
         }
         self.interactive_layout.ranges.retain(|pass| pass.cell_span().is_none() || pass.cell_span_pending());
-    }
-
-    /// 쉬는 동안, 뒤쪽 잇기의 다음 창이 잴 행의 칸을 먼저 받는다 — 한 걸음이 칸 서식(칸마다 줄 다시 나눔)과 창 측정을 함께
-    /// 다 하지 않게 한다(1,000쪽 4열 표 글자 크기: 한 걸음 최대 60ms). 이번 걸음에 칸을 받았으면 true(측정은 다음 걸음).
-    /// 칸 리플로우가 쓰는 새 해소는 한 번의 방문마다 한 번 푼다(문서 전체를 훑는다) — 창 하나를 한 번에 받는다.
-    pub(crate) fn pre_resolve_row_tail_cells(&mut self, _started: f64, _budget: f64) -> bool {
-        let Some((s, p, c, rows)) = self.row_tail_band_rows() else {
-            return false;
-        };
-        let before = self.interactive_layout.range_visits;
-        self.resolve_cell_format_rows(s, p, c, rows);
-        self.interactive_layout.range_visits != before
     }
 
     /// 쉬는 동안 — 남은 칸을 예산만큼(칸 목록 차례). 다 했으면 true.

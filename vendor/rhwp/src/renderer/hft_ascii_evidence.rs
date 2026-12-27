@@ -66,7 +66,7 @@ pub(crate) fn count_hft_ascii_witnesses(
 fn stored_lines(para: &Paragraph) -> Vec<&LineSeg> {
     para.line_segs
         .iter()
-        .filter(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+        .filter(|seg| !seg.is_built())
         .collect()
 }
 

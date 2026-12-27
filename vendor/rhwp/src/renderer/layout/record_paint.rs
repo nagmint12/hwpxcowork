@@ -4,21 +4,31 @@
 //! 다시 셈하지 않는다. 통째 표와 나뉜 표가 한 길이고, 조각마다 정렬·변·자르기 규칙이 같다. 캡션도 같은 문단 목록 그리기를 쓴다. 칸 안 개체와
 //! 표의 길은 아직 켜지 않는다(종류 4·5). 셈을 남기는 이름은 `note` 에 있다.
 //!
-//! 글자처럼 표는 `layout_table` 들머리에서 이리로 온다(`lane::DEFAULT_ROUTE` 의 1종). 쪽에 놓인 조각을 그리는
-//! [`LayoutEngine::paint_placed_piece`] 는 아직 부르는 곳이 없다. 그 자리가 생기면 아래 `allow` 를 뗀다.
+//! 글자처럼 표는 `layout_table` 들머리에서, 쪽에 놓인 떠 있는 표는 단 항목(`placed`)에서 이리로 온다.
 #![allow(dead_code)]
 
+mod body_objects;
+mod body_placed;
 mod borders;
 mod caption;
 mod cell;
+mod floats;
 mod list;
+mod objects;
+mod own_table;
+mod placed;
+pub(super) mod text_box;
+#[cfg(test)]
+mod note_tests;
 #[cfg(test)]
 mod tests;
 
-pub(super) use list::{mark_guide, RecordLines};
+pub(super) use list::{align_runs_to, mark_guide, RecordLines};
+pub(super) use objects::Seat;
+pub(super) use own_table::OwnAt;
 
 use super::*;
-use crate::renderer::list_layout::{tally, ListPiece, SeatScope, TablePieceRecord, TableRoute, WholeTable};
+use crate::renderer::list_layout::{tally, ListPiece, SeatScope, TablePieceRecord, WholeTable};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -38,6 +48,24 @@ pub(super) struct PieceHost<'a> {
     pub body_top: Option<f64>,
     /// 변을 그린 뒤 표 마디에 더 그릴 것(글자처럼 표의 글자 테두리). 부르는 쪽이 준다.
     pub decorate: Option<&'a dyn Fn(&mut PageLayoutContext, &mut RenderNode, BoundingBox)>,
+    /// [hwpx-cowork] 2026-12-27 본문 단과, 표를 품은 본문 문단의 위끝(쪽 px). 칸 안에 들었어도 본문이 놓는 개체의 기준이다 — 안쪽 표로 그대로 물려준다.
+    pub anchor: Option<(LayoutRect, f64)>,
+    /// [hwpx-cowork] 2026-12-26 글상자 안 목록을 그리는 중이면 그 글상자. 표 마디의 주소가 옛 글상자 그리기의 약속을 따른다.
+    pub boxed: Option<text_box::Boxed>,
+}
+impl PieceHost<'_> {
+    /// 표 마디에 적는 (문단, 부호, 칸 경로). 본문과 칸의 표는 제 문단과 저까지의 경로를, 글상자 안의 표는 본문 문단과 저를 품은 문단까지의 경로를 적는다(`layout_embedded_table`).
+    fn table_address(&self) -> (Option<usize>, Option<usize>, Option<CellContext>) {
+        let (para, control) = self.at.unzip();
+        match (&self.cell_ctx, self.boxed) {
+            (Some(ctx), Some(_)) => {
+                let mut outer = ctx.clone();
+                outer.path.pop();
+                (Some(ctx.parent_para_index), control, (!outer.path.is_empty()).then_some(outer))
+            }
+            _ => (para, control, self.cell_ctx.clone()),
+        }
+    }
 }
 
 /// 조각의 틀과 캡션 — `frame` 과 `caption` 은 같은 축이다(통째 표는 차지 상자, 쪽에 놓인 조각은 쪽).
@@ -64,7 +92,7 @@ pub(super) struct WholeAt<'a> {
 /// 본문 단을 그리는 동안만 있는, 구역의 본문 최상위 표마다의 길.
 pub(super) struct BodyTables {
     section: usize,
-    tables: HashMap<(usize, usize), (TableRoute, Option<Arc<WholeTable>>)>,
+    tables: HashMap<(usize, usize), Option<Arc<WholeTable>>>,
     /// 목록 스타일. 본문과 다른 글꼴을 고르는 문서에만 있다(구역마다 한 번 만든다).
     lists: Option<Arc<ResolvedStyleSet>>,
     /// 쪽을 그리는 중이 아니라 높이만 재려고 지어 보는 단이다 — 그린 표로 세지 않는다.
@@ -113,14 +141,12 @@ thread_local! {
     /// 새 그리기가 실제로 그린 본문 최상위 표(문서, 구역, 문단, 조판 부호). 여러 쪽·여러 번 그려도 하나다.
     static PAINTED: RefCell<HashSet<(u64, usize, usize, usize)>> = RefCell::default();
     static NOTES: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// [hwpx-cowork] 2026-12-26 새 고리로 그린 글상자(문서, 구역, 주소)와 거기 바로 든 표의 수.
+    static BOXES: RefCell<HashMap<(u64, usize, String), usize>> = RefCell::default();
 }
 /// `tableRouteStats.painted` — 문서 `doc`(`DocumentCore::split_cell_doc_id`)에서 새 그리기가 그린 서로 다른 본문 최상위 표의 수.
 pub(crate) fn painted_tables(doc: u64) -> usize {
     PAINTED.with_borrow(|painted| painted.iter().filter(|at| at.0 == doc).count())
-}
-/// 표 길 스위치를 바꿀 때 그 문서의 셈을 비운다.
-pub(crate) fn reset_painted(doc: u64) {
-    PAINTED.with_borrow_mut(|painted| painted.retain(|at| at.0 != doc));
 }
 /// 그리기가 기록만으로 한/글과 같게 못 그린 자리의 이름과 수. 0 이어야 하는 셈이 아니라, 남은 다름을 세는 것이다.
 ///
@@ -150,9 +176,8 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         trial: bool,
     ) -> BodyTablesScope<'a> {
-        let on = self.profile.get().table_route() != 0;
         let kept = self.body_tables.borrow().clone().filter(|now| now.section == section);
-        let tables = (on && !measured.is_empty()).then(|| {
+        let tables = (!measured.is_empty()).then(|| {
             let lists = match kept.and_then(|now| now.lists.clone()) {
                 Some(lists) => Some(lists),
                 None => match styles.for_lists() {
@@ -162,12 +187,12 @@ impl LayoutEngine {
             };
             let tables = measured
                 .iter()
-                .map(|t| ((t.para_index, t.control_index), (t.route, t.whole.clone())))
+                .map(|t| ((t.para_index, t.control_index), t.whole.clone()))
                 .collect();
             Arc::new(BodyTables { section, tables, lists, trial })
         });
         let mut scope = self.swap_body_tables(tables);
-        scope.seats = Some(SeatScope::from_measured(on, paragraphs, measured));
+        scope.seats = Some(SeatScope::from_measured(paragraphs, measured));
         scope
     }
 
@@ -184,17 +209,17 @@ impl LayoutEngine {
     /// 본문 최상위 표의 통째 기록. 새 길인데 기록이 없거나 본문 표가 측정에 없으면 `record_missing` 을 센다. 미주 문단은 본문 문단 뒤의 번호를 받아
     /// 본문 단에 그려지지만 본문 표가 아니다.
     pub(super) fn body_table(&self, section: usize, at: (usize, usize)) -> BodyTable {
-        if self.is_endnote_virtual_para(at.0) {
-            return BodyTable::Old;
-        }
         let state = self.body_tables.borrow();
         let Some(state) = state.as_ref() else {
             return BodyTable::Old;
         };
+        // 미주의 가상 문단은 줄 고리가 놓은 것만 기록이 있다(`notes/endnotes/flow_table.rs`).
+        if self.is_endnote_virtual_para(at.0) && !state.tables.contains_key(&at) {
+            return BodyTable::Old;
+        }
         match state.tables.get(&at).filter(|_| state.section == section) {
-            Some((TableRoute::Legacy(_), _)) => BodyTable::Old,
-            Some((TableRoute::Record(_), Some(whole))) => BodyTable::Whole(whole.clone()),
-            Some((TableRoute::Record(_), None)) | None => {
+            Some(Some(whole)) => BodyTable::Whole(whole.clone()),
+            Some(None) | None => {
                 tally("record_missing");
                 BodyTable::Missing
             }
@@ -276,16 +301,17 @@ impl LayoutEngine {
         (x + self.px(left), at.resolved.map_or(at.y, |(_, top)| top) + self.px(top))
     }
 
-    /// 쪽에 놓인 표 조각 하나. 자리는 쪽 나눔이 정해 두었다.
+    /// 쪽에 놓인 표 조각 하나. 자리는 쪽 나눔이 정해 두었다. `column` = 단의 왼쪽 위(쪽 px).
     pub(super) fn paint_placed_piece(
         &self,
         tree: &mut PageLayoutContext,
         parent: &mut RenderNode,
         table: &crate::model::table::Table,
         piece: &PlacedPiece,
+        column: (f64, f64),
         host: &PieceHost<'_>,
     ) {
-        let origin = (self.px(piece.frame.0), self.px(piece.frame.1));
+        let origin = (column.0 + self.px(piece.frame.0), column.1 + self.px(piece.frame.1));
         let at = PieceAt { frame: piece.frame, caption: piece.caption, list: piece.caption_list.as_deref() };
         self.paint_piece_with_caption(tree, parent, table, &piece.record, &at, origin, host);
     }
@@ -321,6 +347,7 @@ impl LayoutEngine {
         let styles = &*self.list_styles(host.styles);
         let piece = &record.piece;
         let bounds = BoundingBox::new(origin.0, origin.1, self.px(piece.w), self.px(piece.h));
+        let (para_index, control_index, cell_context) = host.table_address();
         let mut node = RenderNode::new(
             tree.next_id(),
             RenderNodeType::Table(TableNode {
@@ -328,9 +355,9 @@ impl LayoutEngine {
                 col_count: table.col_count,
                 border_fill_id: table.border_fill_id,
                 section_index: Some(host.section),
-                para_index: host.at.map(|at| at.0),
-                control_index: host.at.map(|at| at.1),
-                cell_context: host.cell_ctx.clone(),
+                para_index,
+                control_index,
+                cell_context,
             }),
             bounds,
         );
@@ -346,7 +373,7 @@ impl LayoutEngine {
         let grid = borders::Grid::new(table, record);
         let zones = self.paint_zone_fills(tree, &mut node, table, &grid, origin, styles, host);
 
-        let trial = self.body_tables.borrow().as_ref().is_some_and(|state| state.trial);
+        let (trial, in_body) = self.body_tables.borrow().as_ref().map_or((false, false), |state| (state.trial, state.section == host.section));
         // 칸 안에 들어가면 본문 표의 기록을 못 보게 한다.
         let _cells = self.leave_body_tables();
         let header = record.header.as_deref().filter(|_| grid.header_rows > 0);
@@ -355,12 +382,13 @@ impl LayoutEngine {
         }
         node.children.extend(zones.diagonals);
         self.paint_edges(tree, &mut node, table, &grid, origin, styles, host);
+        self.paint_body_placed_objects(tree, &mut node, table, record, styles, host);
         if let Some(decorate) = host.decorate {
             decorate(tree, &mut node, bounds);
         }
         parent.children.push(node);
 
-        if let (Some(at), None, false) = (host.at, host.cell_ctx.as_ref(), trial) {
+        if let (Some(at), None, false, true) = (host.at, host.cell_ctx.as_ref(), trial, in_body) {
             let doc = SPLIT_CELL_CURRENT_DOC.with(|doc| doc.get());
             PAINTED.with_borrow_mut(|painted| painted.insert((doc, host.section, at.0, at.1)));
         }

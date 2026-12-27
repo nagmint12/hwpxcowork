@@ -17,20 +17,62 @@ const TOUCH_MS = 20000;
 
 /**
  * [hwpx-cowork 2026-12-09] 웹 도구 정의(이름은 둘 다 web_search·web_fetch, beta 머리글 없음).
+ *   새 동적판 _20260318(2026-12-25) — 동적판과 같고 response_inclusion 을 받는다. 코드 실행이 다 쓴 web_fetch 결과는 응답에서 뺀다('excluded'): 모델은 코드의 출력을 읽으므로
+ *     토큰·답은 그대로이고, 되돌려 보낼 원본만 없어진다. 받은 그대로 되돌리던 때에는 한 차례에 628번 연 원본(PDF base64 등 137MB)이 다음 요청에 실려 140MB 로 HTTP 413(한도 128MB)
+ *     이었다(운영 my1nh03m8081a5). **web_search 결과는 빼지 않는다** — web_fetch 는 대화에 나온 주소만 열 수 있어(url_not_in_prior_context) 검색 결과를 빼면 다음 요청에서 그 주소를
+ *     못 연다(검색 결과는 같은 실행에서 3MB). 되돌릴 블록을 우리가 지우지 않는다: 지난 차례를 고치면 생각 블록이 무효가 되어 거절된다.
  *   동적 거르기판 _20260209 — Claude 4.6 이후(Fable·Mythos·Opus 5.5/5/4.8/4.7/4.6·Sonnet 5.5/5/4.6): 모델이 코드로 결과를 걸러 문맥에 싣는다.
  *   기본판 web_search_20250305·web_fetch_20250910 — 그 밖의 모델(Haiku·Opus 4.5 등)·동적판을 거절한 서버(Vertex·Azure Foundry 는 기본판만).
- * 근거: Claude API 문서 web search / web fetch tool(2026-12-09 확인)·claude-api 스킬 shared/tool-use-concepts.md.
+ * 근거: Claude API 문서 web search / web fetch tool(2026-12-09 확인, Response inclusion 2026-12-25)·claude-api 스킬 shared/tool-use-concepts.md.
  */
 export const WEB_TOOLS = Object.freeze({
+  lean: Object.freeze([{ type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch', response_inclusion: 'excluded' }]),
   dynamic: Object.freeze([{ type: 'web_search_20260209', name: 'web_search' }, { type: 'web_fetch_20260209', name: 'web_fetch' }]),
   basic: Object.freeze([{ type: 'web_search_20250305', name: 'web_search' }, { type: 'web_fetch_20250910', name: 'web_fetch' }]),
 });
+/**
+ * [hwpx-cowork 2026-12-25] 코드 실행 안에서 부를 수 있는 우리 도구(Claude API 의 프로그램 방식 도구 호출 — allowed_callers).
+ * 운영 실험 12-24·25: 서버 AI 가 코드로 그린 SVG 여러 장을 그 코드 안에서 `await preview_figure({"svg": s, "width_mm": 150})` 로 미리 보려다 NameError 를 받았다(11건 가운데 3건 — 그 뒤
+ * SVG 를 출력해 받아 도구 인자로 글자 그대로 다시 썼다). 문서가 말하는 꼴 그대로라 받는다: 도구 정의에 allowed_callers 를 달고 코드 실행 도구를 함께 싣으면, 그 호출은
+ * caller.type 이 code_execution_… 인 tool_use 로 오고(stop_reason tool_use) 우리가 tool_result 로 답하면 멈춰 있던 코드가 이어 돈다. 결과는 모델 문맥이 아니라 코드로 간다.
+ * 제약(문서): 그 답은 tool_result 블록만 든 사용자 메시지 · 내용은 글만(그림 불가) · container ID 필수 · 같은 도구 목록 · 약 4분 안. 답 블록에는 캐시 표지·is_error 를 달지 않는다(문서에 없다).
+ * 답의 글은 코드가 읽으므로 JSON 글자열(codeCallText), 도구 설명 끝에 그 꼴을 적는다(CODE_CALL_NOTE) — 12-25 운영 실행에서 요청 꼴·답 꼴 모두 실제 API 가 받았다(400 없음).
+ * 새 동적판 웹 도구와 함께일 때만 켠다(웹 도구가 있으면 코드 실행에 따로 값이 들지 않는다). 첫 요청이 거절되면 끄고 예전 꼴로 다시 보낸다.
+ * 근거: Claude API 문서 programmatic tool calling·code execution tool·server tools(2026-12-25 확인). 실제 API 에서의 동작은 운영 실행 기록으로 본다
+ */
+export const CODE_CALLER = 'code_execution_20260120';
+export const CODE_CALL_TOOLS = Object.freeze(['preview_figure']);
+const CODE_EXECUTION_TOOL = Object.freeze({ type: 'code_execution_20260120', name: 'code_execution' });
+const fromCode = (block) => typeof block?.caller?.type === 'string' && block.caller.type.startsWith('code_execution');
+/**
+ * 코드 안 호출에 돌려줄 글 — 코드가 읽는 값이라 JSON 글자열로 준다(2026-12-25(4)).
+ * 실제 실행(운영 4차 E2 — 회귀분석 그림 셋): 모델 코드가 `json.loads(await preview_figure({…}))` 로 읽다가 우리 안내 글(사람 말)에서 JSONDecodeError 로 멈췄고, 결과의 꼴을 알아보는 호출과
+ * 정규식으로 id 를 뽑는 호출을 더 했다(그 뒤 미리보기 id 셋으로 그림을 냄 — SVG 를 다시 쓰지 않았다). Claude API 문서도 코드가 읽을 결과의 꼴을 도구 설명에 적으라고 한다(아래 CODE_CALL_NOTE).
+ * 꼴: {ok:true, …그 도구의 값(CODE_CALL_FIELDS), text:도구가 돌려준 글, image?:그림이 빠진 까닭} · 실패는 {ok:false, error}. 값은 도구의 글에서 읽는다(읽지 못한 칸은 뺀다 — text 에 원문이 그대로 있다)
+ */
+const CODE_CALL_FIELDS = {
+  preview_figure: (text) => {
+    const id = /preview id: (pv[0-9a-z]+)/i.exec(text)?.[1]; const mm = /(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)mm/.exec(text); const px = /(\d+)×(\d+)px/.exec(text);
+    return { ...(id ? { preview: id } : {}), ...(mm ? { width_mm: Number(mm[1]), height_mm: Number(mm[2]) } : {}), ...(px ? { px: [Number(px[1]), Number(px[2])] } : {}) };
+  },
+};
+/** 코드 안에서 부를 수 있게 낸 도구의 설명 끝에 붙이는 글 — 부르는 꼴과 결과의 꼴(사실만) */
+export const CODE_CALL_NOTE = Object.freeze({
+  preview_figure: " 코드 실행 안에서도 부를 수 있다: r = json.loads(await preview_figure({\"svg\": s, \"width_mm\": 150})) — 결과는 JSON 글자열 {\"ok\": true, \"preview\": \"pv…\", \"width_mm\", \"height_mm\", \"px\": [가로, 세로], \"text\": 안내 글}, 실패하면 {\"ok\": false, \"error\": 까닭}. 그림은 도구 호출로 직접 부를 때 함께 온다.",
+});
+export function codeCallText(name, output, isError) {
+  const blocks = Array.isArray(output) ? output : [{ type: 'text', text: String(output ?? '') }];
+  const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') || '(빈 결과)';
+  if (isError) return JSON.stringify({ ok: false, error: text });
+  const image = blocks.some((b) => b?.type === 'image') ? { image: "코드 실행 안에서 부른 호출이라 그림은 싣지 않았다 — 눈으로 보려면 문서에 넣은 뒤 read(view='preview') 의 쪽 그림으로 보거나 이 도구를 도구 호출로 직접 부른다" } : {};
+  return JSON.stringify({ ok: true, ...(CODE_CALL_FIELDS[name]?.(text) || {}), text, ...image });
+}
 /** 동적 거르기판 웹 도구를 받는 모델인가(모델 ID 안의 이름으로 — 날짜 꼬리·지역 접두어·게이트웨이 접두어가 붙어도) */
 export function dynamicWebModel(model) {
   return /claude-(fable|mythos)\b|claude-opus-(4-[6-9]|5)(\b|-)|claude-sonnet-(4-6|5)(\b|-)/i.test(String(model || ''));
 }
-/** 웹 도구 단계: 2 = 동적판, 1 = 기본판, 0 = 없음 */
-const webToolsAt = (level) => (level >= 2 ? WEB_TOOLS.dynamic : level === 1 ? WEB_TOOLS.basic : []).map((t) => ({ ...t }));
+/** 웹 도구 단계: 3 = 새 동적판, 2 = 동적판, 1 = 기본판, 0 = 없음 */
+const webToolsAt = (level) => (level >= 3 ? WEB_TOOLS.lean : level === 2 ? WEB_TOOLS.dynamic : level === 1 ? WEB_TOOLS.basic : []).map((t) => ({ ...t }));
 /** 응답 하나의 웹 도구 사용 수(usage.server_tool_use) — 진단 기록(model.turn)에만 싣는다. 사용량 칸(server/edit-usage.js)에는 아직 칸이 없다 */
 function webUse(usage) {
   const s = usage?.server_tool_use;
@@ -53,12 +95,14 @@ function withoutOrphanServerCalls(content) {
  * 입력 480만 토큰 가운데 캐시에서 읽은 것이 91만뿐이었고, 대화 캐시가 있었다면 입력 쪽 비용이 약 1/4 이다(artifacts/mcp-token-perf-20261201/REPORT.md).
  * 캐시는 5분(요청을 시작한 때부터) 산다 — 한 번의 생성이 5분을 넘으면 다음 요청은 캐시를 못 읽고 그때까지의 대화를 다시 쓴다(그 뒤로는 다시 읽는다).
  */
-export function withTailCache(messages) {
+export function withTailCache(messages, isCodeReply = null) {
   if (messages.length < 2) return messages;
   // 가장 최근 사용자 차례 — 보통 맨 끝이고, 서버 도구 반복이 멈춘 차례(pause_turn)를 이어 보낼 때만 그 뒤에 모델 차례가 붙어 있다(2026-12-09).
   // 모델 차례의 블록(생각·서버 도구 결과)에는 표지를 붙이지 않는다
-  const at = messages.findLastIndex((m) => m?.role === 'user');
-  if (at < 1 || messages.slice(at + 1).some((m) => m?.role !== 'assistant')) return messages;
+  // [2026-12-25] 코드 안 호출에 답한 사용자 차례(isCodeReply — tool_result 만, 표지를 달지 않는다)는 건너뛰고 그 앞 사용자 차례에 둔다 — 앞 요청이 쓴 캐시를 그대로 읽는다
+  const skip = (m) => typeof isCodeReply === 'function' && isCodeReply(m);
+  const at = messages.findLastIndex((m) => m?.role === 'user' && !skip(m));
+  if (at < 1 || messages.slice(at + 1).some((m) => m?.role !== 'assistant' && !skip(m))) return messages;
   const last = messages[at];
   if (!Array.isArray(last.content) || !last.content.length) return messages;
   const block = last.content[last.content.length - 1];
@@ -83,14 +127,23 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
   // legacy = 예전 꼴(비스트리밍·예전 응답 한도)로 보내는가, tailCache = 대화 끝 캐시 표지를 붙이는가 — 둘 다 받지 않는 서버를 만나면 이 실행에서 끈다(send)
   let legacy = typeof ai._messagesRequest !== 'function'; let tailCache = tools.length > 0;
   let maxTokens = nativeBody.max_tokens; let answered = false; let sentTail = false;
-  // [hwpx-cowork 2026-12-09] 웹 도구 단계(2 동적판·1 기본판·0 없음) — MCP 도구가 있는 실행에만 싣는다. 도구 정의 뒤에 붙여 캐시 앞부분(도구·시스템 지시)은 차례마다 같다
-  const webTop = tools.length ? (dynamicWebModel(nativeBody.model) ? 2 : 1) : 0;
+  // [hwpx-cowork 2026-12-09] 웹 도구 단계(3 새 동적판·2 동적판·1 기본판·0 없음) — MCP 도구가 있는 실행에만 싣는다. 도구 정의 뒤에 붙여 캐시 앞부분(도구·시스템 지시)은 차례마다 같다
+  const webTop = tools.length ? (dynamicWebModel(nativeBody.model) ? 3 : 1) : 0;
   let web = webTop;
+  // [hwpx-cowork 2026-12-25] 코드 실행 컨테이너를 이 실행 동안 이어 쓴다. 동적판 웹 도구와 함께 API 가 코드 실행을 마련해 주고(모델이 첨부 자료의 통계·그림을 그 안에서
+  // 계산한다 — 웹 도구와 함께면 따로 값이 들지 않는다), 요청은 앞 응답의 container.id 를 돌려줄 때만 같은 컨테이너에서 돈다. 돌려주지 않던 때에는 요청마다 새 컨테이너라
+  // 앞 차례에 만든 파일·변수가 사라졌다(운영 실험 12-24 E2 — 쓰기 차례의 코드 실행 7번 가운데 4번이 NameError·FileNotFoundError, 자료 120줄을 코드에 다시 적었다).
+  // 응답에 container 가 없는 차례에는 가진 ID 를 그대로 둔다. 근거: Claude API 문서 code execution tool 'Container reuse'·server tools 'Keep the container'(2026-12-24 확인)
+  let container = null; let sentContainer = false; let containerOff = false;
+  // [hwpx-cowork 2026-12-25] 코드 안에서 부를 수 있는 도구(위 CODE_CALL_TOOLS) — 새 동적판 웹 도구와 그 도구가 함께 있을 때만. 첫 요청이 거절되면 끈다(send)
+  let codeCalls = webTop >= 3 && tools.some((x) => CODE_CALL_TOOLS.includes(x.name)); const codeReplies = new WeakSet();
   const once = (sig) => {
-    const sending = tailCache ? withTailCache(messages) : messages;
+    const sending = tailCache ? withTailCache(messages, (m) => codeReplies.has(m)) : messages;
     sentTail = sending !== messages;
-    const sendTools = web ? [...tools, ...webToolsAt(web)] : tools;
-    return (legacy ? ai._jsonRequest : ai._messagesRequest).call(ai, url, { ...nativeBody, ...(sendTools.length ? { tools: sendTools } : {}), max_tokens: maxTokens, messages: sending }, headers, sig);
+    const callable = codeCalls && web >= 3;
+    const sendTools = web ? [...(callable ? tools.map((x) => (CODE_CALL_TOOLS.includes(x.name) ? { ...x, ...(CODE_CALL_NOTE[x.name] && typeof x.description === 'string' ? { description: x.description + CODE_CALL_NOTE[x.name] } : {}), allowed_callers: ['direct', CODE_CALLER] } : x)) : tools), ...webToolsAt(web), ...(callable ? [{ ...CODE_EXECUTION_TOOL }] : [])] : tools;
+    sentContainer = !!container && !containerOff;
+    return (legacy ? ai._jsonRequest : ai._messagesRequest).call(ai, url, { ...nativeBody, ...(sentContainer ? { container } : {}), ...(sendTools.length ? { tools: sendTools } : {}), max_tokens: maxTokens, messages: sending }, headers, sig);
   };
   // 모델 차례를 대화에 잇는다 — 바로 앞이 멈춘 차례(pause_turn)를 되돌린 모델 차례면 그 차례에 이어 붙인다(같은 모델 차례의 뒷부분이다)
   const pushAssistant = (content) => {
@@ -123,9 +176,14 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
           const rejected = /HTTP 400/.test(e.message);
           if (rejected && ai.needsAnthropicWorkspace) throw fail('API_WORKSPACE_REQUIRED', '이 Claude 키(계정·서비스 계정 연결형)는 워크스페이스 ID가 필요합니다. 내 AI 키에서 워크스페이스 ID(wrkspc_…)를 넣어 주세요.');
           // [hwpx-cowork 2026-12-01] 거절(400)되면 예전에 되던 꼴로 한 번씩 물러난다 — 새 꼴을 받지 않는 모델·호환 서버(게이트웨이)에서도 예전처럼 돈다(거절된 요청은 값이 들지 않는다):
+          //  ⓪ [2026-12-25] 컨테이너 ID 를 실어 보낸 요청이 거절되면(만료된 컨테이너·그 칸을 모르는 호환 서버) 컨테이너 없이 다시 보내고 이 실행에서는 싣지 않는다 —
+          //     새 컨테이너에서 이어 간다(고치기 전과 같은 동작). 캐시 표지보다 먼저 본다: 표지를 끄면 남은 실행 내내 대화 캐시를 못 쓴다
+          if (sentContainer && /HTTP (400|404|410|422)/.test(e.message)) { containerOff = true; continue; }
+          //  ⓪-2 [2026-12-25] 첫 요청이면 코드 안 도구 호출(allowed_callers·코드 실행 도구)을 끄고 다시 보낸다 — 그 꼴을 모르는 모델·게이트웨이에서도 고치기 전과 같은 요청이 된다
+          if (rejected && !answered && codeCalls) { codeCalls = false; continue; }
           //  ① 대화 끝 캐시 표지를 붙여 보낸 요청이면 표지 없이 다시 보내고 이 실행에서는 붙이지 않는다
           if (rejected && sentTail) { tailCache = false; continue; }
-          //  ①-2 [2026-12-09] 첫 요청이면 웹 도구를 한 단계씩 낮춘다(동적판 → 기본판 → 없음) — 그 판을 모르는 모델·게이트웨이, 조직에서 웹 도구를 끈 키.
+          //  ①-2 [2026-12-09] 첫 요청이면 웹 도구를 한 단계씩 낮춘다(새 동적판 → 동적판 → 기본판 → 없음) — 그 판을 모르는 모델·게이트웨이, 조직에서 웹 도구를 끈 키.
           //      첫 요청에서만: 대화에 생각 블록이 쌓인 뒤 도구 목록을 바꾸면 그 블록이 무효가 되어 거절된다
           if (rejected && !answered && web > 0) { web -= 1; continue; }
           //  ② 첫 요청이면(스트리밍이나 큰 응답 한도를 받지 않는 것) 비스트리밍·예전 한도로 다시 보내고 그 꼴로 이어 간다 —
@@ -140,6 +198,7 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
         }
       }
       answered = true;
+      if (typeof res?.container?.id === 'string' && res.container.id) container = res.container.id;
       try {
       if (res.stop_reason === 'refusal') throw new Error(`모델이 요청을 거절했습니다${res.stop_details?.category ? ` (${res.stop_details.category})` : ''}`);
       let content = res.content || [];
@@ -176,7 +235,7 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
       if (calls.length) pushAssistant(content);
       last = content;
       return {
-        calls: calls.map(b => ({ id: b.id, name: b.name, args: b.input ?? {} })),
+        calls: calls.map(b => ({ id: b.id, name: b.name, args: b.input ?? {}, ...(fromCode(b) ? { fromCode: true } : {}) })),   // fromCode = 코드 실행 안에서 부른 호출(2026-12-25)
         text: partialText + content.filter(b => b.type === 'text').map(b => b.text).join(''),
         usage: turnUsage, model: res.model, ...webUse(res.usage),
       };
@@ -187,7 +246,12 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
     // 한 차례의 도구 결과는 모두 한 사용자 메시지에(나눠 보내면 병렬 호출이 줄어든다). 결과가 없는 차례(길이 한도 이어쓰기 — send 가 이어 쓸 글을 이미 넣음)는 빈 메시지를 넣지 않는다
     async reply(results) {
       if (!results.length) return;
-      messages.push({ role: 'user', content: results.map(({ call, output, isError }) => ({ type: 'tool_result', tool_use_id: call.id, content: output, ...(isError ? { is_error: true } : {}) })) });
+      // [2026-12-25] 코드 안에서 부른 호출의 답은 글만(그 코드가 받는다) — 그런 호출이 하나라도 있으면 이 사용자 차례에는 끝 캐시 표지를 달지 않는다(withTailCache)
+      const message = { role: 'user', content: results.map(({ call, output, isError }) => (call.fromCode
+        ? { type: 'tool_result', tool_use_id: call.id, content: codeCallText(call.name, output, isError) }
+        : { type: 'tool_result', tool_use_id: call.id, content: output, ...(isError ? { is_error: true } : {}) })) };
+      if (results.some(({ call }) => call.fromCode)) codeReplies.add(message);
+      messages.push(message);
     },
     // 도구 없이 끝난 차례(생각·글 블록 그대로)를 남기고 사용자 글 하나를 잇는다
     async nudge(text) {

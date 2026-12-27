@@ -8,10 +8,11 @@ use std::borrow::Cow;
 use crate::document_core::{DocumentCore, TABLE_CAPTION_CELL_SENTINEL};
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::shape::{ShapeObject, SizeCriterion};
 use crate::model::table::Table;
 use crate::renderer::list_layout::{
-    axis_inserts, caption_list, model_control, table_spec, to_model, AxisInsert, CellLayer, EngineCells,
-    LineRec, ListCx, ListPiece, Slot, TablePieceRecord, TableSpec,
+    axis_inserts, body_text_boxes, caption_list, lay_linked_boxes, lay_text_box, model_control, shares_of, table_spec, to_model, AxisInsert, CellLayer, EngineCells,
+    LineRec, ListCx, ListPiece, Slot, TablePieceRecord, TableShape, TableSpec,
 };
 
 /// 칸 문단의 주소 한 마디 — (조판 부호, 칸, 칸 안 문단). 캡션의 칸 번호는 `TABLE_CAPTION_CELL_SENTINEL`.
@@ -149,6 +150,21 @@ impl DocumentCore {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-26 연결된 글상자(`(문단, 부호)`)의 글이 놓일 수 있는 문단들 — 사슬의 상자가 놓인 문단이다. 받는 상자가 다른 쪽에 있으면 캐럿도 그 쪽에서 찾는다.
+    pub(crate) fn linked_box_hosts(&self, section: usize, spot: (usize, usize)) -> Vec<usize> {
+        let Some(owner) = self.document.sections.get(section) else { return Vec::new() };
+        let boxes: Vec<_> = body_text_boxes(&owner.paragraphs)
+            .filter_map(|(at, rect)| Some((at, rect.drawing.text_box.as_ref().filter(|text| text.linked_height.is_some())?.live_link)))
+            .collect();
+        let mut next = boxes.iter().find(|(at, _)| *at == spot).map_or(0, |(_, link)| link.next);
+        let mut hosts = Vec::new();
+        while let Some(((para, _), link)) = boxes.iter().find(|(_, link)| next != 0 && link.id == next).filter(|_| hosts.len() < boxes.len()) {
+            hosts.push(*para);
+            next = link.next;
+        }
+        hosts
+    }
+
     /// 본문 표의 칸이 놓인 쪽(전역, 앞에서부터). 쪽에 새 길 조각이 없으면 `None` — 옛 길 표와, 쪽 항목 하나로 놓이는 나뉘지 않는 표다.
     ///
     /// `target`(칸 안 문단, 캐럿 자리)이 있으면 그 글자가 든 줄의 쪽만 낸다. 조각의 첫 글자 자리는 앞 조각 끝의 캐럿이기도 해서 앞 쪽도 함께,
@@ -164,7 +180,7 @@ impl DocumentCore {
         if pieces.is_empty() {
             return None;
         }
-        if let Some((cell_para, offset)) = target.filter(|_| self.records_are_current(section)) {
+        if let Some((cell_para, offset)) = target.filter(|_| self.records_are_current(section) && self.placed_fits(section, para, control)) {
             let live = self.get_cell_paragraph_ref(section, para, control, cell, cell_para);
             let lines = placed_lines(pieces.iter().flat_map(|s| s.lists(cell).map(|l| (s.page, l))), cell_para);
             if let Some((live, mut lines)) = live.zip(lines) {
@@ -196,9 +212,9 @@ impl DocumentCore {
         Some(pages)
     }
 
-    /// 큰 표의 행 창·빠른 캐럿은 옛 조각의 컷으로 자리를 셈한다. 새 길로 놓인 표면 그 길로 가면 안 된다.
-    pub(crate) fn placed_by_record(&self, section: usize, para: usize, control: usize) -> bool {
-        !self.placed_pieces(section, para, control).is_empty()
+    /// 이 표를 이미 짜 두었는가 — 구역 측정이나 쪽 목록에 기록이 있다.
+    pub(crate) fn has_record(&self, section: usize, para: usize, control: usize) -> bool {
+        self.shown_whole(section, para, control).is_some() || !self.placed_pieces(section, para, control).is_empty()
     }
 
     /// 쪽 기록이 지금 글의 것인가. 쪽 나눔을 미룬 동안에는 고치기 전 것이다.
@@ -208,10 +224,22 @@ impl DocumentCore {
             && !self.typeset_tail_pending()
     }
 
+    /// [hwpx-cowork] 2026-12-24 쪽에 놓인 조각이 모두 지금 표의 것인가(`PlacedPiece::fits`). 조각이 없으면 참이다 — 그때는 통째 기록이 답한다.
+    fn placed_fits(&self, section: usize, para: usize, control: usize) -> bool {
+        let Some(result) = self.pagination.get(section) else { return true };
+        let columns = result.pages.iter().flat_map(|page| &page.column_contents);
+        let mut pieces = columns.filter_map(|column| column.placement_records.get(&(para, control))?.piece.as_ref()).peekable();
+        if pieces.peek().is_none() {
+            return true;
+        }
+        let now = self.body_table_at(section, para, control).map(TableShape::of);
+        pieces.all(|piece| Some(piece.shape) == now)
+    }
+
     /// 쪽마다 놓인 새 길 조각, 앞에서부터 표가 끝나는 조각까지.
     pub(super) fn placed_pieces(&self, section: usize, para: usize, control: usize) -> Vec<Shown<'_>> {
         let mut out = Vec::new();
-        let Some(result) = self.pagination.get(section).filter(|_| self.table_route().0 != 0) else {
+        let Some(result) = self.pagination.get(section) else {
             return out;
         };
         let before: usize = self.pagination[..section].iter().map(|result| result.pages.len()).sum();
@@ -234,8 +262,8 @@ impl DocumentCore {
     /// 기록이 낡았거나 문단 끝까지 놓이지 않았으면 그 칸만 높이 한도 없이 다시 짠다. 줄 경계는 글을 막는 개체가 조각을 넘지 않는 한 쪽 나눔과
     /// 무관하다. 이 갈래가 없으면 쪽 나눔을 미룬 입력 동안 End 가 고치기 전 글의 줄로 움직인다.
     fn record_lines(&self, section: usize, para: usize, path: &[Step]) -> Option<Vec<ShownLine>> {
-        if self.table_route().0 == 0 {
-            return None;
+        if let Some(lines) = self.text_box_lines(section, para, path) {
+            return Some(lines);
         }
         let (&(control, cell, cell_para), outer) = path.split_last()?;
         let (&(root, ..), _) = path.split_first()?;
@@ -247,6 +275,8 @@ impl DocumentCore {
             current &= fits;
             let whole = &whole.table;
             shown.push(Shown { page: None, record: &whole.record, caption: whole.caption_list.as_deref() });
+        } else if current {
+            current = self.placed_fits(section, para, root);
         }
         let mut host = self.document.sections.get(section)?.paragraphs.get(para)?;
         for (depth, &(control, cell, cell_para)) in outer.iter().enumerate() {
@@ -280,6 +310,62 @@ impl DocumentCore {
         }
         let list = self.lay_cell_again(section, table, cell, outer.len(), None)?;
         placed_lines(std::iter::once((None, &*list)), cell_para)
+    }
+
+    /// [hwpx-cowork] 2026-12-26 글상자 목록(11단계)에 놓인 문단의 줄 — 글상자에 바로 든 문단과 그 안 표의 칸. 이 목록은 기록을 남기지 않으므로 그리기와 같은 함수로 지금 글을
+    /// 짠다. 글상자의 저장 줄은 조판이 늘 버리므로 문단에 남은 줄로 세면 화면과 다르다.
+    fn text_box_lines(&self, section: usize, para: usize, path: &[Step]) -> Option<Vec<ShownLine>> {
+        let owner = self.document.sections.get(section)?;
+        let mut host = owner.paragraphs.get(para)?;
+        // 경로에서 가장 안쪽 글상자. 본문 표의 칸을 먼저 지났으면 본문이 놓는 개체의 자리를 모른다(`lay_text_box`).
+        let (mut found, mut framed) = (None, true);
+        for (depth, &(control, cell, index)) in path.iter().enumerate() {
+            host = match host.controls.get(control)? {
+                Control::Table(table) => {
+                    framed &= found.is_some();
+                    paragraphs_of(table, cell)?.get(index)?
+                }
+                Control::Shape(shape) => {
+                    let ShapeObject::Rectangle(rect) = &**shape else { return None };
+                    let own = rect.drawing.text_box.as_ref().filter(|_| cell == 0)?.paragraphs.get(index)?;
+                    found = Some((depth, rect, own));
+                    own
+                }
+                _ => return None,
+            };
+        }
+        let (depth, rect, mut host) = found?;
+        if rect.common.width_criterion != SizeCriterion::Absolute {
+            return None;
+        }
+        let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
+        let styles = self.styles.for_lists();
+        let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, owner) };
+        // 연결된 글상자는 사슬째 짠다 — 한 문단의 줄이 두 상자에 나뉘어 있을 수 있다.
+        let linked = match depth {
+            0 if rect.drawing.text_box.as_ref().is_some_and(|text| text.linked_height.is_some()) => {
+                lay_linked_boxes(&cx, &owner.paragraphs)
+            }
+            _ => Default::default(),
+        };
+        let shares = shares_of(&linked, (para, path[0].0));
+        let laid = if shares.is_empty() { lay_text_box(&cx, rect, rect.common.width as i32, framed) } else { None };
+        let (mut lists, mut index): (Vec<&ListPiece>, _) = (shares.into_iter().chain(laid.as_ref()).map(|laid| &laid.list).collect(), path[depth].2);
+        for &(control, cell, inner) in &path[depth + 1..] {
+            let inserts = axis_inserts(host);
+            let object = lists.iter().flat_map(|list| &list.objects).find(|object| {
+                object.key.para as usize == index && model_control(&inserts, object.key.control).map(usize::from) == Some(control)
+            })?;
+            let made = object.table.as_ref()?;
+            lists = vec![Shown { page: None, record: &made.record, caption: made.caption_list.as_deref() }.lists(cell).next()?];
+            let Control::Table(table) = host.controls.get(control)? else { return None };
+            host = paragraphs_of(table, cell)?.get(inner)?;
+            index = inner;
+        }
+        if lists.is_empty() {
+            return None;
+        }
+        placed_lines(lists.into_iter().map(|list| (None, list)), index)
     }
 
     /// 지금 글로 칸(또는 캡션) 하나를 한도 없이 짠다. 못 짜는 칸은 `None`(살아 있는 줄을 쓴다). `spec` = 이미 아는 표의 꼴.
@@ -330,6 +416,15 @@ fn distinct(pages: impl Iterator<Item = u32>) -> Vec<u32> {
 
 /// 기록은 손으로 만들어 넣는다. 줄 시작과 조각 경계의 값은 한/글 2022 기록(자리마다 시험지 이름)이고, 나머지는 약속(앞 쪽 먼저, 기록이 없으면
 /// 지금 길 그대로)의 시험이다.
+
+#[cfg(test)]
+impl DocumentCore {
+    /// 큰 표의 행 창·빠른 캐럿은 옛 조각의 컷으로 자리를 셈한다. 새 길로 놓인 표면 그 길로 가면 안 된다.
+    pub(crate) fn placed_by_record(&self, section: usize, para: usize, control: usize) -> bool {
+        !self.placed_pieces(section, para, control).is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,7 +432,7 @@ mod tests {
     use crate::model::paragraph::FieldRange;
     use crate::model::shape::Caption;
     use crate::renderer::list_layout::{
-        CellContent, NestedTable, ObjKey, ObjectRec, ParaRec, RouteMask, TablePiece, WholeTable, Wrap,
+        CellContent, NestedTable, ObjKey, ObjectRec, ParaRec, TablePiece, WholeTable, Wrap,
     };
     use crate::renderer::pagination::{PlacedPiece, PlacementRecord};
     use std::sync::Arc;
@@ -347,10 +442,9 @@ mod tests {
         json[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()
     }
 
-    /// 본문 표 하나(칸마다 문단 하나). 새 길의 스위치만 켜고 다시 조판하지 않는다 — 쪽에는 옛 길의 결과가 있다.
+    /// 본문 표 하나(칸마다 문단 하나). 조판이 지은 기록은 지운다.
     fn document(rows: u16, texts: &[&str]) -> (DocumentCore, usize, usize) {
         let mut core = DocumentCore::new_empty();
-        switch(&core, 0);
         core.create_blank_document_native().unwrap();
         let made = core.create_table_native(0, 0, 0, rows, 1).unwrap();
         let (para, control) = (field(&made, "paraIdx"), field(&made, "controlIdx"));
@@ -358,11 +452,10 @@ mod tests {
             core.insert_text_in_cell_native(0, para, control, cell, 0, 0, text).unwrap();
         }
         core.paginate_if_needed();
-        switch(&core, 1);
+        // 시험이 넣는 기록만 남긴다.
+        core.measured_sections[0].tables.iter_mut().for_each(|table| table.whole = None);
+        core.pagination[0].pages.iter_mut().flat_map(|page| &mut page.column_contents).for_each(|column| column.placement_records.clear());
         (core, para, control)
-    }
-    fn switch(core: &DocumentCore, bits: u16) {
-        core.typeset_resume.table_route.set(Some(RouteMask(bits)));
     }
     fn table_mut(core: &mut DocumentCore, para: usize, control: usize) -> &mut Table {
         match &mut core.document.sections[0].paragraphs[para].controls[control] {
@@ -418,22 +511,23 @@ mod tests {
     }
     /// 나뉘지 않는 표의 기록은 측정에 있다.
     fn put_whole(core: &mut DocumentCore, para: usize, control: usize, table: NestedTable) {
-        let shape = crate::renderer::list_layout::TableShape::of(table_mut(core, para, control));
+        let shape = TableShape::of(table_mut(core, para, control));
         let tables = &mut core.measured_sections[0].tables;
         let measured = tables.iter_mut().find(|t| (t.para_index, t.control_index) == (para, control)).unwrap();
-        measured.whole = Some(Arc::new(WholeTable { table, size: (0, 0), shape }));
+        measured.whole = Some(Arc::new(WholeTable { table, size: (0, 0), setup: Default::default(), shape }));
     }
     /// 나뉘는 표의 기록은 쪽마다 있다. 첫 조각을 쪽 1 에 둔다.
     fn put_pieces(core: &mut DocumentCore, key: (usize, usize), records: Vec<TablePieceRecord>) {
+        let shape = TableShape::of(table_mut(core, key.0, key.1));
         let pages = &mut core.pagination[0].pages;
         while pages.len() < records.len() + 1 {
             pages.push(pages[0].clone());
         }
         for (page, record) in pages[1..].iter_mut().zip(records) {
-            page.column_contents[0].placement_records.insert(key, placed(record));
+            page.column_contents[0].placement_records.insert(key, placed(record, shape));
         }
     }
-    fn placed(record: TablePieceRecord) -> PlacementRecord {
+    fn placed(record: TablePieceRecord, shape: TableShape) -> PlacementRecord {
         PlacementRecord {
             horizontal: 0..0,
             vertical: 0..0,
@@ -444,10 +538,14 @@ mod tests {
             fragment: None,
             piece: Some(Arc::new(PlacedPiece {
                 frame: (0, 0),
+                corner: (0, 0),
                 caption: None,
                 caption_list: None,
                 flow_after: 0,
+                anchor_line: None,
+                note_floor: None,
                 budget: None,
+                shape,
                 record,
             })),
         }
@@ -463,12 +561,8 @@ mod tests {
             assert!(!core.placed_by_record(0, para, control));
         };
         untouched(&core);
-        // 기록이 있어도 스위치가 꺼져 있으면 읽지 않는다.
         put_whole(&mut core, para, control, nested(record(false, vec![(0, Some(list(&[(0, 0, &[0, 1], 3, false)])))]), None));
         put_pieces(&mut core, (para, control), vec![record(false, vec![(0, Some(list(&[(0, 0, &[0, 2], 3, false)])))])]);
-        switch(&core, 0);
-        untouched(&core);
-        switch(&core, 1);
         assert_eq!(starts(&core.shown_paragraph(0, para, &[(control, 0, 0)], live(&core, para, control, 0))), [0, 2]);
         // 줄 경계가 같으면 사본을 만들지 않는다.
         let p = live(&core, para, control, 1);
@@ -626,41 +720,6 @@ mod tests {
         let info = |at| core.get_line_info_in_cell_native(0, para, control, 0, 0, at).unwrap();
         assert_eq!(info(0), r#"{"lineIndex":0,"lineCount":2,"charStart":0,"charEnd":1}"#);
         assert_eq!(info(3), r#"{"lineIndex":1,"lineCount":2,"charStart":2,"charEnd":4}"#);
-        // 옛 길 표는 살아 있는 줄 그대로다.
-        core.measured_sections[0].tables[0].whole = None;
-        let info = core.get_line_info_in_cell_native(0, para, control, 0, 0, 3).unwrap();
-        assert_eq!(field(&info, "lineCount"), 1);
     }
 
-    // 옛 조각의 컷으로 자리를 셈하는 두 길 — 큰 표의 행 창과 쪽 나무 없는 캐럿 — 은 새 길 조각이 놓인 쪽을 받지 않는다.
-    #[test]
-    fn the_row_window_and_the_fast_caret_refuse_a_recorded_piece() {
-        let texts: Vec<String> = (0..150).map(|cell| format!("칸 {cell}")).collect();
-        let (mut core, para, control) = document(150, &[]);
-        table_mut(&mut core, para, control).page_break = crate::model::table::TablePageBreak::RowBreak;
-        core.rebuild_derived_state();
-        for (cell, text) in texts.iter().enumerate() {
-            core.insert_text_in_cell_native(0, para, control, cell, 0, 0, text).unwrap();
-        }
-        core.paginate_if_needed();
-        let count = core.pagination[0].pages.len();
-        assert!(count >= 3, "표가 여러 쪽에 걸쳐야 한다: {count}");
-        // 가운데 쪽에 놓인 칸.
-        let cell = 75;
-        let fast = |core: &DocumentCore| core.cursor_rect_in_cell_fast(0, para, control, cell, 0, 1).unwrap();
-        assert!(fast(&core).is_some());
-        assert!(core.row_window_on_pages(0, para, control, cell, None).is_some());
-        let page = core.find_pages_for_cell_position(0, para, control, cell, Some((0, 1))).unwrap()[0] as usize;
-        let rect = core.get_cursor_rect_in_cell_native(0, para, control, cell, 0, 1).unwrap();
-        // 그 칸의 글이 이 쪽에 있다는 기록 하나. 그림은 옛 길의 것이라 쪽 나무에서 찾은 자리는 같다.
-        let text = texts[cell].chars().count() as u32;
-        let own = record(false, vec![(cell as u32, Some(list(&[(0, 0, &[0], text, false)])))]);
-        core.pagination[0].pages[page].column_contents[0].placement_records.insert((para, control), placed(own));
-        assert!(fast(&core).is_none());
-        crate::renderer::list_layout::reset_tallies();
-        assert!(core.row_window_on_pages(0, para, control, cell, None).is_none());
-        let mixed = crate::renderer::list_layout::tallies().into_iter().find(|(name, _)| *name == "route_mixed");
-        assert_eq!(mixed, Some(("route_mixed", 1)));
-        assert_eq!(core.get_cursor_rect_in_cell_native(0, para, control, cell, 0, 1).unwrap(), rect);
-    }
 }

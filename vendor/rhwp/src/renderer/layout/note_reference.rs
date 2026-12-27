@@ -109,27 +109,6 @@ pub(super) fn leading(
         .collect()
 }
 
-pub(super) fn before_table(
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-    table_index: usize,
-) -> Vec<Reference> {
-    let Some(owner) = control_line_seg_index(para, table_index) else {
-        return Vec::new();
-    };
-    let previous_table = para.controls.iter().take(table_index).rposition(
-        |control| matches!(control, Control::Table(table) if table.common.treat_as_char),
-    );
-    leading(para, styles, 0)
-        .into_iter()
-        .filter(|reference| {
-            reference.3 < table_index
-                && previous_table.is_none_or(|index| reference.3 > index)
-                && control_line_seg_index(para, reference.3) == Some(owner)
-        })
-        .collect()
-}
-
 pub(super) fn append(
     tree: &mut PageLayoutContext,
     parent: &mut RenderNode,

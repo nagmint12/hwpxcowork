@@ -43,17 +43,7 @@ impl NoteArea {
         }
     }
 
-    /// — 다음 각주를 넣을 때의 사이 몫.
-    pub(in crate::renderer::typeset) fn spacing_hu(&self) -> i32 {
-        if self.has_notes { self.between_hu } else { self.first_spacing_hu }
-    }
-
-    /// — 영역 합계(엔진은 넣을 때마다 쌓으므로 쌓은 값 그대로).
-    pub(in crate::renderer::typeset) fn recount(&self) -> i32 {
-        self.total_hu
-    }
-
-    /// — 본문(단)이 쓸 수 있는 높이에서 빼는 각주 몫(엔진은 지금 영역 하나만 둔다).
+    /// 본문(단)이 쓸 수 있는 높이에서 빼는 각주 몫(= 단 영역 + 쪽 영역 — 엔진은 지금 영역 하나만 둔다).
     pub(in crate::renderer::typeset) fn share_hu(&self) -> i32 {
         self.total_hu
     }
@@ -63,14 +53,4 @@ impl NoteArea {
 mod tests {
     use super::NoteArea;
 
-    #[test]
-    fn spacing_follows_area() {
-        // 영역이 비었으면 위 + 아래 여백(850 + 567), 아니면 각주 사이(283).
-        let empty = NoteArea { first_spacing_hu: 1417, between_hu: 283, ..NoteArea::default() };
-        assert_eq!(empty.spacing_hu(), 1417);
-        let used = NoteArea { has_notes: true, total_hu: 4717, ..empty };
-        assert_eq!(used.spacing_hu(), 283);
-        assert_eq!(used.share_hu(), 4717);
-        assert_eq!(used.recount(), 4717);
-    }
 }

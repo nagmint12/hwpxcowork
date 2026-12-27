@@ -47,9 +47,12 @@ impl LayoutEngine {
         images: &[BinDataContent],
         body_bottoms: &BodyFlowBottoms,
     ) {
+        // [hwpx-cowork] 2026-12-27 각주의 단은 각주가 든 띠의 단이다 — 그 쪽의 마지막 띠(각주를 단마다 두는 쪽에는 그 뒤에 새 띠가 서지 않는다). 쪽을 연 띠의 단으로 찾으면, 1단 머리 뒤의 두 단 띠에서 둘째 단에 자리를 잡은 각주를 첫 단에 그려
+        // 거기 놓인 표 조각과 겹쳤다(한/글 2022 시험지 `n4_cols` 2단_글자표_LFTn_이어: 각주 405px ↔ 113px). 6종을 켠 문서만 — 끈 문서의 그림은 그대로 둔다.
+        let columns = page.column_contents.iter().rev().find_map(|column| column.zone_layout.as_ref()).unwrap_or(layout);
         let policy = FramePolicy {
             placement: shape.placement,
-            columns: layout.column_areas.len() as u16,
+            columns: columns.column_areas.len() as u16,
         };
         let mut groups = BTreeMap::<u16, Vec<usize>>::new();
         for (index, note) in page.footnotes.iter().enumerate() {
@@ -63,7 +66,7 @@ impl LayoutEngine {
                 .iter()
                 .map(|&index| page.footnotes[index].clone())
                 .collect::<Vec<_>>();
-            let mut area = policy.area(layout, column);
+            let mut area = policy.area(columns, column);
             area.height =
                 self.estimate_footnote_area_height(&notes, paragraphs, shape, styles, area.width);
             area.y = layout.body_area.y + layout.body_area.height - area.height;

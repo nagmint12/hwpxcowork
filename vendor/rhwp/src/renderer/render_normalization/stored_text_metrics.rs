@@ -230,7 +230,6 @@ fn refresh_managed_cell_lines<S: crate::storage::Storage>(
     if stale {
         for (paragraph, line) in cell.paragraphs.iter_mut().zip(current) {
             paragraph.line_segs[0] = line;
-            paragraph.source_line_seg_vertical_pos = None;
         }
     }
     Ok(())
@@ -290,25 +289,6 @@ fn managed_cell_line(
     Some((current, stale))
 }
 
-fn project(
-    paragraph: &Paragraph,
-    cell: bool,
-    hwpx_cells: bool,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> Option<Paragraph> {
-    match project_with_storage(
-        paragraph,
-        cell,
-        hwpx_cells,
-        styles,
-        dpi,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
 fn project_with_storage<S: crate::storage::Storage>(
     paragraph: &Paragraph,
     cell: bool,
@@ -355,23 +335,6 @@ fn project_with_storage<S: crate::storage::Storage>(
     Ok(projected)
 }
 
-pub(crate) fn normalize(
-    paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    hwpx_cells: bool,
-) -> Option<Vec<Paragraph>> {
-    match normalize_with_storage(
-        paragraphs,
-        styles,
-        dpi,
-        hwpx_cells,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
 pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(
     paragraphs: &[Paragraph],
     styles: &ResolvedStyleSet,
