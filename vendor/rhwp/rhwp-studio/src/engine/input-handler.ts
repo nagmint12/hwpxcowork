@@ -3944,24 +3944,12 @@ export class InputHandler {
     this.updateCaret(true);
   }
 
-  async prepareAsyncExport(pause = () => new Promise<void>(resolve => setTimeout(resolve, 0))): Promise<void> {
-    // [hwpx-cowork] 저장을 요청한 문서에서만 다음 쪽을 진행한다. 이벤트 사이의 새 입력은
-    // 엔진이 보존한 최신 컷에서 이어지며, 쪽 변경 알림도 일반 idle runner와 같다.
-    const generation = this.wasm.documentGeneration;
-    while (this.wasm.typesetTailPending()) {
-      await pause();
-      if (generation !== this.wasm.documentGeneration) throw new Error('저장 준비 중 문서가 바뀌었습니다.');
-      if (!this.wasm.typesetTailPending()) break;
-      this.typesetTailRunner.cancel();
-      const result = this.wasm.stepTypesetTail(TYPESET_TAIL_STEP_BUDGET_MS);
-      if (result.status === 'complete' || result.status === 'stale') this.completeTypesetTail('async-export');
-      if (result.status === 'fallback' || result.status === 'none') break;
-      // 저장이 넘기는 `pause` 는 타이머와 작업자의 전갈보다 먼저 이어진다(scheduler.yield). 작업자를 기다릴 때는 실제로 쉬어야
-      // 그 답을 받는다.
-      const wait = result.retryAfterMs;
-      if (wait) await new Promise<void>(resolve => setTimeout(resolve, wait));
-    }
-  }
+  /**
+   * [hwpx-cowork] 2026-12-27 저장 준비는 엔진이 한다(미뤄 둔 범위 서식만 원문에 적는다 — `finish_interactive_layout_for_export`). 여기서 남은 쪽 나눔을
+   * 돌리지 않는다: 저장에는 조판이 필요 없고, 돌리면 1,002쪽 문서 앞쪽을 고친 뒤의 저장이 뒤 1,000쪽의 쪽 나눔(약 5초)을 기다렸다. 쪽 나눔은 쉬는 동안
+   * 종전대로 이어진다. 호스트 저장 작업자가 부르는 자리는 그대로 둔다.
+   */
+  async prepareAsyncExport(_pause?: () => Promise<void>): Promise<void> { /* 할 일 없음 */ }
 
   /** [hwpx-cowork] 동기 인쇄·내보내기에서 남은 쪽을 끝낸다. */
   flushTypesetTailIfPending(reason = 'manual'): boolean {
@@ -4002,7 +3990,7 @@ export class InputHandler {
       || reason === 'input-blur' || reason === 'after-input-blur' || reason === 'idle-auto'
       || reason === 'before-deactivate' || reason === 'before-dispose'
     )) {
-      // [hwpx-cowork] 이 명령들은 원본에 바로 적용된다. 저장의 prepareAsyncExport가 마지막 세대를 마무리한다.
+      // [hwpx-cowork] 이 명령들은 원본에 바로 적용된다. 남은 조판은 아래에서 다시 이어 간다(저장은 조판을 기다리지 않는다 — 2026-12-27).
       this.startTypesetTailIfPending();
       return false;
     }
@@ -5286,7 +5274,7 @@ export class InputHandler {
 
   /**
    * [hwpx-cowork] 2026-12-15 캐럿 자리가 읽기 전용 필드(문서 정보·날짜 코드·문서 날짜·파일 경로) 안이라 글 넣기·글자 지우기를 막는가 — 한/글 2022 실측
-   * (`artifacts/caret-codes-20261215/save-cmp/out/h-all.json` p12: 안에서 글자·IME·Tab·Enter·Backspace·Delete 는 아무 일도 없다).
+   * (한/글 문서 p12: 안에서 글자·IME·Tab·Enter·Backspace·Delete 는 아무 일도 없다).
    */
   readOnlyFieldBlocks(pos: DocumentPosition): boolean {
     if (this.cursor.isInHeaderFooter() || this.cursor.isInFootnote()) return false;

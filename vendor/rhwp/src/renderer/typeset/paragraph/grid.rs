@@ -4,7 +4,6 @@
 //! 덧붙임 — `paragraph_layout`)가 같은 함수를 쓴다. 근거는 격자 입력과
 //! 한/글 2022 값 probe_objects_r6c{grid,vpos,vposg}_hangul.json(예측 45/45 맞음).
 
-use super::metrics::FormattedParagraph;
 use crate::model::{
     compatibility::FlowOptions,
     control::Control,
@@ -13,10 +12,8 @@ use crate::model::{
 };
 use crate::renderer::{
     hwpunit_to_px,
-    style_resolver::{ResolvedParaStyle, ResolvedStyleSet},
-    typeset::TypesetState,
+    style_resolver::ResolvedParaStyle,
 };
-use crate::storage::Storage;
 
 ///
 ///
@@ -207,121 +204,6 @@ pub(crate) fn line_cell(rule: LineGridRule, line: LineGridLine) -> LineCell {
 
 // [hwpx-cowork] 2026-11-28 단 K7(결과 그대로): `is_plain_column_text` 는 단 다시 채우기 쪽
 // `typeset/section/column_text.rs` 로 옮겼다(몸통 그대로). 옛 이름은 이 다시 내보내기가 살린다.
-
-pub(in crate::renderer::typeset) fn at_height<S: Storage>(
-    st: &TypesetState,
-    current_height: f64,
-    natural: &FormattedParagraph,
-    para: &Paragraph,
-    paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    storage: &S,
-) -> Result<Option<FormattedParagraph>, S::Error> {
-    let step = paragraphs_line_grid(paragraphs);
-    if step <= 0 {
-        return Ok(None);
-    }
-    let Some(style) = styles.para_styles.get(para.para_shape_id as usize) else {
-        return Ok(None);
-    };
-    let rule = LineGridRule::for_paragraph(step, styles.flow_options, Some(style));
-    let hu = |px: f64| crate::renderer::px_to_hwpunit(px, dpi);
-    if rule.grid <= 0
-        || st.col_count != 1
-        || !matches!(style.head_type, HeadType::None)
-        || st.current_endnote_flow
-        || st.wrap_around_cs >= 0
-        || natural.tac_outer_margin_v_px != 0.0
-    {
-        return Ok(None);
-    }
-    // [hwpx-cowork] consumes the formatter's natural rows. 2026-12-27: 저장된 세로 위치로 칸을 확인하지 않는다 — 한/글은 그 자리를 읽지 않고 줄마다 칸을 센다(시험지 `b2_grid` 를 다시 저장한 것:
-    // 구역 첫 문단이 1,980 만 나아가 떠 있는 표가 450 위에 섰다).
-    let uses_stored_lines = !para.lines_are_built()
-        && (0..para.line_segs.len()).all(|i| {
-            !crate::renderer::composer::line_metrics_regenerated(para, i)
-        });
-    let mut paint = match &natural.computed_paragraph {
-        Some(c) => crate::storage::try_clone(c, storage)?,
-        None => crate::renderer::composer::compose_paragraph_in_context_with_storage(
-            para, styles, storage,
-        )?,
-    };
-    let px = |v| hwpunit_to_px(v, dpi);
-    let ceil_grid = |v: i32| ceil_to_grid(v, step);
-    if paint.grid_spacing.is_some() || paint.lines.is_empty()
-        || paint.lines.len() != natural.line_count()
-        || (uses_stored_lines && paint.lines.len() != para.line_segs.len())
-        || paint.lines.iter().enumerate().any(|(i, l)| {
-            l.line_height <= 0
-                || l.line_height != hu(natural.line_heights[i])
-                || l.line_spacing != hu(natural.line_spacings[i])
-                || l.line_height.saturating_add(l.line_spacing) <= 0
-        })
-    {
-        return Ok(None);
-    }
-
-    let mut heights = storage.vec(paint.lines.len())?;
-    let mut spacings = storage.vec(paint.lines.len())?;
-    let mut extras = storage.vec(paint.lines.len())?;
-    let mut advance = 0.0;
-    for line in &mut paint.lines {
-        // [hwpx-cowork] 2026-11-26: 줄마다 한 식(`line_cell`) — 본체·칸·줄 위 덧붙임.
-        let cell = line_cell(
-            rule,
-            LineGridLine::of_style(line.line_height, line.line_spacing, line.baseline_distance, style, dpi),
-        );
-        heights.push(px(cell.body));
-        spacings.push(px(cell.pitch - cell.body));
-        // 한/글 저장 글높이 1100HU는 그대로이고, 180%의 다음 줄 위끝은 2400HU.
-        line.line_spacing = cell.pitch - line.line_height;
-        extras.push(cell.top_extra);
-        advance += px(cell.pitch);
-    }
-    // [hwpx-cowork] 2026-11-26 R6C: 문단 위·아래 간격은 기본 갈래만 격자 배수로 올린다(둘째 갈래는 그대로).
-    let snap_spacing = |v: i32| if rule.base_on_grid { v } else { ceil_grid(v) };
-    let before = snap_spacing(hu(natural.spacing_before));
-    // [hwpx-cowork] 2026-11-26 R6C: 첫 줄 위끝을 격자 배수로 올리는 것(카드 A-06 — G(앞 흐름 끝))은 기본 갈래만이다. 둘째 갈래(MS_WORD)는
-    // 앞 흐름 끝 그대로 — 한/글 2022 값 r6cvposg: 고정 800 두 줄(끝 1600) 뒤 격자 비율 100 문단 첫 줄 vpos 1600(G 면 2400).
-    let lead = if rule.base_on_grid {
-        before
-    } else {
-        hu(column_alignment(current_height, step, dpi)).saturating_add(before)
-    };
-    let (spacing_before, spacing_after) = (px(lead), px(snap_spacing(hu(natural.spacing_after))));
-    paint.grid_spacing = Some((spacing_before, spacing_after));
-    paint.line_top_extra = extras;
-    let last_gap = *spacings.last().expect("nonempty grid lines");
-    Ok(Some(FormattedParagraph {
-        exact_reflow_text_box: !uses_stored_lines || natural.exact_reflow_text_box,
-        computed_paragraph: Some(paint),
-        total_height: spacing_before + advance + spacing_after,
-        line_heights: heights,
-        line_spacings: spacings,
-        spacing_before,
-        spacing_after,
-        height_for_fit: spacing_before + advance - last_gap,
-        tac_outer_margin_v_px: 0.0,
-    }))
-}
-
-pub(super) fn publish<S: Storage>(
-    st: &mut TypesetState,
-    index: usize,
-    fmt: &FormattedParagraph,
-    storage: &S,
-) -> Result<(), S::Error> {
-    if let Some(comp) = fmt
-        .computed_paragraph
-        .as_ref()
-        .filter(|p| p.grid_spacing.is_some())
-    {
-        st.record_grid_paragraph_with_storage(index, comp, storage)?;
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod line_cell_tests {

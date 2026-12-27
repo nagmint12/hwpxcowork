@@ -71,19 +71,22 @@ impl SectionTypesetJob {
         }
         let began = first_column_of(&self.state, column, at);
         let now = column_now(&self.state);
+        // 떠 있는 표의 첫 조각만 이 단에 놓고 나머지를 다음 단에 남긴 앵커도 두 단에 걸친 문단이다(한/글 2022 시험지 `x01_passed` 문단 519: 앞 쪽 49,500 에 남고
+        // 뒤의 보호 문단은 이어진 조각 아래 16,800 에서 시작한다).
+        let splits = self.state.queued_record_tables.iter().any(|entry| entry.para_index == at && entry.carry.is_some());
         if let Some(chain) = self.chain.take() {
             let opens = input.paragraphs[at].starts_flow_zone() || style_of(input, at).is_some_and(|style| style.page_break_before);
             if let Some((snapshot, notes)) = chain.back.as_ref().filter(|_| !opens && began.is_some_and(|began| began != chain.column)) {
                 self.go_back(chain.head, snapshot, notes.clone());
                 return;
             }
-            if keeps_with_next(input, at) && began == Some(chain.column) && now == chain.column {
+            if keeps_with_next(input, at) && !splits && began == Some(chain.column) && now == chain.column {
                 self.chain = Some(KeepChain { last: at, ..chain });
                 return;
             }
         }
         // 두 단에 걸쳐 나뉜 문단은 다음 문단과 함께 가지 않는다.
-        if keeps_with_next(input, at) && began == Some(now) {
+        if keeps_with_next(input, at) && !splits && began == Some(now) {
             let tops = self.state.first_lined_paragraph(input.paragraphs, input.styles).is_none_or(|first| first == at);
             self.chain = Some(KeepChain { head: at, last: at, column: now, back: back.filter(|_| !tops && !moved) });
         }

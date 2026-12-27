@@ -41,6 +41,24 @@ export const PATCHES = [
   // 2026-11-18 GitHub Pages(공개 주소)에서는 AI 도우미 API 키를 저장하지 않는다 — 그 밖의 배포에서는 동작이 바뀌지 않는다
   ...AI_KEY_STORAGE_PATCHES,
   {
+    // [hwpx-cowork] 2026-12-27 0.9.5 까지의 서버가 전원 차단 뒤 빈 엔진 사본을 1년 불변 캐시로 내보낸 일이 있어, 서버를 고쳐도 그 기기의 캐시에는
+    // 깨진 엔진이 남는다(엔진 주소가 그대로면 다시 묻지 않는다). 받은 바이트를 컴파일하지 못했을 때만 캐시를 거치지 않고 한 번 더 받는다 —
+    // cache: 'reload' 는 받은 것으로 캐시를 고쳐 써서 다음부터는 보통대로 열린다. 다시 받아도 안 되면 처음 오류를 그대로 던진다.
+    id: 'engine-reload-broken-cache-once',
+    file: 'src/core/wasm-bridge.ts',
+    why: '브라우저 캐시에 깨진 엔진이 남은 기기가 캐시를 지우지 않아도 스스로 풀린다',
+    anchor: '        WebAssembly.instantiateStreaming = (...args) => instantiateStreaming.call(WebAssembly, ...args).then(keep);',
+    replace: () => `        WebAssembly.instantiateStreaming = (...args) => instantiateStreaming.call(WebAssembly, ...args)
+          .catch(async (error: unknown) => {
+            const { url } = await args[0];
+            if (!(error instanceof WebAssembly.CompileError) || !/^https?:/.test(url)) throw error;
+            console.warn('[WasmBridge] 받아 둔 엔진을 읽지 못해 다시 받습니다:', error);
+            try {
+              return await instantiateStreaming.call(WebAssembly, fetch(url, { cache: 'reload' }), args[1]);
+            } catch { throw error; }
+          }).then(keep);`,
+  },
+  {
     // 2026-11-18 사용자 요청: 한글 조합 중인 글자를 덮던 검은 상자(흰 글자 — 0.5초마다 깜빡임)를 없앤다.
     // 조합 글자는 이미 본문(canvas)에 보통 글자로 그려져 있다 — 그 뒤에 보통 캐럿만 둔다. 조합 처리(넣기·바꾸기·확정)는 그대로.
     id: 'ime-composition-plain-caret',

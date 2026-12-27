@@ -3,20 +3,4 @@
 //! `register_queued_table_footnotes`·`first_table_footnote_anchor_offset`)를 몸통 글자 그대로 옮겼다(옛 이름 그대로).
 //! 각주 목록 높이·넣기 판정의 칸 각주 자리.
 
-use crate::renderer::typeset::{
-    estimate_footnote_note_height, Footnote, FootnoteRef, FootnoteSource, TypesetEngine, TypesetState,
-};
-
-impl TypesetEngine {
-    /// 표 칸의 각주를 이 쪽에 통째로 싣는다(단이 여럿인 본문의 글자처럼 표).
-    pub(in crate::renderer::typeset) fn register_unqueued_table_footnote(&self, st: &mut TypesetState, footnote: &Footnote, source: FootnoteSource) {
-        st.record_current_footnote(FootnoteRef {
-            column_index: 0,
-            number: footnote.number,
-            source,
-            fragment: None,
-        });
-        st.add_footnote_height(estimate_footnote_note_height(footnote, self.dpi));
-    }
-}
 

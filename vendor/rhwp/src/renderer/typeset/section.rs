@@ -11,13 +11,10 @@ mod columns;
 mod controls;
 mod entry;
 mod flow;
-pub(super) mod heading;
 mod keep_chain;
 mod merged_note_refill;
-mod post_flow;
 pub(crate) use checkpoints::{
-    PackedCheckpoints,
-    ParkedOutcome, ParkedSection, ResumeOutcome, ResumeRequest, SectionCheckpoints, TailWindow, tail_items_fit,
+    PackedCheckpoints, ParkedSection, ResumeRequest, SectionCheckpoints, TailWindow, tail_items_fit,
 };
 
 /// [hwpx-cowork] 구역 작업의 불변 입력. 작업 상태에는 이 참조를 보관하지 않는다.
@@ -195,8 +192,7 @@ impl ReflowControl {
         let enabled = paragraphs.iter().any(|para| {
                 para.controls.iter().any(crate::renderer::typeset::table::record_place::free::stays_on_page)
                     // [hwpx-cowork] 2026-12-27 표와 한 문단인 자유 그림·도형도 같은 판정이다(`record_place/stacked.rs`).
-                    || para.controls.iter().any(|control| matches!(control, crate::model::control::Control::Table(_)))
-                        && para.controls.iter().any(|control| crate::renderer::list_layout::stacked_object(control) && crate::renderer::typeset::table::record_place::free::is_free(control))
+                    || para.controls.iter().any(|control| crate::renderer::list_layout::stacked_object(control) && crate::renderer::typeset::table::record_place::free::is_free(control))
                     // [hwpx-cowork] 2026-11-27 R8C-18: 그릇 안 그릇 밖 쪽·종이 기준 개체는 저장 줄 있는 문단도(`page_band_verdict_at`).
                     || para
                         .controls
@@ -638,61 +634,6 @@ impl TypesetEngine {
         )
     }
 
-    /// [hwpx-cowork] 2026-11-28: 되감기(`rewind`·`rebuild`)를
-    /// 부르는 자리 하나. 1단계는 지금 rhwp 의 미리 보는 붙들기(
-    /// 합성 줄 문단 `keep_synthetic_paragraph_together`)을 그대로 부른다 — 한/글은 넘친 뒤 되감지만 rhwp 는 놓기 전에
-    /// 쪽을 넘긴다. 차례·값 그대로. 넘친 뒤 되감기로 바꾸는 것은 3단계.
-    fn rewind_keep_together_with_storage<S: crate::storage::Storage>(
-        &self,
-        st: &mut TypesetState,
-        input: &SectionTypesetInput<'_>,
-        para_idx: usize,
-        para: &Paragraph,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        // [hwpx-cowork] 2026-12-27 되돌아온 제목 묶음은 다음 단에서 시작한다(`keep_chain.rs`).
-        if st.starts_in_next_column(para_idx) {
-            return st.advance_column_or_new_page_with_storage(storage);
-        }
-        self.keep_synthetic_paragraph_together(
-            st,
-            para_idx,
-            input.paragraphs,
-            input.composed,
-            input.styles,
-            input.measured_tables,
-        );
-        Ok(())
-    }
-
-    /// [hwpx-cowork] 2026-11-28 K4: 수용 뒤 제어(`line_controls`)를 부르는
-    /// 자리 하나. 1단계는 지금 rhwp 의 문단 제어 놓기(`section/controls.rs place_paragraph_controls_with_storage`)를
-    ///
-    ///
-    #[allow(clippy::too_many_arguments)]
-    fn line_controls_with_storage<S: crate::storage::Storage>(
-        &self,
-        st: &mut TypesetState,
-        input: &SectionTypesetInput<'_>,
-        para_idx: usize,
-        para: &Paragraph,
-        has_table: bool,
-        picture_host_origin: (usize, u16, f64),
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        self.place_objects(
-            st,
-            para_idx,
-            para,
-            input.paragraphs,
-            input.styles,
-            input.section_index,
-            has_table,
-            picture_host_origin,
-            storage,
-        )
-    }
-
     /// [hwpx-cowork] 2026-11-28: 단 채우기(`fill_column`)의 한 걸음 = 문단 하나.
     /// `step_section_with_storage` 문단 고리 몸통을 그대로 옮겼다(결과 그대로 — 1단계). 고리의 `continue` 는 여기서
     /// 차례·값은
@@ -772,19 +713,6 @@ impl TypesetEngine {
         // [hwpx-cowork] 2026-11-27 G2: 앞 문단이 단/쪽을 넘겼으면 새 단/쪽 처음에 대기열 표 조각을 먼저 놓는다.
         // [hwpx-cowork] 2026-11-28: 단 채우기 들머리 대기열 — 함수 뒤로, 차례 그대로.
         self.drain_fill_column_entry_queue(st, input);
-        // [hwpx-cowork] 2026-12-25 빈 문단은 글 줄 짓기를 거치지 않고 이 쪽의 꼬리로 거둬질 수 있다. 남은 조각이 있는 떠 있는 표의 띠에 걸렸으면 먼저 그 표를 끝까지
-        // 놓고 마지막 조각 아래에서 센다(밀림 2 — 공개 문서 `issue8891` 문단 873: 네 쪽에 걸친 표 뒤의 빈 줄이 한/글은 마지막 쪽 27,268, 엔진은 첫 쪽).
-        if para.text.is_empty() && para.controls.is_empty() && !explicit_page_break && !para.starts_flow_zone() {
-            let empty = crate::renderer::typeset::controls::paragraph_flow::TableParagraphInput {
-                para_idx, para, composed: composed.get(para_idx), styles, measured_tables,
-                paragraphs_all: paragraphs, composed_all: composed,
-            };
-            self.leave_blocked_column(st, &empty, storage)?;
-        }
-        // [hwpx-cowork] 2026-12-25 다음 조각이 남은 6종 표 아래에는 어떤 문단의 줄도 서지 않는다.
-        if !explicit_page_break && !para.starts_flow_zone() {
-            self.leave_column_of_continuing_records(st, (para_idx, paragraphs, composed), styles, measured_tables, storage)?;
-        }
         st.consume_pending_table_terminal_gap(para_idx, paragraphs, styles, self.dpi);
         // [#4533 HWP3] 자리차지 밴드 비예약 판별용 — 표 경로 포함 전 문단 공통.
         if std::env::var("RHWP_FLOW_DBG").is_ok() {
@@ -838,36 +766,18 @@ impl TypesetEngine {
             );
         }
 
-        // [Task #362] 어울림(Square wrap) 표 옆 paragraph 흡수.
-        // Paginator engine.rs:288-320 동일 시멘틱.
-        // 직전에 처리한 Square wrap 표의 (cs, sw) 와 동일한 LINE_SEG 를 가진
-        // 후속 paragraph 는 표 옆에 배치되므로 height 소비 없이 wrap_around_paras 에 기록.
-        let issue2424_wrap_started = issue2424_ts_enabled.then(std::time::Instant::now);
-        let issue2424_wrap_absorbed = self.typeset_wrap_around_paragraph(
-            st,
-            para,
-            paragraphs,
-            para_idx,
-            has_table,
-            page_def,
-            composed.get(para_idx),
-            styles,
-        );
-        Issue2424TypesetProfile::add(&mut issue2424_prof.wrap_around, issue2424_wrap_started);
-        if issue2424_wrap_absorbed {
-            return Ok(None);
-        }
-
         st.ensure_page_with_storage(storage)?;
         job.merged_note_refill.enter_page(
             st, para_idx, boundary.force_page_break || boundary.para_style_break, note_entry, storage,
         )?;
         let note_marker = job.merged_note_refill.marker(st, input, para_idx);
 
-        //
-        self.rewind_keep_together_with_storage(st, input, para_idx, para, storage)?;
+        // [hwpx-cowork] 2026-12-27 되돌아온 제목 묶음은 다음 단에서 시작한다(`keep_chain.rs`). 새 단의 대기열은 그 글보다 먼저다.
+        if st.starts_in_next_column(para_idx) {
+            st.advance_column_or_new_page_with_storage(storage)?;
+            self.drain_fill_column_entry_queue(st, input);
+        }
 
-        let picture_host_origin = (st.pages.len(), st.current_column, st.current_height);
         st.note_paragraph_top(para_idx); // [hwpx-cowork] 2026-12-26
         // [hwpx-cowork] 2026-11-28: 줄 수용(`accept_line`)을 부르는 자리.
         self.accept_lines_with_storage(
@@ -881,50 +791,14 @@ impl TypesetEngine {
             issue2424_prof,
             storage,
         )?;
-        // [hwpx-cowork] 실제 단·표 원장은 조각 작업이 소유한다. 첫 조각 이전에 빈
-        // 호스트의 뒤 제어와 단 마감을 이 임시 구역에 적용하지 않는다.
-
-        //
-        // 단 직접 마감을 생략)를 쪽 구동이 받아 그 쪽을 사본에서 다시 — 받는 쪽은 주석.
+        // [hwpx-cowork] 2026-11-27: 단 고리 결과 0x84(각주 되메움이 처음 내고, 그 위는 전달하며
+        // 직접 마감을 생략)를 쪽 구동이 받아 그 쪽을 사본에서 다시 — 받는 쪽은 각주 되메움.
         if let Some(snapshot) = job.merged_note_refill.after_body(self, st, input, para_idx, note_marker, storage)? {
             // [hwpx-cowork] 2026-11-28: 결과를 위로 낸다 — 0x84 는 단 고리를 지나 쪽 고리(`page_loop_step`)가 받는다.
             return Ok(Some((ColumnLoopOutcome::NoteRefill(snapshot), para_idx)));
         }
-        self.finish_paragraph_anchor_state(
-            st,
-            composed,
-            styles,
-            measured_tables,
-            page_def,
-            para_idx,
-            para,
-            paragraphs,
-            has_table,
-            issue2424_ts_enabled,
-            issue2424_prof,
-        );
-
-        // [hwpx-cowork] 2026-12-22 ups093: 첫 줄이 앞 쪽에 들지 않아 문단이 통째 다음 쪽으로 넘어갔으면 개체의 앵커 자리도 새 쪽의 문단 위다 —
-        // 앞 쪽에서 잡은 자리를 쓰면 그 쪽 끝을 넘는 그림을 다시 넘기지 않는다(issue8842 구역 2 문단 700: 163쪽 62946 에서 시작, 높이
-        // 61640 그림은 164쪽 맨 위).
-        let picture_host_origin = match st.moved_para_start {
-            Some((moved, page, column, top))
-                if moved == para_idx && !has_table && (page, column) == (st.pages.len(), st.current_column) =>
-            {
-                (page, column, top)
-            }
-            _ => picture_host_origin,
-        };
-        // [hwpx-cowork] 2026-11-28 K4: 수용 뒤 제어(`line_controls`)를 부르는 자리.
-        self.line_controls_with_storage(
-            st,
-            input,
-            para_idx,
-            para,
-            has_table,
-            picture_host_origin,
-            storage,
-        )?;
+        // [hwpx-cowork] 2026-11-28: 수용 뒤 제어(`line_controls`)를 부르는 자리.
+        self.place_line_controls(st, para_idx, para, paragraphs, styles, section_index, has_table, storage)?;
         // [hwpx-cowork] 2026-11-26: 흐름 관계 판정이 다시 조판을 냈다 — 한/글은 그 쪽을 처음부터 다시 조판한다.
         // 그 쪽의 쪽·종이 기준 보통 층 기록(판정한 개체 + 앞서 판정 0 으로 놓은 차수 0 띠)은 남겨 쪽 맨 위부터
         // 글을 막고, 나머지(글자처럼·문단 기준·글 뒤/앞)는 사본으로 되돌리며 빠져 다시 놓인다. 사본이 그 쪽 처음이면 남긴

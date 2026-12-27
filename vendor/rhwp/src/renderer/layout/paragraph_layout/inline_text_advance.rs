@@ -72,10 +72,6 @@ impl InlineTextAdvance {
         self.languages[index]
     }
 
-    pub(super) fn width(&self, start: usize, end: usize) -> f64 {
-        self.prefix[end] - self.prefix[start]
-    }
-
     pub(super) fn positions(&self, start: usize, end: usize) -> Vec<f64> {
         let origin = self.prefix[start];
         self.prefix[start..=end]

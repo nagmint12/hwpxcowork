@@ -653,29 +653,6 @@ impl LayoutFrame {
             carved_height: self.carved_height,
         })
     }
-    pub(crate) fn try_restore_append_checkpoint<
-        S: crate::renderer::style_resolver::storage::Storage,
-    >(
-        &mut self,
-        checkpoint: &FrameAppendCheckpoint,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        // Reserve before mutating semantic state. A failed reservation leaves
-        // both the previous rows and the current trial available to the caller.
-        let additional = checkpoint
-            .intervals
-            .len()
-            .saturating_sub(self.current_intervals.len());
-        storage.reserve(&mut self.current_intervals, additional)?;
-        self.rows.truncate(checkpoint.row_count);
-        self.top = checkpoint.top;
-        self.current_intervals.clear();
-        self.current_intervals
-            .extend(checkpoint.intervals.iter().cloned());
-        self.next_geometry_event = checkpoint.next_geometry_event;
-        (self.push, self.carved_height) = (checkpoint.push, checkpoint.carved_height);
-        Ok(())
-    }
 
     pub(crate) fn restore_owned_append_checkpoint(&mut self, checkpoint: FrameAppendCheckpoint) {
         self.rows.truncate(checkpoint.row_count);
@@ -1032,63 +1009,6 @@ impl LayoutFrame {
         !self.exclusions.is_empty()
     }
 
-    pub(crate) fn try_absorb_whitespace_only_rows<S: Storage>(
-        &mut self,
-        text: &str,
-        first_row: usize,
-        storage: &S,
-    ) -> Result<usize, S::Error> {
-        let chars = storage.collect(text.chars())?;
-        let is_absorbable = |row: &PhysicalRow| -> bool {
-            let mut saw_char = false;
-            for segment in &row.segments {
-                for index in segment.text_range.start as usize..segment.text_range.end as usize {
-                    let Some(ch) = chars.get(index) else {
-                        return false;
-                    };
-                    if *ch == '\r' || *ch == '\n' {
-                        return false;
-                    }
-                    if !ch.is_whitespace() {
-                        return false;
-                    }
-                    saw_char = true;
-                }
-            }
-            saw_char
-        };
-
-        let mut absorbed = 0usize;
-        let mut index = self.rows.len();
-        while index > first_row.saturating_add(1) {
-            index -= 1;
-            if !is_absorbable(&self.rows[index]) {
-                continue;
-            }
-            let row = self.rows.remove(index);
-            let shift = row
-                .metrics
-                .line_height
-                .saturating_add(row.metrics.line_spacing);
-            let end = row
-                .segments
-                .last()
-                .map(|segment| segment.text_range.end)
-                .unwrap_or(0);
-            if let Some(previous) = self.rows.get_mut(index - 1) {
-                if let Some(last) = previous.segments.last_mut() {
-                    last.text_range.end = last.text_range.end.max(end);
-                }
-            }
-            for later in self.rows.iter_mut().skip(index) {
-                later.metrics.vertical_pos = later.metrics.vertical_pos.saturating_sub(shift);
-            }
-            self.top = self.top.saturating_sub(shift);
-            absorbed += 1;
-        }
-        Ok(absorbed)
-    }
-
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
     }
@@ -1199,15 +1119,6 @@ impl LayoutFrame {
         self.project_line_segs_since(0)
     }
 
-    pub(crate) fn restore_append_checkpoint(&mut self, checkpoint: &FrameAppendCheckpoint) {
-        match self.try_restore_append_checkpoint(
-            checkpoint,
-            &crate::renderer::style_resolver::storage::Unbounded,
-        ) {
-            Ok(()) => (),
-            Err(never) => match never {},
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1276,13 +1187,14 @@ mod tests {
         let before = list.append_checkpoint();
         assert_eq!(list.carve(1_000).to_vec(), vec![0..10_000]);
         assert_eq!((list.top, list.push()), (1_500, Some(Push::Down)));
-        list.restore_append_checkpoint(&before);
+        list.restore_owned_append_checkpoint(before);
         assert_eq!((list.top, list.push()), (1_000, None));
+        let before = list.append_checkpoint();
         list.next_y_grid = 1_200;
         list.carve(1_000);
         assert_eq!(list.top, 2_400);
 
-        list.restore_append_checkpoint(&before);
+        list.restore_owned_append_checkpoint(before);
         list.blockers = vec![band(0..1_500, false), band(2_000..9_000, true)];
         assert_eq!(list.carve(1_000).to_vec(), vec![0..0]);
         assert_eq!((list.top, list.push()), (1_000, Some(Push::Next)));

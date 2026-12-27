@@ -76,14 +76,6 @@ impl TypesetEngine {
             }
         }
 
-        // [#1956] 명시적 쪽나누기 문단부터는 wrap 밴드 무효 — 새 쪽에는 anchor
-        // 개체가 없으므로 후속 문단을 옆에 흡수하면 안 된다. current_items 가 비어
-        // 있어 force_new_page 를 생략하는 경우에도 사용자 의도(새 쪽)는 동일하므로
-        // 밴드는 해제한다. (법령안 신구조문대비표: 쪽나누기 표제가 흡수되어 pi 6쪽 이탈)
-        if (force_page_break || para_style_break) && st.wrap_around_cs >= 0 {
-            st.finish_stored_wrap_matching();
-            st.close_square_band();
-        }
         // [#1955] 명시적 쪽나누기부터는 글뒤로 표 후행 흡수도 해제 (사용자 의도 새 쪽).
         if force_page_break || para_style_break {
             st.finish_behind_float_absorption();

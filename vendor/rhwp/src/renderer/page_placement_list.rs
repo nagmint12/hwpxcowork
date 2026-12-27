@@ -424,45 +424,7 @@ impl PagePlacementList {
         self.insert_with_storage(entry, storage).map(|_| ())
     }
 
-    /// 개체 하나 놓기(object_place)의 목록 쪽 차례: 자리식이 낸 차지 상자·줄 조각 배제(쪽 절대 HU)를 받아
-    /// `avoid` 이면 겹침 피하기로 내리고, 내린 배제를 목록에 끼운다(이미 있으면 자리만 고침).
-    /// 돌려주는 값 = (내린 줄 조각 배제, 내린 양 HU). 들어감 검사·다음 쪽(넘김 신호)은 부른 쪽이 한다.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn place_with_storage<S: crate::storage::Storage>(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        common: &CommonObjAttr,
-        natural: FrameExclusion,
-        avoid: bool,
-        require_both_overlap: bool,
-        storage: &S,
-    ) -> Result<(FrameExclusion, i32), S::Error> {
-        let mut candidate = PlacementCandidate::from_common(
-            para_index,
-            control_index,
-            common,
-            natural.horizontal.clone(),
-            natural.vertical.clone(),
-        );
-        let dy = if avoid {
-            self.push_below_earlier(&candidate, require_both_overlap) - natural.vertical.start
-        } else {
-            0
-        };
-        let mut line = natural;
-        if dy > 0 {
-            line.vertical = line.vertical.start + dy..line.vertical.end + dy;
-            candidate.vertical = line.vertical.clone();
-        }
-        self.upsert_with_storage(
-            PlacedObject::from_candidate(&candidate, common.z_order, Some(line.clone())),
-            storage,
-        )?;
-        Ok((line, dy.max(0)))
-    }
-
-    /// [hwpx-cowork] 2026-11-30 K9e (B): 다른 자리(표 조각 표 조각)가 자리를 정한 개체의 기록 — 차지 상자 `occupied`(겹침 피하기 대상)와 줄
+    /// [hwpx-cowork] 2026-11-30 K9e (B): 다른 자리(N5 표 조각)가 자리를 정한 개체의 기록 — 차지 상자 `occupied`(겹침 피하기 대상)와 줄
     /// 조각 배제 `line`(자리차지는 단 전폭 띠)을 따로 받아 끼운다(겹침 피하기로 옮기지 않음 — 자리는 이미 정해짐). 같은 열쇠면 바꿔 씀.
     pub(crate) fn place_settled_with_storage<S: crate::storage::Storage>(
         &mut self,
@@ -482,36 +444,6 @@ impl PagePlacementList {
         );
         self.upsert_with_storage(PlacedObject::from_candidate(&candidate, common.z_order, line), storage)?;
         Ok(())
-    }
-
-    /// `place_with_storage` + 들어감 검사: 내린 자리의 아래끝이 `limit`(쪽 절대 HU — 본문 아래끝에서 각주 몫을 뺀 자리)을
-    /// 넘으면 다음 쪽 대기열(넘김 신호) 몫이라 이 쪽 목록에는 내리지 않은 자리로 둔다 — 그 개체를 다음 쪽으로 보내는 일은
-    /// 기존 다음 쪽 경로(같은 앵커 `sibling_objects`·#8660)가 맡는다.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn place_fitting_with_storage<S: crate::storage::Storage>(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        common: &CommonObjAttr,
-        natural: FrameExclusion,
-        avoid: bool,
-        require_both_overlap: bool,
-        limit: i32,
-        storage: &S,
-    ) -> Result<(FrameExclusion, i32), S::Error> {
-        let placed = self.place_with_storage(
-            para_index,
-            control_index,
-            common,
-            natural.clone(),
-            avoid,
-            require_both_overlap,
-            storage,
-        )?;
-        if placed.1 > 0 && placed.0.vertical.end > limit {
-            return self.place_with_storage(para_index, control_index, common, natural, false, false, storage);
-        }
-        Ok(placed)
     }
 
     /// 기록의 줄 조각 배제를 바꾼다(자리차지 개체: 줄을 막는 띠는 단 전폭).

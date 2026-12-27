@@ -954,6 +954,7 @@ export class WasmBridge {
    */
   onBeforeExport: (() => void) | null = null;
   // [hwpx-cowork] 호스트 비동기 저장에서 현재 쪽 밖의 조판을 이벤트 루프에 양보한다.
+  // [hwpx-cowork] 2026-12-27 저장에는 조판이 필요 없다 — 엔진이 미뤄 둔 서식만 원문에 적고 사본을 만든다. 호스트 저장 작업자가 부르는 자리만 남긴다(하는 일 없음).
   prepareAsyncExport?: (pause?: () => Promise<void>) => Promise<void>;
 
   // [hwpx-cowork] 구버전 엔진과 짧은 문서는 동기 XML writer를 사용할 수 있다.

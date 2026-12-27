@@ -23,7 +23,7 @@ mod document_font_chain;
 mod hancom_font_choice;
 mod missing_fonts;
 use missing_fonts::FontRule;
-pub(crate) use missing_fonts::{missing_char_table, missing_latin_default};
+pub(crate) use missing_fonts::missing_latin_default;
 mod page_number;
 mod resolved;
 pub(crate) use crate::storage;
@@ -1338,7 +1338,7 @@ pub fn detect_lang_category(ch: char) -> usize {
         0x02C7..=0x02DD | 0x2020..=0x205E | 0x2100..=0x218B | 0x3200..=0x33FF |
         0xFF61..=0xFFDC | 0xFFE8..=0xFFEE => 5,
         // [hwpx-cowork] 2026-12-19 한/글 2022 실측(같은 방법 — 글자 전진, 슬롯마다 장평 100·90·80·70·60·50·120 을 준
-        // 맑은 고딕·한양중고딕 시험지, 앞 글자 한글·영문 모두: artifacts/conduct-20261219/E4-font/sheets/e4s·e4r): 보충 문장부호
+        // 맑은 고딕·한양중고딕 시험지, 앞 글자 한글·영문 모두): 보충 문장부호
         // U+2E00–2E7F(⸰ ⸱ ⸺ …)와 기호 글꼴 사용자 영역 U+F000–F0FF(Wingdings 기호 등)는 **기호 슬롯**이다 — 400자 모두 장평 50%.
         // U+F100 부터는 한글 슬롯 그대로(같은 시험지 F100–F10F 장평 100%). 종전 블록 기본값(한글)은 한글 슬롯 글꼴의 대체 사슬에
         // 기호 슬롯 사슬의 글꼴(Segoe UI Symbol·Wingdings·Times New Roman)이 없어 폭을 반각 어림·1em 으로 쟀다.

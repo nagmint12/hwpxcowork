@@ -5,17 +5,15 @@
 //! 인라인 컨트롤(표/도형) 삽입 위치를 식별한다.
 
 use super::layout::{
-    control_line_seg_index, estimate_text_width, estimate_text_width_unrounded,
-    hancom_regenerated_space_width, map_pua_bullet_char, resolved_to_text_style,
+    estimate_text_width, map_pua_bullet_char,
 };
 use super::style_resolver::{detect_lang_category, ResolvedStyleSet};
-use super::{hwpunit_to_px, px_to_hwpunit, TextStyle};
+use super::{hwpunit_to_px, TextStyle};
 use crate::model::control::Control;
 use crate::model::document::Section;
 pub use crate::model::paragraph::SpaceMetric;
 use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
 use crate::model::shape::{Caption, CaptionDirection, ShapeObject};
-use crate::renderer::layout_frame::LayoutFrame;
 pub use crate::renderer::layout_frame::ParagraphBox;
 
 mod frame_geometry;
@@ -23,8 +21,8 @@ mod inline_table_frame;
 mod nested_table_frames;
 mod vertical_cell_lines;
 pub(crate) use inline_table_frame::{
-    inline_table_needs_reflow_measurement, inline_table_needs_reflow_measurement_with_storage,
-    inline_table_width_cache_is_stale, inline_table_width_cache_is_stale_with_storage,
+    inline_table_needs_reflow_measurement,
+    inline_table_width_cache_is_stale,
     measured_inline_table_whole_height,
     measured_reflow_inline_table_with_storage, reflow_inline_table_heights_with_storage,
     alias_reflow_tables, measure_tac_table_with_storage, reflow_table_memo_scope,
@@ -43,10 +41,7 @@ mod stored_word_tail;
 pub(crate) use inline_picture_metrics::{
     inline_picture_ascent_ratio, inline_picture_occupied_size_hu, inline_picture_size_hu,
 };
-pub(crate) use stored_word_tail::{ project_current_body_box_rows_with_storage, project_current_marker_height_rows_with_storage,
-    project_current_source_program_rows_with_scratch, SourceProgramScratch, project_stored_soft_wraps_with_storage,
-    projects_current_marker_geometry,
-};
+pub(crate) use stored_word_tail::projects_current_marker_geometry;
 mod note_line_slots;
 mod punctuation_slots;
 pub(crate) use note_line_slots::NoteLineSlots;
@@ -187,15 +182,10 @@ mod auto_number_projection;
 pub(crate) mod click_here_guide;
 mod conjoining_jamo;
 pub(crate) use auto_number_projection::project_caption as project_caption_auto_numbers;
-pub(crate) use conjoining_jamo::{
-    project_stored_rows_with_selected_program,
-    project_stored_rows_with_selected_program_with_storage,
-};
 mod equation_line_metrics;
 mod mapped_symbol_fonts;
 mod stored_row_fragments;
 mod text_metric_origin;
-pub(crate) use stored_row_fragments::crosses_physical_frame as stored_rows_cross_physical_frame;
 pub(crate) use text_metric_origin::regenerated_row as line_metrics_regenerated;
 pub(crate) mod stored_row_projection;
 pub(crate) mod supplemental_clusters;
@@ -366,7 +356,7 @@ pub(crate) mod frame_memo;
 mod empty_line_metrics;
 pub(crate) mod inline_box_rows;
 mod line_breaking;
-pub(crate) use line_breaking::{prepare_textbox_grid, try_reflow_line_segs};
+pub(crate) use line_breaking::prepare_textbox_grid;
 // [hwpx-cowork] 문단 강제 개행과 자동 줄바꿈을 분리하는 판정을 배치에서도 공유한다.
 pub(crate) use line_breaking::squeeze_text_lines;
 // [hwpx-cowork] 2026-11-28 줄 메트릭 K5m: 줄 메트릭 들머리(`line_metrics::aggregate`·`line_spacing::{spacing, advance}`)
@@ -376,39 +366,31 @@ pub(crate) use line_breaking::{line_metrics, line_spacing};
 // [hwpx-cowork] 2026-11-30 mwoip: 폭 0 줄 항목 부호 판정(줄 짓기·쪽 나누기가 같은 판정을 읽는다).
 pub(crate) use line_breaking::control_is_zero_width_line_item;
 // [hwpx-cowork] 2026-12-19 글 없는 개체 문단의 줄 나눔·줄 소유 표지(폭 0 줄 항목 + 머리말·꼬리말) — 줄 짓기와 쪽 예산이 같은 판정.
-pub(crate) use line_breaking::control_is_row_marker;
 // [hwpx-cowork] 2026-12-18 줄 항목 부호(높이·간격 기준)와 항목 글자 크기 — 줄 구성·그리기 계획이 같은 판정을 읽는다.
-pub(crate) use line_breaking::{control_is_line_marker_item, item_font_size_px};
 // [hwpx-cowork] 2026-12-18 글자처럼 개체가 줄에서 차지하는 상자 — 쪽 예산(`typeset/paragraph/format.rs`)이 줄 밖 바깥 여백을 셀 때 읽는다.
 pub(crate) use line_breaking::inline_control_occupied_size_hwp_with_storage;
 pub(crate) use line_breaking::{
-    bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, font_rise_and_fall, object_row_metrics, text_item_metrics,
-    PictureTextMetrics,
-    compute_line_spacing_hwp, condense_space_savings_px, object_row_line_spacing_hwp,
-    overflow_space_hang_limit, overflowing_space_cut,
+    bottom_object_baseline, font_rise_and_fall, object_row_metrics, text_item_metrics,
+    compute_line_spacing_hwp, condense_space_savings_px,
 };
 
 mod picture_anchor_projection;
 pub(crate) use line_breaking::{
-    control_is_square_float_object, control_is_width_neutral_marker, frame_metrics_for_line,
+    control_is_width_neutral_marker,
     paragraph_end_font_size_px, picture_flow_extra_height_hu, tac_caption_extra_height_hu,
     tac_caption_extra_width_hu,
-    text_word_ranges,
-    text_word_ranges_with_storage,
 };
 // [hwpx-cowork] 2026-11-28: 줄 짓기 들머리(`build_line::*`)·저장 줄 승인(`recut_stored_line`) — 단 채우기가
 // 부를 이름.
 #[allow(unused_imports)] // K5p 가 부르기 전까지 쓰는 곳 없음
-pub(crate) use line_breaking::{build_line, recut_stored_line};
+pub(crate) use line_breaking::{build_line,};
 pub mod lineseg_compare;
 
 pub(crate) use line_breaking::{
     control_owns_body_band, is_line_start_forbidden,
     layout_container_picture_band, layout_picture_anchor_in_frame, layout_picture_band,
     paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
-    reflow_line_segs_after_cell_split, reflow_line_segs_after_cell_text_edit,
-    reflow_line_segs_in_stored_section, restamp_indentation, row_is_carved_from_box,
-    supports_picture_band_frame_controls, tokenize_paragraph, BreakToken, StoredRowMissPolicy,
+    reflow_line_segs_after_text_edit, restamp_indentation, row_is_carved_from_box, tokenize_paragraph, BreakToken, StoredRowMissPolicy,
 };
 
 #[cfg(test)]

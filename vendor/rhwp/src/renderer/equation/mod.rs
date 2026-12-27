@@ -219,14 +219,19 @@ fn compute_flow_metrics_hwp(equation: &crate::model::control::Equation) -> (u32,
 }
 
 /// 한/글이 열 때 다시 재는 수식(baseLine 0·1, 0 이상). 스크립트가 비면 다시 잴 것이 없으므로 sz 를 쓴다.
+///
+/// [hwpx-cowork] 2026-12-27 판(`version`)이 빈 옛 수식은 다시 재지 않는다 — 적힌 크기 그대로 줄에 앉고 기준선도 높이 × baseLine%(0·1 도 그 값)다(한/글 2022 시험지 `eqver` 여덟 꼴: 96868×32·baseLine 1 → 판이
+/// 비면 줄 높이 32·기준선 0 으로 제 줄을 갖고, `Equation Version 60` 이면 975·839 로 다시 잰다. 공개 문서 `task1725` 문단 974).
 pub(crate) fn equation_remeasured_on_open(equation: &crate::model::control::Equation) -> bool {
-    (0..=1).contains(&equation.baseline) && !equation.script.trim().is_empty()
+    (0..=1).contains(&equation.baseline) && !equation.script.trim().is_empty() && !equation.version_info.trim().is_empty()
 }
 
 /// [hwpx-cowork] 2026-11-04 한/글 baseLine 해석: 음수·빈 값은 85 로 고쳐 적고, 0·1 은 다시 잰다(엔진은 85).
 /// 100 을 넘는 값(150·1000)도 그대로 쓴다 — 기준선이 줄 아래로 내려가 앞뒤 글이 줄 밖으로 내려간다.
 pub(crate) fn effective_baseline_percent(equation: &crate::model::control::Equation) -> i16 {
-    if equation.baseline <= 1 {
+    if (0..=1).contains(&equation.baseline) && equation.version_info.trim().is_empty() && !equation.script.trim().is_empty() {
+        equation.baseline
+    } else if equation.baseline <= 1 {
         85
     } else {
         equation.baseline
@@ -271,8 +276,10 @@ pub(crate) fn flow_occupied_metrics_hwp(
             .saturating_mul(i32::from(effective_baseline_percent(equation)))
             .saturating_div(100)
     };
+    // [hwpx-cowork] 2026-12-27 왼쪽·오른쪽 캡션의 폭과 간격도 줄에서 차지한다(그림·도형·표와 같은 몫 — 공개 문서 `task2070` 문단 399: 수식 뒤의 글이 다음 줄로 간다).
+    let beside = crate::renderer::composer::tac_caption_extra_width_hu(equation.caption.as_ref());
     (
-        (w as i32).saturating_add(l).saturating_add(r),
+        (w as i32).saturating_add(l).saturating_add(r).saturating_add(beside),
         occupied_h,
         baseline,
     )

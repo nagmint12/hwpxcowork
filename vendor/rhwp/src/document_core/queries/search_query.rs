@@ -15,6 +15,13 @@ use crate::model::paragraph::normalize_text_newlines;
 /// 바꾸지는 못하는" 어긋남이 생기므로 반드시 같이 간다.
 const MAX_NEST_DEPTH: usize = 8;
 
+// [hwpx-cowork] 편집기는 치환 뒤 쪽을 바로 읽는다. 일괄 변환과 네이티브 세션은
+// 호출자가 여러 치환을 끝낸 뒤 필요한 때 한 번만 쪽을 나눈다.
+enum ReplaceLayout {
+    Caller,
+    Editor,
+}
+
 /// 표 셀·글상자 안의 매치 좌표.
 ///
 /// `parent_para` 는 바깥 표/글상자가 놓인 **본문 문단**이고, `path` 는 거기서부터 깊이마다
@@ -583,7 +590,7 @@ impl DocumentCore {
         new_text: &str,
         case_sensitive: bool,
     ) -> Result<String, HwpError> {
-        self.replace_matches_native(query, new_text, case_sensitive, None, &|_| true)
+        self.replace_matches_native(query, new_text, case_sensitive, None, ReplaceLayout::Caller, &|_| true)
     }
 
     /// [#3395] 문서 순서 k번째(0 기준) 매치 **하나만** 치환한다. 실물 서식의 체크박스
@@ -596,7 +603,7 @@ impl DocumentCore {
         case_sensitive: bool,
         occurrence: usize,
     ) -> Result<String, HwpError> {
-        self.replace_matches_native(query, new_text, case_sensitive, Some(occurrence), &|_| true)
+        self.replace_matches_native(query, new_text, case_sensitive, Some(occurrence), ReplaceLayout::Caller, &|_| true)
     }
 
     fn replace_matches_native(
@@ -605,6 +612,7 @@ impl DocumentCore {
         new_text: &str,
         case_sensitive: bool,
         occurrence: Option<usize>,
+        layout: ReplaceLayout,
         keep: &dyn Fn(&SearchHit) -> bool,
     ) -> Result<String, HwpError> {
         let normalized = normalize_text_newlines(new_text);
@@ -803,6 +811,12 @@ impl DocumentCore {
                 // 원본 바이트를 그대로 반환해 치환 결과가 저장에서 유실된다 (#1385)
                 self.document.sections[sec_idx].raw_stream = None;
                 self.recompose_changed(sec_idx, LayoutChange::From(first_para));
+            }
+            // [hwpx-cowork] recompose_changed는 구역별 시작점만 기록한다. 바뀐 칸이
+            // 다음 쪽으로 밀려도 저장 전까지 옛 배치가 남지 않게 모든 구역을 모아
+            // 한 번 요청한다. 묶음 끝 처리와 뒤쪽 미루기는 조판 조정자에 맡긴다.
+            if matches!(layout, ReplaceLayout::Editor) {
+                self.paginate_if_needed();
             }
         }
 
@@ -1003,7 +1017,7 @@ impl DocumentCore {
         char_offset: usize,
     ) -> Result<String, HwpError> {
         let target: Vec<(usize, usize, usize)> = path.to_vec();
-        self.replace_matches_native(query, new_text, case_sensitive, None, &|h| {
+        self.replace_matches_native(query, new_text, case_sensitive, None, ReplaceLayout::Editor, &|h| {
             editor_scope(h) && hit_key(h) == (sec, para, target.as_slice(), char_offset)
         })
     }
@@ -1015,7 +1029,7 @@ impl DocumentCore {
         new_text: &str,
         case_sensitive: bool,
     ) -> Result<String, HwpError> {
-        self.replace_matches_native(query, new_text, case_sensitive, None, &editor_scope)
+        self.replace_matches_native(query, new_text, case_sensitive, None, ReplaceLayout::Editor, &editor_scope)
     }
 }
 

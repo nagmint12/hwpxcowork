@@ -9,7 +9,6 @@ use super::*;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{BoxLink, RectangleShape, ShapeObject, TextBox};
-use crate::model::table::VerticalAlign;
 use std::collections::HashSet;
 
 /// 글상자의 안 여백(왼·오른·위·아래). 음수는 0 이다(한/글 글상자 검정 b058·b062).
@@ -98,35 +97,17 @@ pub(super) fn lays_every_object(paragraphs: &[Paragraph], framed: bool) -> bool 
             && (framed || !crate::renderer::page_placement_list::control_common(control).is_some_and(escapes))
     })
 }
-/// 이 글상자를 새 고리로 짜는가 — 표나 글을 미는 떠 있는 개체가 든 것과, 글만 들었어도 다른 상자의 줄이 섞인 것(`text_too`). 떠 있는 개체 옆·아래의 줄 자리는 줄 고리만 안다
-/// (한/글 2022 변수 표 문서 `anchorcap_saved` 34쪽: 글상자 안 자리차지 그림 아래의 글).
-fn takes_box(rect: &RectangleShape, framed: bool, text_too: bool) -> bool {
+/// 이 글상자를 목록 고리로 짜는가. 무엇이 들었는지는 묻지 않는다 — 한/글은 글상자를 칸과 같은 목록 조판으로 짠다. 재지 않은 꼴과 묶음 안(배율이 얽힌다), 사슬째 짜지 못한
+/// 연결된 글상자(`linked`)는 아니다.
+fn takes_box(rect: &RectangleShape, framed: bool) -> bool {
     let Some(text) = &rect.drawing.text_box else { return false };
-    let pushes = |control: &Control| matches!(control, Control::Table(_)) || super::host::stacked_object(control);
-    let tables = text.paragraphs.iter().flat_map(|para| &para.controls).any(pushes);
-    // 재지 않은 꼴과 묶음 안(배율이 얽힌다), 사슬째 짜지 못한 연결된 글상자(`linked`)는 아니다.
-    let known = measured_shape(text)
+    measured_shape(text)
         && rect.drawing.shape_attr.group_level == 0
-        && if is_linked(text) { text.linked_height.is_some() } else { linked_box_overflow(text).is_none() };
-    (tables || text_too) && known && lays_every_object(&text.paragraphs, framed)
+        && if is_linked(text) { text.linked_height.is_some() } else { linked_box_overflow(text).is_none() }
+        && lays_every_object(&text.paragraphs, framed)
 }
 pub(crate) fn is_linked(text: &TextBox) -> bool {
     text.live_link != BoxLink::default()
-}
-
-/// [hwpx-cowork] 2026-12-26 글만 든 상자에 다른 상자의 폭으로 지은 줄이 섞여 있는가. 연결된 글상자의 번호를 잃은 파일이 이 꼴이다 — 지금까지의 저장기가 번호를 늘 0 으로 적었고, 그
-/// 파일에는 넘어갔던 글의 줄이 다음 상자의 폭과 자리로 남아 있다. 한/글 2022 는 줄을 버리고 모두 첫 상자의 폭으로 새로 지어 상자를 늘린다(번호를 0 으로 지운 BookReview: 상자 높이
-/// 19,768 → 25,506 · 19,429 → 27,509). 옛 길은 남은 줄을 그대로 그리므로 이런 상자만 새 고리로 짠다. 첫 줄이 이 상자의 폭일 때만 안다 — 줄이 모두 다른 폭인 파일은 만든 프로그램이 달리 적은 것이다.
-fn borrows_lines(cx: &ListCx<'_>, text: &TextBox, host: &ListHost) -> bool {
-    let objects = text.paragraphs.iter().flat_map(|p| &p.controls);
-    if objects.filter_map(crate::renderer::page_placement_list::control_common).any(|common| !common.treat_as_char) {
-        return false;
-    }
-    let mut own = text.paragraphs.iter().flat_map(|p| {
-        let end = facts::paragraph_box(cx, p, host).end;
-        p.line_segs.iter().map(move |seg| (seg.column_start + seg.segment_width - end).abs() <= 8)
-    });
-    own.next() == Some(true) && own.any(|same| !same)
 }
 
 /// 글상자 하나를 지금 글로 짠다. `width` = 상자 바깥 폭. 새 길이 아니거나 줄 층이 못 지으면 `None` 이고, 그때는 높이·그리기가 모두 옛 길로 간다. 연결된 글상자는 저 혼자 짤 수 없다
@@ -140,7 +121,7 @@ pub(crate) fn lay_text_box(cx: &ListCx<'_>, rect: &RectangleShape, width: Hu, fr
     if host.width <= 0 {
         return None;
     }
-    if !takes_box(rect, framed, borrows_lines(cx, text, &host)) {
+    if !takes_box(rect, framed) {
         return None;
     }
     let [.., top, bottom] = text_box_margins(text);

@@ -12,14 +12,14 @@ mod source_line_frame;
 mod textbox_reflow;
 
 use super::super::composer::{
-    captioned_shape_height_px, compose_paragraph, reflow_line_segs, shape_caption_for_layout,
-    ComposedParagraph, ParagraphBox,
+    captioned_shape_height_px, compose_paragraph, shape_caption_for_layout,
+    ComposedParagraph,
 };
 use super::super::page_layout::LayoutRect;
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{
-    hwpunit_to_px, px_to_hwpunit, PathCommand, ShapeStyle, TextStyle, HWPUNIT_PER_INCH,
+    hwpunit_to_px, PathCommand, ShapeStyle, TextStyle, HWPUNIT_PER_INCH,
 };
 use super::paragraph_layout::{
     center_alignment_excludes_trailing_space, trailing_space_width_after_last_inline_object,
@@ -73,7 +73,7 @@ fn offset_group_textbox_sources(node: &mut RenderNode, depth: usize, offset: usi
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{Caption, CommonObjAttr, DrawingObjAttr, ShapeObject, TextBox};
+use crate::model::shape::{CommonObjAttr, DrawingObjAttr, ShapeObject, TextBox};
 use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use crate::model::style::{Alignment, FillType};
 use crate::renderer::object_alignment::draw_frame::{draw_frame, ShapeDrawFrame};
@@ -382,27 +382,6 @@ fn should_suppress_group_textbox_construction_stroke(drawing: &DrawingObjAttr) -
         && drawing.fill.image.is_none()
 }
 
-fn push_placeholder_render_node(
-    tree: &mut PageLayoutContext,
-    parent: &mut RenderNode,
-    bbox: BoundingBox,
-    fill_color: u32,
-    stroke_color: u32,
-    label: String,
-) {
-    let node_id = tree.next_id();
-    let node = RenderNode::new(
-        node_id,
-        RenderNodeType::Placeholder(crate::renderer::render_tree::PlaceholderNode::new(
-            fill_color,
-            stroke_color,
-            label,
-        )),
-        bbox,
-    );
-    parent.children.push(node);
-}
-
 /// [#4694] 셀/글상자 안 ole 의 컨테이너 문맥. 비어 있으면(본문 직속) None —
 /// 방출도 비어 selection ref 가 3좌표로 유지된다(회귀 0).
 fn ole_cell_context(
@@ -440,21 +419,6 @@ fn push_ole_placeholder_render_node(
             control_index,
             ole_cell_context(parent_cell_path, para_index),
         )),
-        bbox,
-    );
-    parent.children.push(node);
-}
-
-fn push_raw_svg_render_node(
-    tree: &mut PageLayoutContext,
-    parent: &mut RenderNode,
-    bbox: BoundingBox,
-    svg: String,
-) {
-    let node_id = tree.next_id();
-    let node = RenderNode::new(
-        node_id,
-        RenderNodeType::RawSvg(crate::renderer::render_tree::RawSvgNode::new(svg)),
         bbox,
     );
     parent.children.push(node);
@@ -695,186 +659,6 @@ fn hidden_guide_object_rows_need_reflow(para: &Paragraph) -> bool {
         && para.controls.iter().any(|control| matches!(control, Control::Field(field)
             if field.guide_residue.as_ref().is_some_and(|residue| !residue.text.is_empty())))
         && para.controls.iter().any(Control::is_treat_as_char_object)
-}
-
-/// A content-grown, unprotected inline textbox may retain a wrapped cache after
-/// its full text fits the unchanged width. Project both its text and host frame
-/// together; a paint-only collapse would leave the old height in pagination.
-pub(crate) fn normalized_single_line_inline_textbox_host(
-    host: &Paragraph,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> Option<Paragraph> {
-    match normalized_single_line_inline_textbox_host_with_storage(
-        host,
-        styles,
-        dpi,
-        false,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
-pub(crate) fn normalized_single_line_inline_textbox_host_with_storage<
-    S: crate::storage::Storage,
->(
-    host: &Paragraph,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    grown_common: bool,
-    storage: &S,
-) -> Result<Option<Paragraph>, S::Error> {
-    crate::storage::with_optional(|failure| {
-        let [host_line] = host.line_segs.as_slice() else {
-            return None;
-        };
-        let [Control::Shape(shape)] = host.controls.as_slice() else {
-            return None;
-        };
-        let common = shape.common();
-        let attr = shape.shape_attr();
-        // [hwpx-cowork] 2026-12-25 HWPX 를 읽으면 개체 공통 높이도 자란 값(curSz)이다. 적힌 높이는 원래 크기에 남아 있다(공개 문서 `2025_행정업무운영_편람_최종_` 10/26:
-        // sz 2,400 · curSz 4,066, 한/글은 글이 한 줄에 들어 2,400 — 뒤 표가 1,667 아래에서 시작해 쪽이 하나 늘었다). 떠 있는 표를 새 길로 놓는 문서만 본다
-        // (`grown_common`) — 끈 결과를 바꾸지 않는다.
-        let declared = if grown_common && common.height == attr.current_height { attr.original_height } else { common.height };
-        let drawing = shape.drawing()?;
-        let text_box = drawing.text_box.as_ref()?;
-        let [paragraph] = text_box.paragraphs.as_slice() else {
-            return None;
-        };
-        let first = paragraph.line_segs.first()?;
-        let last = paragraph.line_segs.last()?;
-        if !host.text.is_empty()
-            || host.stored_text_partition_is_dirty()
-            || host.cell_format_vpos_dirty
-            || host_line.is_built()
-            || !common.treat_as_char
-            || common.size_protect
-            || drawing.caption.is_some()
-            || common.height == 0
-            || common.height > i32::MAX as u32
-            || common.width == 0
-            || common.width > i32::MAX as u32
-            || attr.group_level != 0
-            || attr.rotation_angle != 0
-            || attr.render_b.abs() > 1e-6
-            || attr.render_c.abs() > 1e-6
-            || attr.render_ty.abs() > 1e-6
-            || (attr.render_sx - 1.0).abs() > 1e-6
-            || attr.original_width != common.width
-            || attr.current_width != common.width
-            || attr.original_height != declared
-            || attr.current_height <= declared
-            || attr.current_height > i32::MAX as u32
-            || (attr.render_sy - f64::from(attr.current_height) / f64::from(attr.original_height))
-                .abs()
-                > 1e-6
-            || host_line.line_height != shape.flow_height_hu()
-            || host_line.segment_width <= 0
-            || text_box.list_attr & 0x07 != 0
-            || text_box.raw_list_header_extra.iter().any(|&byte| byte != 0)
-            || [
-                text_box.margin_left,
-                text_box.margin_right,
-                text_box.margin_top,
-                text_box.margin_bottom,
-            ]
-            .iter()
-            .any(|&margin| margin < 0)
-            || !matrix_textbox_lines_need_reflow(paragraph)
-            || paragraph.text.contains(['\r', '\t'])
-            || paragraph.stored_text_partition_is_dirty()
-            || first.vertical_pos != 0
-            || first.text_start != 0
-            || paragraph.line_segs.iter().any(|line| {
-                line.line_height <= 0
-                    || line.is_built()
-            })
-            || paragraph.line_seg_text_start(paragraph.line_segs.len() - 1)
-                >= paragraph.char_offsets.last().copied()?.saturating_add(1)
-        {
-            return None;
-        }
-        let padding = i32::from(text_box.margin_top) + i32::from(text_box.margin_bottom);
-        let cached_height = last
-            .vertical_pos
-            .checked_add(last.line_height)?
-            .checked_add(padding)?;
-        if cached_height != attr.current_height as i32 {
-            return None;
-        }
-        let para_style = styles.para_styles.get(paragraph.para_shape_id as usize)?;
-        let inner_width = hwpunit_to_px(
-            common.width as i32
-                - i32::from(text_box.margin_left)
-                - i32::from(text_box.margin_right),
-            dpi,
-        ) - para_style.margin_left
-            - para_style.margin_right
-            - para_style.indent.max(0.0);
-        let composed = crate::storage::optional(
-            crate::renderer::composer::compose_paragraph_in_context_with_storage(
-                paragraph, styles, storage,
-            ),
-            failure,
-        )?;
-        let width = crate::storage::optional(
-            measure_composed_text_range_width_with_storage(
-                &composed,
-                styles,
-                0,
-                paragraph.text.chars().count(),
-                None,
-                storage,
-            ),
-            failure,
-        )?;
-        let height = first
-            .line_height
-            .checked_add(padding)?
-            .max(declared as i32);
-        if inner_width <= 0.0
-            || !width.is_finite()
-            || width > inner_width
-            || height >= attr.current_height as i32
-        {
-            return None;
-        }
-        let mut projected = crate::storage::optional(storage.clone_paragraph(host), failure)?;
-        let Control::Shape(shape) = &mut projected.controls[0] else {
-            return None;
-        };
-        let mut single_line =
-            crate::storage::optional(crate::storage::try_clone(first, storage), failure)?;
-        single_line.segment_width = px_to_hwpunit(inner_width, dpi);
-        single_line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-        shape.drawing_mut()?.text_box.as_mut()?.paragraphs[0].replace_line_segs(
-            crate::storage::optional(storage.collect([single_line]), failure)?,
-        );
-        if declared != common.height {
-            shape.common_mut().height = height as u32;
-        }
-        let attr = shape.shape_attr_mut();
-        attr.current_height = height as u32;
-        attr.render_sy = f64::from(height) / f64::from(attr.original_height);
-        attr.rotation_center.y = height / 2;
-        crate::storage::optional(
-            crate::renderer::composer::build_line::reflow_scalar( // [hwpx-cowork] 2026-11-28 줄 조각 K8: 줄 짓기 들머리(`build_line`)로 — 결과 그대로
-                &mut projected,
-                ParagraphBox::content_width_px(hwpunit_to_px(host_line.segment_width, dpi), dpi),
-                styles,
-                dpi,
-                storage,
-            ),
-            failure,
-        )?;
-        for line in &mut projected.line_segs {
-            line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-        }
-        Some(projected)
-    })
 }
 
 fn matrix_textbox_lines_overflow_height(para: &Paragraph, available_height: f64, dpi: f64) -> bool {
@@ -6045,7 +5829,7 @@ impl LayoutEngine {
         control_index: usize,
         parent_cell_path: &[CellPathEntry],
     ) {
-        use super::super::composer::compose_paragraph;
+        
 
         // 1. line_seg 기반으로 composed lines를 열(column)로 변환
         struct CharInfo {
@@ -6424,7 +6208,7 @@ mod tests {
 
         assert_eq!(para.line_segs.len(), 1);
         assert_eq!(para.line_segs[0].text_start, 0);
-        assert_eq!(para.line_segs[0].segment_width, px_to_hwpunit(80.0, 96.0));
+        assert_eq!(para.line_segs[0].segment_width, crate::renderer::px_to_hwpunit(80.0, 96.0));
     }
 }
 
@@ -6546,36 +6330,4 @@ mod hwpx_geometry_draw_box_tests {
         assert_eq!((b.0, b.1), (10.0, 20.0));
     }
 
-    /// [hwpx-cowork] 2026-12-25 HWPX 에서 읽은 글상자는 공통 높이까지 자란 값이다. 글이 한 줄에 들면 적힌 높이(원래 크기)로 줄고, 놓인 줄도 그렇다. 묻지 않으면 전과 같다.
-    #[test]
-    fn a_grown_inline_textbox_whose_text_fits_one_line_shrinks_to_its_written_height() {
-        use crate::model::{paragraph::LineSeg, shape::TextBox};
-        let row = |y: i32, start: u32| LineSeg {
-            vertical_pos: y, text_start: start, line_height: 1_250, text_height: 1_250, line_spacing: 1_000, segment_width: 9_532, tag: 393_216, ..Default::default()
-        };
-        let mut rect = RectangleShape::default();
-        rect.common.treat_as_char = true;
-        (rect.common.width, rect.common.height) = (10_100, 4_066);
-        let own = &mut rect.drawing.shape_attr;
-        (own.original_width, own.original_height, own.current_width, own.current_height) = (10_100, 2_400, 10_100, 4_066);
-        (own.render_sx, own.render_sy) = (1.0, 4_066.0 / 2_400.0);
-        let text = Paragraph {
-            text: "검토 의견".into(), char_offsets: (0..5).collect(), char_count: 6, line_segs: vec![row(0, 0), row(2_250, 3)], ..Default::default()
-        };
-        rect.drawing.text_box =
-            Some(TextBox { margin_left: 283, margin_right: 283, margin_top: 283, margin_bottom: 283, paragraphs: vec![text], ..Default::default() });
-        let line = LineSeg { line_height: 4_066, text_height: 4_066, line_spacing: -124, segment_width: 39_684, tag: 393_216, ..Default::default() };
-        let host = Paragraph { controls: vec![Control::Shape(Box::new(ShapeObject::Rectangle(rect)))], line_segs: vec![line], ..Default::default() };
-        let styles = ResolvedStyleSet {
-            para_styles: vec![Default::default()], char_styles: vec![Default::default()], ..Default::default()
-        };
-        let run = |grown: bool| {
-            let made = normalized_single_line_inline_textbox_host_with_storage(&host, &styles, 96.0, grown, &crate::storage::Unbounded);
-            match made { Ok(made) => made, Err(never) => match never {} }
-        };
-        assert!(run(false).is_none());
-        let made = run(true).expect("줄어든 문단");
-        let Control::Shape(shape) = &made.controls[0] else { panic!() };
-        assert_eq!((shape.common().height, shape.shape_attr().current_height, made.line_segs[0].line_height), (2_400, 2_400, 2_400));
-    }
 }

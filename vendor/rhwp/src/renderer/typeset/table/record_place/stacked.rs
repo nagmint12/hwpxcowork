@@ -7,7 +7,6 @@ use super::free::{LoopHost, Seat};
 use super::*;
 use crate::renderer::float_placement::{next_page_top_placement, ObjectPlacementFrame};
 use crate::renderer::layout_frame::{FrameExclusion, FrameExclusionPolicy};
-use crate::renderer::list_layout::stacked_object;
 use crate::renderer::page_layout::LayoutRect;
 use crate::renderer::page_placement_list::{control_common, PlacedWrap};
 use crate::renderer::typeset::{DeferredStoredFrameControl, DeferredStoredFrameKind};
@@ -24,15 +23,6 @@ fn side_policy(common: &crate::model::shape::CommonObjAttr) -> FrameExclusionPol
 }
 
 impl TypesetEngine {
-    /// 새 길 글자처럼 표와 자리차지 그림·도형이 섞인 문단을 줄 고리로. 답이 거짓이면 이 길이 받지 않는 문단이고 아무것도 놓지 않았다.
-    pub(in crate::renderer::typeset) fn place_rows_with_stacked<S: Storage>(&self, st: &mut TypesetState, input: TableParagraphInput<'_>, storage: &S) -> Result<bool, S::Error> {
-        if !input.para.controls.iter().any(stacked_object) {
-            return Ok(false);
-        }
-        self.leave_blocked_column(st, &input, storage)?;
-        self.place_loop_paragraph(st, input, storage)
-    }
-
     /// 앵커 줄에 닿은 개체 하나. `base` = 개체가 기대는 y(단 위끝 기준 HU), `line_end` = 앵커 줄의 아래(줄 간격 포함). 표의 첫 조각을 놓는 셈(`seat_first_piece`)과 같은 차례다.
     pub(super) fn seat_stacked_object<S: Storage>(&self, st: &mut TypesetState, host: &LoopHost<'_>, control: usize, (base, line_end): (Hu, Hu), storage: &S) -> Result<Seat, S::Error> {
         let object = &host.para.controls[control];
@@ -72,7 +62,8 @@ impl TypesetEngine {
                 });
                 let frame = DeferredStoredFrameControl { kind: DeferredStoredFrameKind::Picture, para_index: key.0, control_index: key.1, placement, following_body_para_index: None, side };
                 st.defer_shape(frame, host.para, host.styles);
-                return Ok(Seat::Deferred { with_anchor: common.prevent_page_break != 0 });
+                // 앞 개체에 밀려 넘은 것은 '앵커와 함께'여도 개체만 간다(한/글 2022 시험지 `floats` fl-push-overflow-hold: 앵커 뒤 글 61,480 은 이 쪽).
+                return Ok(Seat::Deferred { with_anchor: moved == 0 && common.prevent_page_break != 0 });
             }
         }
         settled.vertical = top..top + height;
@@ -121,6 +112,21 @@ impl TypesetEngine {
                     let left = crate::renderer::px_to_hwpunit(st.inline_flow_column().x, self.dpi);
                     FrameExclusion { horizontal: own.horizontal.start - left..own.horizontal.end - left, vertical: own.vertical.start - column..own.vertical.end - column, policy, more: false }
                 });
+                // [hwpx-cowork] 2026-12-27 쪽 맨 위가 아닌 자리의 띠는 다음 쪽을 열 때 첫 줄보다 먼저 넣는다. 넣지 않으면 그 쪽의 글이 개체 위를 지나간다(공개 문서 `issue8759` 문단 735: 종이 기준 그림 4,264~23,060 옆의 문단 737 이
+                // 23,060 ↔ 5,280). 어울림은 다음 단의 옆자리(`side`)가 같은 일을 한다.
+                if band && top > 0.5 {
+                    st.queue_page_band(crate::renderer::typeset::PageBandRecord {
+                        page: st.pages.len() + 1,
+                        para_index: key.0,
+                        control_index: key.1,
+                        nested: 0,
+                        top,
+                        bottom,
+                        zone_offset: 0.0,
+                        square: Some(FrameExclusion { policy, more: false, horizontal: own.horizontal.clone(), vertical: own.vertical.clone() }),
+                        kept: Default::default(),
+                    });
+                }
                 st.defer_stored_frame(DeferredStoredFrameControl { kind: DeferredStoredFrameKind::Picture, para_index: key.0, control_index: key.1, placement, following_body_para_index: None, side });
                 return Ok(Seat::Deferred { with_anchor: holds });
             }
@@ -146,7 +152,7 @@ impl TypesetEngine {
 
     /// 개체의 차지 상자(쪽 절대 HU, 밀리기 전).
     fn stacked_box(&self, st: &TypesetState, host: &LoopHost<'_>, object: &Control, base: Hu) -> Option<crate::renderer::layout_frame::FrameExclusion> {
-        let style = host.styles.para_styles.get(usize::from(host.para.para_shape_id))?;
+        let style = host.styles.para_style(host.para);
         let column = st.inline_flow_column();
         let (body, paper) = st.object_sheets();
         let container = LayoutRect { x: column.x + style.margin_left, width: (column.width - style.margin_left - style.margin_right).max(0.0), ..column };

@@ -17,6 +17,7 @@ fn asan_header_footer_anchor_and_terminal_empty_row_keep_separate_fonts() {
         let mut para = Paragraph {
             text: "MARK\n".to_string(),
             char_offsets: vec![8, 9, 10, 11, 12],
+            char_count: 14,
             char_shapes: vec![
                 CharShapeRef { start_pos: 0, char_shape_id: 0 },
                 CharShapeRef { start_pos: 8, char_shape_id: 1 },
@@ -55,6 +56,7 @@ fn trailing_physical_line_preserves_control_stream_end_offset() {
         text: "가\n".to_string(),
         // visible text 앞에 16 UTF-16 unit의 control stream gap이 있다.
         char_offsets: vec![16, 17],
+        char_count: 19,
         ..Default::default()
     };
 

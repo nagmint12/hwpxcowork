@@ -4,14 +4,9 @@
 //! fallback is narrower. Existing glyphs and the default (2022) policy retain
 //! their current metrics. No document font/style is rewritten.
 
+use super::local_font_width::find_local_face;
+use super::style_resolver::ResolvedStyleSet;
 use crate::model::paragraph::Paragraph;
-use super::{local_font_width::find_local_face, style_resolver::ResolvedStyleSet};
-
-/// [hwpx-cowork] Retained for legacy callers without a scalar. New scalar
-/// decisions use the language slot and cmap via hancom_fontdb::select_glyph.
-pub(crate) fn fallback_families(family: &str) -> Vec<&'static str> {
-    super::hancom_fontdb::fallback_candidates(family, 5)
-}
 
 // [hwpx-cowork] A whole CSS run has no scalar. Hancom's Hangul text slot starts
 // with ordinary text faces; the symbol slot also lists Wingdings, whose legacy
@@ -134,67 +129,20 @@ pub(crate) fn fallback_em(family: &str, c: char, enabled: bool) -> Option<f64> {
     find_local_face("HCR Batang")?.advance_em(c)
 }
 
-/// A saved body partition made with the older missing-glyph advance cannot be
-/// reused under the 2024 policy. Rebuild only the render projection; source
-/// lines and serialized font declarations remain available for save/mode exit.
+/// [hwpx-cowork] 한/글 2022 의 폭으로 나눈 저장 줄은 2024 방식에서 그대로 쓸 수 없다(없는 글자 `․` 의 폭이 다르다). 줄 고리가 저장 줄을 받을 때 묻는다.
 pub(crate) fn body_partition_needs_reflow(para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
-    if !styles.hangul2024_missing_glyphs || !para.controls.is_empty()
-        || !para.text.contains('\u{2024}')
-    {
+    if !styles.hangul2024_missing_glyphs || !para.text.contains('\u{2024}') {
         return false;
     }
     let mut carry = 0;
-    for (index, c) in para.text.chars().enumerate() {
+    para.text.chars().enumerate().any(|(index, c)| {
         let Some(cs) = styles.char_styles.get(para.char_shape_id_at(index).unwrap_or(0) as usize) else {
-            continue;
+            return false;
         };
         let lang = super::composer::char_lang_slot(c, &mut carry, cs.ascii_punct_latin_slot);
         let family = cs.metric_face_for_lang(lang).unwrap_or_else(|| cs.font_family_for_lang(lang));
-        if fallback_em(family, c, true).is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Refresh horizontal partitions without discarding a still-valid vertical
-/// frame. A different glyph advance need not change line count or line boxes;
-/// in that case downstream stored page origins remain valid. Returns true only
-/// when the shared section reflow must repair the vertical suffix as well.
-pub(crate) fn refresh_body_partition(
-    para: &mut Paragraph,
-    styles: &ResolvedStyleSet,
-    column_width_px: f64,
-    dpi: f64,
-) -> bool {
-    let mut fresh = para.clone();
-    fresh.line_segs.clear();
-    super::composer::reflow_line_segs_in_stored_section(
-        &mut fresh,
-        super::composer::ParagraphBox::body_for_style(
-            column_width_px, styles.para_styles.get(para.para_shape_id as usize), dpi,
-        ),
-        styles,
-        dpi,
-    );
-    let same_frame = !para.line_segs.is_empty()
-        && para.line_segs.len() == fresh.line_segs.len()
-        && para.line_segs.iter().zip(&fresh.line_segs).all(|(old, new)| {
-            old.line_height == new.line_height && old.text_height == new.text_height
-                && old.baseline_distance == new.baseline_distance && old.line_spacing == new.line_spacing
-                && old.column_start == new.column_start && old.segment_width == new.segment_width
-        });
-    if same_frame {
-        for (old, new) in para.line_segs.iter().zip(&mut fresh.line_segs) {
-            new.vertical_pos = old.vertical_pos;
-            new.tag = old.tag;
-        }
-        *para = fresh;
-        false
-    } else {
-        para.line_segs.clear();
-        true
-    }
+        fallback_em(family, c, true).is_some()
+    })
 }
 
 #[cfg(test)]

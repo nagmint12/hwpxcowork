@@ -16,7 +16,7 @@ pub(super) fn object_lines(para: &Paragraph) -> Vec<(usize, usize)> {
 
 /// 구성은 개체만 든 줄의 높이와 기준선을 개체 크기로 다시 적는다. 줄 기록의 값으로 돌려놓는다.
 pub(super) fn keep_row_metrics(composed: &mut ComposedParagraph, para: &Paragraph) {
-    if composed.lines.len() != para.line_segs.len() || !crate::renderer::list_layout::rows_hold_tables(para) {
+    if composed.lines.len() != para.line_segs.len() {
         return;
     }
     for (line, row) in composed.lines.iter_mut().zip(&para.line_segs) {
@@ -27,7 +27,7 @@ pub(super) fn keep_row_metrics(composed: &mut ComposedParagraph, para: &Paragrap
 /// 문단 세로 정렬이 위·가운데·아래인 줄의 글자를 줄의 정렬점에 맞춘다 — 칸 목록의 줄과 같은 규칙이다(`record_paint::list::align_runs_to`). `drawn` = 방금 그린 이 문단의 마디들.
 pub(super) fn align_row_letters(drawn: &mut [RenderNode], composed: &ComposedParagraph, para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) {
     let align = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0, |style| style.vertical_alignment);
-    if align == 0 || !crate::renderer::list_layout::rows_hold_tables(para) {
+    if align == 0 {
         return;
     }
     for node in drawn {

@@ -9,27 +9,20 @@
 //! MS Word/OOXML의 cantSplit/tblHeader를 참고.
 
 
-use crate::document_core::queries::rendering::body_pile_stays_on_anchor_page;
+use crate::renderer::DEFAULT_DPI;
 use crate::model::control::Control;
 use crate::model::footnote::{Footnote, FootnoteShape};
 use crate::model::header_footer::HeaderFooterApply;
 use crate::model::page::{ColumnDef, ColumnType, PageDef};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
-use crate::renderer::composer::{compose_paragraph, ComposedParagraph};
-use crate::renderer::float_placement::is_para_topbottom_float;
+use crate::renderer::composer::ComposedParagraph;
 use crate::renderer::height_measurer::MeasuredTable;
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::style_resolver::ResolvedStyleSet;
-use crate::renderer::{
-    format_number, hwpunit_to_px, NumberFormat as RenderNumberFormat, DEFAULT_DPI,
-};
+use crate::renderer::hwpunit_to_px;
 
 // [Task #836] 미주 paragraph의 가상 para_index = paragraphs.len() + endnote 내 순번.
 // rendering.rs에서 paragraphs + endnote_paragraphs를 합쳐서 전달.
-use self::paragraph::line_queries::{
-    composed_line_char_end, line_has_strict_tac_control,
-};
-use self::paragraph::metrics::FormattedParagraph;
 use super::pagination::{
     estimate_footnote_note_height, footnote_between_notes_margin_px,
     footnote_separator_overhead_px, ColumnContent, EndnoteDeferral, EndnoteParaSource, EndnoteRef,
@@ -37,110 +30,6 @@ use super::pagination::{
     PaginationResult,
 };
 
-/// [#4654] 전면 크기 그림 낱장 배치는 문단의 비인라인 그림 중 엄격한 과반일 때만 쓴다.
-///
-/// 정확히 절반인 문단까지 낱장 정책을 적용하면 기존 pile 문서의 다수 그림 흐름을
-/// 불필요하게 페이지 단위로 분리한다. 두 장 이상이라는 #1995의 하한은 유지한다.
-fn has_majority_fullpage_images(fullpage_count: usize, noninline_picture_count: usize) -> bool {
-    fullpage_count >= 2 && fullpage_count.saturating_mul(2) > noninline_picture_count
-}
-
-/// [#6511] #1995 낱장 배치는 본문 흐름에 참여하는 비-TAC 그림만 후보와 과반
-/// 분모로 센다. 글뒤로/글앞으로(BehindText/InFrontOfText) 그림은 흐름 공간을
-/// 소비하지 않아 한 쪽에 몇 장이든 공존할 수 있으므로(#703 표와 같은 불변식)
-/// 전면 크기라도 스캔 이미지가 아니라 배경/워터마크다. 낱장 배치 후보로 세면
-/// 배경 프레임을 깐 안내문이 강제 새 쪽을 얻고, 분모로만 남겨도 스캔 그림의
-/// 과반을 희석해 정당한 낱장 배치를 억제한다 — 양쪽 모두에서 제외한다.
-fn flow_noninline_picture(ctrl: &Control) -> Option<&crate::model::image::Picture> {
-    match ctrl {
-        Control::Picture(pic)
-            if !pic.common.treat_as_char
-                && !matches!(
-                    pic.common.text_wrap,
-                    crate::model::shape::TextWrap::BehindText
-                        | crate::model::shape::TextWrap::InFrontOfText
-                ) =>
-        {
-            Some(pic)
-        }
-        _ => None,
-    }
-}
-
-
-fn empty_paragraph_fallback_line_metrics(
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-    para_style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
-    hwp3_legacy_caps: bool,
-) -> Option<(f64, f64)> {
-    if let Some((height, leading, _)) =
-        crate::renderer::reflow_float_host_line::neutral_anchor_metrics(
-            para,
-            styles,
-            para_style,
-            hwp3_legacy_caps,
-            DEFAULT_DPI,
-        )
-    {
-        return Some((height, leading));
-    }
-    // 글앞으로/글뒤로/어울림(비자리차지) 앵커 도형·그림만
-    // 가진 빈 문단은 한글이 텍스트 관점의 빈 문단과 동일하게 완전한 em 줄박스를
-    // 부여한다 (사용안내 실측: Square 그림 앵커 빈 문단 pi1/pi6 이 0~5.3px 로 붕괴
-    // → 한글은 27.7px(base 1300 × 160%) 부여 — PrvImage 줄 좌표 대조). 자리차지
-    // (TopAndBottom)는 흐름 소비 계약이 별도라 제외를 유지한다.
-    let controls_flow_neutral = crate::renderer::empty_host_controls_are_flow_neutral(para);
-    // char_count == 0 배제는 순수 빈 문단(컨트롤 없음)에만 유지한다 — 글앞/글뒤
-    // 도형·그림 앵커 문단은 char_count 0 으로 저장되는 경우가 있고(사용안내 pi1/pi6
-    // 실측 0px 붕괴), 한글은 이들에도 완전한 em 줄박스를 부여한다.
-    if std::env::var("RHWP_DIAG_EMPTYP").is_ok() && !para.controls.is_empty() {
-        eprintln!(
-            "DIAG_EMPTYP text={:?} ctrls={} neutral={} segs={} cc={}",
-            para.text.chars().take(6).collect::<String>(),
-            para.controls.len(),
-            controls_flow_neutral,
-            para.line_segs.len(),
-            para.char_count,
-        );
-    }
-    if !para.text.trim().is_empty()
-        || !(para.controls.is_empty() || controls_flow_neutral)
-        || !para.line_segs.is_empty()
-        || (para.char_count == 0 && para.controls.is_empty())
-    {
-        return None;
-    }
-    let char_shape_id =
-        para.char_shape_id_at(0)
-            .or_else(|| para.char_shapes.first().map(|cs| cs.char_shape_id))? as usize;
-    let char_style = styles.char_styles.get(char_shape_id)?;
-    let font_size = char_style.font_size;
-    if font_size <= 0.0 {
-        return None;
-    }
-    // [#2070 stage12] 폰트 크기 캡(10pt 이하, 비볼드 8pt 미만 제외)은 HWP3 변환본
-    // 한정으로 유지한다 — 한글은 NO_LS 빈 문단을 크기와 무관하게 완전한 em 줄박스로
-    // 재계산하지만(D-사다리 + 80168 실측), HWP3→HWP5 변환본은 종전 캡이 페이지 수
-    // 게이트(sample16-hwp5 = 64)와 정합(캡 전면 제거 시 65 over-split).
-    if hwp3_legacy_caps {
-        let small_empty_para_max_font = hwpunit_to_px(1000, DEFAULT_DPI);
-        if font_size > small_empty_para_max_font + 0.1 {
-            return None;
-        }
-        let meaningful_empty_para_min_font = hwpunit_to_px(800, DEFAULT_DPI);
-        if !char_style.bold && font_size < meaningful_empty_para_min_font - 0.1 {
-            return None;
-        }
-    }
-    let ls_val = para_style.map(|s| s.line_spacing).unwrap_or(160.0);
-    let ls_type = para_style
-        .map(|s| s.line_spacing_type)
-        .unwrap_or(crate::model::style::LineSpacingType::Percent);
-    Some(crate::renderer::corrected_line_metrics(
-        0.0, 0.0, font_size, ls_type, ls_val,
-    ))
-}
 
 // ========================================================
 // Break Token — 조판 분할 지점 (Chromium LayoutNG 참고)
@@ -255,8 +144,6 @@ pub struct TypesetEngine {
         std::cell::RefCell<Vec<crate::renderer::float_placement::FloatCarveEvidence>>,
     render_normalization:
         std::sync::Arc<crate::renderer::render_normalization::RenderNormalizationOverlay>,
-    // [hwpx-cowork] 문서가 쥔 문단 구성 기억(`paragraph::format_memo`). 없으면(진단·보조 엔진) 늘 새로 계산한다.
-    paragraph_format_memo: Option<std::sync::Arc<ParagraphFormatMemo>>,
     // [hwpx-cowork] 2026-12-24 새 길 표 조각을 짜는 목록 스타일(열쇠 = 구역 스타일의 주소·탭).
     record_list_styles: std::cell::RefCell<Option<((usize, u64), std::sync::Arc<ResolvedStyleSet>)>>,
     // [hwpx-cowork] 2026-12-24 새 길 표의 칸 안 각주를 재는 구역 스타일(같은 열쇠).
@@ -408,27 +295,6 @@ fn para_has_visible_text(para: &Paragraph) -> bool {
     para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}')
 }
 
-fn para_is_empty_topbottom_table_anchor(para: &Paragraph) -> bool {
-    !para_has_visible_text(para)
-        && para
-            .controls
-            .iter()
-            .any(|ctrl| matches!(ctrl, Control::Table(t) if is_para_topbottom_float(&t.common)))
-}
-
-fn is_treat_as_char_equation_control(ctrl: Option<&Control>) -> bool {
-    matches!(ctrl, Some(Control::Equation(eq)) if eq.common.treat_as_char)
-}
-
-fn para_is_treat_as_char_picture_only(para: &Paragraph) -> bool {
-    !para_has_visible_text(para)
-        && para.controls.iter().any(|ctrl| match ctrl {
-            Control::Picture(pic) => pic.common.treat_as_char,
-            Control::Shape(shape) => shape.common().treat_as_char,
-            _ => false,
-        })
-}
-
 fn para_is_columndef_only_separator(para: &Paragraph) -> bool {
     para.text.trim().is_empty()
         && !para.controls.is_empty()
@@ -516,268 +382,7 @@ fn para_is_post_paper_page_square_table_scaffold(
             .is_some_and(para_has_visible_text)
 }
 
-/// [#6175] 비-TAC 어울림(Square) 개체의 공통 속성 — 그림뿐 아니라 묶음(GroupShape)
-/// 등 모든 개체 종류를 받는다. 묶음 그림도 한컴에서는 같은 배제 밴드를 만든다.
-fn non_tac_square_float_common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
-    let common = match ctrl {
-        Control::Picture(pic) => Some(&pic.common),
-        Control::Shape(shape) => Some(shape.common()),
-        _ => None,
-    }?;
-    (!common.treat_as_char && matches!(common.text_wrap, crate::model::shape::TextWrap::Square))
-        .then_some(common)
-}
-
-/// [#6175] 어울림 개체의 **자기 기하**만으로 유도되는 우측 밴드의 좌측 레인 폭.
-///
-/// 호스트 문단의 첫 줄이 전폭이면(그림이 그 줄보다 아래에서 시작하는 형상) 기존
-/// arming 은 밴드를 못 만든다. 그러나 개체가 단 우단까지 닿는 문단/단 기준 개체라면
-/// 옆으로 흐를 레인은 개체 자신의 `horizontal_offset` 이 그대로 규정한다 — 한컴이
-/// 뒤따르는 문단의 `segment_width` 로 저장하는 값과 같은 수다(156518601 1쪽:
-/// horzOffset 29138 = 저장 사다리 4줄 전부의 horzsize).
-fn square_float_left_lane_width(para: &Paragraph, col_w_hu: i32) -> Option<i32> {
-    use crate::model::shape::HorzRelTo;
-    let mut floats = para.controls.iter().filter_map(non_tac_square_float_common);
-    let common = floats.next()?;
-    if floats.next().is_some() {
-        return None;
-    }
-    if !matches!(common.horz_rel_to, HorzRelTo::Para | HorzRelTo::Column) {
-        return None;
-    }
-    let lane = common.horizontal_offset as i32;
-    let right_edge = lane
-        .saturating_add(common.width as i32)
-        .saturating_add(common.margin.right as i32);
-    // 개체가 단 우단까지 닿아야 좌측 레인 하나로 정의된다. 가운데 놓인 개체는
-    // 좌·우 두 레인을 만들므로 이 유도가 성립하지 않는다.
-    (lane > 0 && lane < col_w_hu && right_edge >= col_w_hu - 200).then_some(lane)
-}
-
-fn line_has_strict_equation_tac_control(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-) -> bool {
-    let Some(line) = comp.lines.get(line_idx) else {
-        return false;
-    };
-    let start = line.char_start;
-    let end = composed_line_char_end(comp, line_idx);
-    end > start
-        && comp.tac_controls.iter().any(|(pos, _, ci)| {
-            *pos >= start && *pos < end && is_treat_as_char_equation_control(para.controls.get(*ci))
-        })
-}
-
-fn line_is_leading_empty_equation_tac_guide(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-) -> bool {
-    let Some(line) = comp.lines.get(line_idx) else {
-        return false;
-    };
-    let Some(next) = comp.lines.get(line_idx + 1) else {
-        return false;
-    };
-    line.runs.is_empty()
-        && line.char_start == next.char_start
-        && !line_has_strict_tac_control(comp, line_idx)
-        && line_has_strict_equation_tac_control(para, comp, line_idx + 1)
-}
-
-fn equation_only_tac_line_assignment_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    storage: &S,
-) -> Result<Option<Vec<usize>>, S::Error> {
-    let n_lines = comp.lines.len();
-    if n_lines <= 1 || comp.tac_controls.is_empty() {
-        return Ok(None);
-    }
-    if !comp.lines.iter().all(|line| line.runs.is_empty()) {
-        return Ok(None);
-    }
-    let degenerate = comp
-        .lines
-        .windows(2)
-        .any(|w| w[1].char_start <= w[0].char_start);
-    if !degenerate {
-        return Ok(None);
-    }
-
-    let mut assign = storage.filled(comp.tac_controls.len(), n_lines - 1)?;
-    let mut line_idx = 0usize;
-    let mut tac_idx = 0usize;
-    while tac_idx < comp.tac_controls.len() {
-        let pos = comp.tac_controls[tac_idx].0;
-        while line_idx < n_lines && comp.lines[line_idx].char_start < pos {
-            line_idx += 1;
-        }
-
-        let tac_start = tac_idx;
-        while tac_idx < comp.tac_controls.len() && comp.tac_controls[tac_idx].0 == pos {
-            tac_idx += 1;
-        }
-        let tac_count = tac_idx - tac_start;
-
-        let line_start = line_idx;
-        while line_idx < n_lines && comp.lines[line_idx].char_start == pos {
-            line_idx += 1;
-        }
-        let line_candidates: Vec<usize> = storage.collect(line_start..line_idx)?;
-        let filtered_candidates: Vec<usize> = storage.collect(
-            line_candidates
-                .iter()
-                .copied()
-                .filter(|idx| !line_is_leading_empty_equation_tac_guide(para, comp, *idx)),
-        )?;
-        let line_targets = if tac_count > 1 && line_candidates.len() >= tac_count {
-            // 같은 char_start에 여러 TAC 수식이 있고 저장 LINE_SEG도 같은 수만큼 있으면
-            // 선행 빈 guide 줄도 한컴의 물리 수식 줄로 보존한다.
-            &line_candidates
-        } else if filtered_candidates.is_empty() {
-            &line_candidates
-        } else {
-            &filtered_candidates
-        };
-
-        for offset in 0..tac_count {
-            assign[tac_start + offset] = if line_targets.is_empty() {
-                line_start.min(n_lines - 1)
-            } else {
-                line_targets[offset.min(line_targets.len() - 1)]
-            };
-        }
-    }
-
-    Ok(Some(assign))
-}
-
-fn tac_control_indices_for_line_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-    storage: &S,
-) -> Result<Vec<usize>, S::Error> {
-    let Some(line) = comp.lines.get(line_idx) else {
-        return Ok(Vec::new());
-    };
-    if comp.tac_controls.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    if let Some(assign) =
-        crate::renderer::composer::composed_tac_line_assignment_with_storage(para, comp, storage)?
-    {
-        return storage.collect(
-            assign
-                .into_iter()
-                .filter_map(|(ci, owner)| (owner == line_idx).then_some(ci)),
-        );
-    }
-
-    if let Some(assign) = equation_only_tac_line_assignment_with_storage(para, comp, storage)? {
-        return storage.collect(comp.tac_controls.iter().enumerate().filter_map(
-            |(idx, (_, _, ci))| (assign.get(idx).copied() == Some(line_idx)).then_some(*ci),
-        ));
-    }
-
-    if line.runs.is_empty() {
-        let start = line.char_start;
-        let end = comp
-            .lines
-            .get(line_idx + 1)
-            .map(|next| next.char_start)
-            .unwrap_or(usize::MAX);
-        return storage.collect(
-            comp.tac_controls
-                .iter()
-                .filter_map(|(pos, _, ci)| (*pos >= start && *pos < end).then_some(*ci)),
-        );
-    }
-
-    let next_start = comp.lines.get(line_idx + 1).map(|next| next.char_start);
-    let mut hits = Vec::new();
-    let mut run_start = line.char_start;
-    for (run_idx, run) in line.runs.iter().enumerate() {
-        let run_len = run.text.chars().count();
-        let run_end = run_start + run_len;
-        let next_line_starts_at_run_end = next_start.is_some_and(|start| start == run_end);
-        let allow_end_tac = run_idx == line.runs.len() - 1 && !next_line_starts_at_run_end;
-        for (pos, _, ci) in &comp.tac_controls {
-            if *pos >= run_start && (*pos < run_end || (allow_end_tac && *pos == run_end)) {
-                storage.push(&mut hits, *ci)?;
-            }
-        }
-        run_start = run_end;
-    }
-    Ok(hits)
-}
-
-fn line_has_tac_control_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-    storage: &S,
-) -> Result<bool, S::Error> {
-    Ok(!tac_control_indices_for_line_with_storage(para, comp, line_idx, storage)?.is_empty())
-}
-
-fn line_tac_picture_or_shape_height_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-    dpi: f64,
-    storage: &S,
-) -> Result<Option<f64>, S::Error> {
-    Ok(
-        tac_control_indices_for_line_with_storage(para, comp, line_idx, storage)?
-            .iter()
-            .find_map(|ci| {
-                para.controls
-                    .get(*ci)
-                    .and_then(|ctrl| crate::renderer::tac_object_flow_height_px(ctrl, dpi))
-            }),
-    )
-}
-
-fn text_line_is_picture_lead_in_with_storage<S: crate::storage::Storage>(
-    para: &Paragraph,
-    comp: &ComposedParagraph,
-    line_idx: usize,
-    raw_lh: f64,
-    max_fs: f64,
-    dpi: f64,
-    storage: &S,
-) -> Result<bool, S::Error> {
-    if max_fs <= 0.0 || raw_lh <= max_fs * 2.0 {
-        return Ok(false);
-    }
-    let Some(line) = comp.lines.get(line_idx) else {
-        return Ok(false);
-    };
-    if line.runs.iter().all(|run| run.text.trim().is_empty())
-        || line_tac_picture_or_shape_height_with_storage(para, comp, line_idx, dpi, storage)?
-            .is_some()
-    {
-        return Ok(false);
-    }
-    let Some(next) = comp.lines.get(line_idx + 1) else {
-        return Ok(false);
-    };
-    if !next.runs.iter().all(|run| run.text.trim().is_empty()) {
-        return Ok(false);
-    }
-    Ok(
-        line_tac_picture_or_shape_height_with_storage(para, comp, line_idx + 1, dpi, storage)?
-            .map(|height| (raw_lh - height).abs() <= 8.0)
-            .unwrap_or(false),
-    )
-}
-
-// [hwpx-cowork] 2026-11-27 N5 차례 2-c: 1×1·2×1 그림 표 지문 판정(`is_two_row_picture_caption_rowbreak_table`·
+// [hwpx-cowork] 2026-11-27: 1×1·2×1 그림 표 지문 판정(`is_two_row_picture_caption_rowbreak_table`·
 // `is_single_noninline_picture_table`·`is_stored_anchor_picture_table`·`is_single_rowbreak_table_with_trustworthy_declared_height`)
 // 지움 — 표는 늘 표 조각 하나를 탄다. 1×1·선언 높이 1.5배로 조각 경로를 끄는 갈래가 없다.
 // [#7203] `stored_ladder_leaves_object_room` 은 `renderer::stored_float_anchor` 가
@@ -866,28 +471,35 @@ impl TypesetEngine {
     }
 }
 
-/// dump-pages가 프로덕션 `format_paragraph` 높이를 그대로 말하기 위한 분해 (#4628).
+/// 구성된 줄을 그대로 쌓은 문단의 높이(px). 줄 고리가 줄을 지을 수 없는 문단(폭이 남지 않음)과 진단 출력이 읽는다.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DumpFormattedParagraphHeight {
+pub(crate) struct StackedHeight {
     pub total: f64,
     pub spacing_before: f64,
     pub line_height_sum: f64,
     pub spacing_after: f64,
     pub line_spacing_sum: f64,
 }
-crate::storage::clone_copy!(DumpFormattedParagraphHeight);
+crate::storage::clone_copy!(StackedHeight);
+
+pub(crate) fn stacked_height(para: &Paragraph, composed: Option<&ComposedParagraph>, styles: &ResolvedStyleSet, dpi: f64) -> StackedHeight {
+    let style = styles.para_style(para);
+    let own = composed.is_none().then(|| crate::renderer::composer::compose_paragraph(para));
+    let lines = composed.or(own.as_ref()).map_or(&[][..], |composed| &composed.lines);
+    let sum = |of: &dyn Fn(&crate::renderer::composer::ComposedLine) -> i32| lines.iter().map(|line| hwpunit_to_px(of(line), dpi)).sum::<f64>();
+    let (line_height_sum, line_spacing_sum) = (sum(&|line| line.line_height), sum(&|line| line.line_spacing));
+    let (spacing_before, spacing_after) = (style.spacing_before, style.spacing_after);
+    StackedHeight { total: spacing_before + line_height_sum + line_spacing_sum + spacing_after, spacing_before, line_height_sum, spacing_after, line_spacing_sum }
+}
 
 mod controls;
 // [hwpx-cowork] 2026-11-26: '줄이 쪽에 드는가' 한 판단(줄 본체 아래끝 < 한계, HU).
 pub(crate) mod fit_boundary;
 #[path = "typeset/inline_flow.rs"]
 mod inline_flow;
-pub(crate) use inline_flow::plan::replay_inline_owner; // [hwpx-cowork] 편집한 문단의 줄 계획 갱신
 mod notes;
 pub(crate) use notes::endnotes::content::endnote_first_para_render_offset;
 pub(crate) mod paragraph;
-// [hwpx-cowork] 문서가 쥐는 문단 구성 기억의 꼴.
-pub(crate) use paragraph::format_memo::ParagraphFormatMemo;
 mod section;
 // [hwpx-cowork] 2026-11-28 REV3: 바깥 고리 골격 — 1단계는 지금 자리를 부르는 어댑터와 형만.
 mod skeleton;
@@ -895,8 +507,7 @@ mod skeleton;
 pub(crate) mod line_advance;
 // [hwpx-cowork] 초기 열기의 불변 입력과 소유된 조판 이어받기 상태.
 pub(crate) use section::{
-    PackedCheckpoints,
-    ParkedOutcome, ParkedSection, ResumeOutcome, ResumeRequest, SectionCheckpoints,
+    PackedCheckpoints, ParkedSection, ResumeRequest, SectionCheckpoints,
     SectionTypesetInput, SectionTypesetJob, TailWindow, tail_items_fit,
 };
 mod state;
@@ -957,7 +568,6 @@ impl TypesetEngine {
             section_column_spacing_hu: std::cell::Cell::new(None),
             float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             render_normalization,
-            paragraph_format_memo: None,
             record_list_styles: Default::default(),
             record_note_styles: Default::default(),
         }
@@ -972,89 +582,6 @@ impl TypesetEngine {
         if let Some(spacing) = self.section_column_spacing_hu.get() {
             engine.set_section_column_spacing_hu(spacing);
         }
-    }
-
-    pub(crate) fn with_render_normalization(
-        mut self,
-        overlay: std::sync::Arc<crate::renderer::render_normalization::RenderNormalizationOverlay>,
-    ) -> Self {
-        self.render_normalization = overlay;
-        self
-    }
-
-    // [hwpx-cowork] 문서의 문단 구성 기억을 건다(수명·무효화는 문서가 맡는다).
-    pub(crate) fn with_paragraph_format_memo(
-        mut self,
-        memo: Option<std::sync::Arc<ParagraphFormatMemo>>,
-    ) -> Self {
-        self.paragraph_format_memo = memo;
-        self
-    }
-
-    /// 구역 조판과 같은 format 문맥을 연다. dump-pages 진단이 pagination과
-    /// 다른 높이를 말하지 않도록 `typeset_section_with_variant` 와 공유한다 (#4628).
-    pub(crate) fn apply_section_format_context(
-        &self,
-        paragraphs: &[Paragraph],
-        styles: &ResolvedStyleSet,
-        profile: crate::model::provenance::LayoutCompatibilityProfile,
-    ) {
-        self.profile.set(profile);
-        *self.float_carve_evidence.borrow_mut() =
-            crate::renderer::float_placement::paper_or_page_float_carve_evidence(paragraphs);
-    }
-
-    /// 프로덕션 문단 높이 분해. pagination이 `format_paragraph` 로 쓰는 값과 같다.
-    pub(crate) fn dump_formatted_paragraph_height(
-        &self,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-        column_width_px: Option<f64>,
-    ) -> DumpFormattedParagraphHeight {
-        let fmt = self.format_paragraph(para, composed, styles, column_width_px);
-        DumpFormattedParagraphHeight {
-            total: fmt.total_height,
-            spacing_before: fmt.spacing_before,
-            line_height_sum: fmt.line_heights.iter().sum(),
-            line_spacing_sum: fmt.line_spacings.iter().sum(),
-            spacing_after: fmt.spacing_after,
-        }
-    }
-
-    /// [Task #2094] 표 없는 문단의 배치 마무리 국면 — 원본 무변경 통이동 (st 변이만).
-    #[allow(clippy::too_many_arguments)]
-    fn typeset_no_table_paragraph_tail(
-        &self,
-        st: &mut TypesetState,
-        page_def: &PageDef,
-        para: &Paragraph,
-        paragraphs: &[Paragraph],
-        composed: &[ComposedParagraph],
-        styles: &ResolvedStyleSet,
-        para_idx: usize,
-        has_table: bool,
-    ) {
-        controls::prepare_no_table_host_wrap(st, page_def, para, para_idx, has_table);
-    }
-
-    /// 후속 어울림 문단 처리는 Query/Command를 연결하는 조정자에 위임한다.
-    /// 반환 true = 원본의 `continue`(이 문단은 흡수/기록 완료, 배치 생략) 신호.
-    #[allow(clippy::too_many_arguments)]
-    fn typeset_wrap_around_paragraph(
-        &self,
-        st: &mut TypesetState,
-        para: &Paragraph,
-        paragraphs: &[Paragraph],
-        para_idx: usize,
-        has_table: bool,
-        page_def: &PageDef,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-    ) -> bool {
-        controls::wrap_flow::place(
-            self, st, para, paragraphs, para_idx, has_table, page_def, composed, styles,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1107,147 +634,6 @@ impl TypesetEngine {
     // format: 문단의 실제 높이를 계산한다
     // ========================================================
 
-    /// 프로덕션 문단 높이. dump-pages 진단도 이 경로만 읽는다 (#4628).
-    fn format_paragraph(
-        &self,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-        column_width_px: Option<f64>,
-    ) -> FormattedParagraph {
-        self.format_paragraph_for_flow(
-            para,
-            composed,
-            styles,
-            column_width_px,
-            styles.hwp3_variant,
-            false,
-        )
-    }
-
-    fn format_paragraph_with_known_square_band_with_storage<S: crate::storage::Storage>(
-        &self,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-        column_width_px: Option<f64>,
-        known_square_band: bool,
-        storage: &S,
-    ) -> Result<FormattedParagraph, S::Error> {
-        self.format_paragraph_for_flow_with_storage(
-            para,
-            composed,
-            styles,
-            column_width_px,
-            styles.hwp3_variant,
-            known_square_band,
-            storage,
-        )
-    }
-
-    fn format_paragraph_for_flow(
-        &self,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-        column_width_px: Option<f64>,
-        hwp3_body_reflow: bool,
-        known_square_band: bool,
-    ) -> FormattedParagraph {
-        match self.format_paragraph_for_flow_with_storage(
-            para,
-            composed,
-            styles,
-            column_width_px,
-            hwp3_body_reflow,
-            known_square_band,
-            &crate::storage::Unbounded,
-        ) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
-    fn format_paragraph_for_flow_with_storage<S: crate::storage::Storage>(
-        &self,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        styles: &ResolvedStyleSet,
-        column_width_px: Option<f64>,
-        hwp3_body_reflow: bool,
-        known_square_band: bool,
-        storage: &S,
-    ) -> Result<FormattedParagraph, S::Error> {
-        let context = paragraph::context::ParagraphFormatContext::new(
-            self.dpi,
-            &self.profile,
-            &self.float_carve_evidence,
-        );
-        // [hwpx-cowork] 2026-11-20 문단 구성 안의 글자처럼 취급 표 측정(표 높이 목록·줄 나눔의 개체 크기)도
-        // 문서의 칸 줄 구성 기억을 쓴다(`composer::reflow_table_memo_scope`). 한정된 Storage 는 기억을 거치지 않는다.
-        // 이 문단의 표는 이 문단 구성 안에서 한 번만 잰다(표 높이 목록과 줄 나눔이 같은 표를 잰다).
-        let _reflow_table_memo = crate::renderer::composer::reflow_table_memo_scope(
-            S::UNBOUNDED.then_some((std::slice::from_ref(para), styles)),
-        );
-        let compute = || {
-            paragraph::format::format_paragraph_for_flow_with_storage(
-                &context,
-                para,
-                composed,
-                styles,
-                column_width_px,
-                hwp3_body_reflow,
-                known_square_band,
-                storage,
-            )
-        };
-        // [hwpx-cowork] 내용·구성·폭·조판 문맥이 같은 문단은 문서의 기억을 쓴다(`paragraph::format_memo`).
-        // 한정된 Storage(PDF 들여오기)는 매 할당을 세므로 기억을 거치지 않는다.
-        let Some(memo) = self
-            .paragraph_format_memo
-            .as_deref()
-            .filter(|memo| S::UNBOUNDED && memo.enabled())
-        else {
-            return compute();
-        };
-        let Some(key) = paragraph::format_memo::key(
-            &context,
-            para,
-            composed,
-            styles,
-            column_width_px,
-            hwp3_body_reflow,
-            known_square_band,
-        ) else {
-            memo.note_uncached();
-            return compute();
-        };
-        if let Some(found) = memo.lookup(&key) {
-            let restored = found.into_formatted();
-            if memo.verify_enabled() {
-                let fresh = compute()?;
-                memo.record_verify(format!("{fresh:?}") == format!("{restored:?}"), || {
-                    format!(
-                        "paragraph format: chars={} lines={} width={:?} fresh_total={} memo_total={}",
-                        para.text.chars().count(),
-                        para.line_segs.len(),
-                        column_width_px,
-                        fresh.total_height,
-                        restored.total_height
-                    )
-                });
-                return Ok(fresh);
-            }
-            return Ok(restored);
-        }
-        let fresh = compute()?;
-        match paragraph::format_memo::StoredFormat::from_formatted(&fresh) {
-            Some((stored, bytes)) => memo.store(key, stored, bytes),
-            None => memo.note_unstored(),
-        }
-        Ok(fresh)
-    }
-
     // ========================================================
     // fits + place/split: 배치 판단과 실행
     // ========================================================
@@ -1255,39 +641,6 @@ impl TypesetEngine {
     // ========================================================
     // Phase 2: Break Token 기반 표 조판
     // ========================================================
-
-    fn typeset_table_paragraph_with_storage<S: crate::storage::Storage>(
-        &self,
-        st: &mut TypesetState,
-        para_idx: usize,
-        para: &Paragraph,
-        composed: Option<&ComposedParagraph>,
-        next_para: Option<&Paragraph>,
-        styles: &ResolvedStyleSet,
-        measured_tables: &[MeasuredTable],
-        _page_def: &PageDef,
-        // [Task #1753] 지연 이월 표의 후속 문단 prefill 용 전체 슬라이스.
-        paragraphs_all: &[Paragraph],
-        composed_all: &[ComposedParagraph],
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        controls::paragraph_flow::place_with_storage(
-            self,
-            st,
-            controls::paragraph_flow::TableParagraphInput {
-                para_idx,
-                para,
-                composed,
-                styles,
-                measured_tables,
-                paragraphs_all,
-                composed_all,
-            },
-            storage,
-        )?;
-
-        Ok(())
-    }
 
     // ========================================================
     // 다단 나누기 처리
@@ -1315,52 +668,8 @@ impl TypesetEngine {
 }
 
 #[cfg(test)]
-mod issue_3780_line_advance_oob {
-    use super::FormattedParagraph;
-
-    fn fp(lines: usize) -> FormattedParagraph {
-        FormattedParagraph {
-            exact_reflow_text_box: false,
-            computed_paragraph: None,
-            total_height: 0.0,
-            line_heights: vec![10.0; lines],
-            line_spacings: vec![2.0; lines],
-            spacing_before: 0.0,
-            spacing_after: 0.0,
-            height_for_fit: 0.0,
-            tac_outer_margin_v_px: 0.0,
-        }
-    }
-
-    /// red→green: 클램프를 원복하면 이 두 테스트는 index out of bounds 로 패닉한다
-    /// (len 31 / index 31 — 실측 사고와 동일한 상태).
-    #[test]
-    fn out_of_range_line_advance_is_zero_not_panic() {
-        let p = fp(31);
-        assert_eq!(p.line_advance(31), 0.0);
-        assert_eq!(p.line_advance(30), 12.0, "경계 안 동작 불변");
-    }
-
-    #[test]
-    fn out_of_range_advance_sum_clamps_to_existing_lines() {
-        let p = fp(31);
-        assert_eq!(p.line_advances_sum(29..33), 24.0, "29,30 두 줄만 합산");
-        assert_eq!(p.line_advances_sum(0..31), 31.0 * 12.0, "전 범위 동작 불변");
-        assert_eq!(p.line_advances_sum(40..50), 0.0);
-    }
-}
-
-#[cfg(test)]
 mod tests {
-
-    #[test]
-    fn fullpage_image_single_page_policy_requires_strict_majority() {
-        assert!(!super::has_majority_fullpage_images(0, 0));
-        assert!(!super::has_majority_fullpage_images(1, 1));
-        assert!(!super::has_majority_fullpage_images(2, 4));
-        assert!(super::has_majority_fullpage_images(2, 3));
-        assert!(super::has_majority_fullpage_images(3, 5));
-    }
+    use crate::renderer::DEFAULT_DPI;
 
     use super::*;
     use crate::model::page::{ColumnDef, PageDef};
@@ -1385,6 +694,26 @@ mod tests {
             margin_header: 4252,
             margin_footer: 4252,
             margin_gutter: 0,
+            ..Default::default()
+        }
+    }
+
+    /// 한 줄이 2,000 인 스타일(20pt, 줄 간격 100%)과 글이 온전한 문단 — 줄은 고리가 짓는다.
+    fn tall_styles() -> ResolvedStyleSet {
+        use crate::renderer::style_resolver::{ResolvedCharStyle, ResolvedParaStyle};
+        ResolvedStyleSet {
+            char_styles: vec![ResolvedCharStyle { font_size: 2_000.0 / 75.0, ratio: 1.0, ..Default::default() }],
+            para_styles: vec![ResolvedParaStyle { line_spacing: 100.0, ..Default::default() }],
+            ..Default::default()
+        }
+    }
+    fn written(text: &str) -> Paragraph {
+        let count = text.chars().count() as u32;
+        Paragraph {
+            text: text.to_string(),
+            char_offsets: (0..count).collect(),
+            char_count: count + 1,
+            char_shapes: vec![crate::model::paragraph::CharShapeRef { start_pos: 0, char_shape_id: 0 }],
             ..Default::default()
         }
     }
@@ -1515,6 +844,7 @@ mod tests {
         pic.common.treat_as_char = false;
         pic.common.text_wrap = TextWrap::TopAndBottom;
         pic.common.vert_rel_to = VertRelTo::Para;
+        pic.common.flow_with_text = true;
         pic.common.width = 40000;
         pic.common.height = height_hu;
         Control::Picture(Box::new(pic))
@@ -1557,6 +887,7 @@ mod tests {
     fn issue2814_multi_coanchored_half_page_pictures_distribute_across_pages() {
         let mut host = make_paragraph_with_height(900);
         host.controls = (0..6).map(|_| issue2814_half_page_picture(30000)).collect();
+        host.char_count = 6 * 8 + 1;
         let shapes_per_page = issue2814_typeset_pages(host);
         assert_eq!(
             shapes_per_page,
@@ -1565,18 +896,21 @@ mod tests {
         );
     }
 
-    /// [#2814] 2장 스택은 발동하지 않는다 — 한컴이 razor-full 쪽에 압축 유지하는
-    /// 실측 반례(1051000-201800093 p60) 보호. 초과분은 기존 overflow 관용에 맡긴다.
+    /// 두 장을 더하면 단보다 높은 스택도 같다: 한/글 2022 시험지 `twopics`(40,000 × 35,000 둘) — 본문 제한이면 한 장씩 두 쪽, 제한을 끄거나 겹침을 허용하면 앵커 쪽에 겹친다.
     #[test]
-    fn issue2814_two_picture_stack_keeps_current_page() {
-        let mut host = make_paragraph_with_height(900);
-        host.controls = (0..2).map(|_| issue2814_half_page_picture(35000)).collect();
-        let shapes_per_page = issue2814_typeset_pages(host);
-        assert_eq!(
-            shapes_per_page,
-            vec![2],
-            "2장 스택은 쪽 이월 없이 현재 쪽을 유지해야 한다",
-        );
+    fn issue2814_two_pictures_taller_than_the_column_take_two_pages() {
+        let pages = |flow_with_text: bool, allow_overlap: bool| {
+            let mut host = make_paragraph_with_height(900);
+            host.controls = (0..2).map(|_| issue2814_half_page_picture(35000)).collect();
+            for control in &mut host.controls {
+                let Control::Picture(picture) = control else { panic!() };
+                (picture.common.flow_with_text, picture.common.allow_overlap) = (flow_with_text, allow_overlap);
+            }
+            host.char_count = 2 * 8 + 1;
+            issue2814_typeset_pages(host)
+        };
+        assert_eq!(pages(true, false), [1, 1]);
+        assert_eq!((pages(true, true), pages(false, false)), (vec![2], vec![2]));
     }
 
     fn issue2439_cut_paragraph(line_count: usize, line_height: i32) -> Paragraph {
@@ -1861,14 +1195,10 @@ mod tests {
     #[test]
     fn test_typeset_page_overflow() {
         let engine = TypesetEngine::with_default_dpi();
-        let styles = ResolvedStyleSet::default();
+        let styles = tall_styles();
         // 빈 문단만으로는 마지막 blank-only page 제거 경로를 검증하게 된다. 이
         // 테스트의 계약은 overflow 중 가시 문단의 배치이므로, 실제 내용도 넣는다.
-        let mut paras: Vec<Paragraph> =
-            (0..100).map(|_| make_paragraph_with_height(2000)).collect();
-        for (idx, para) in paras.iter_mut().enumerate() {
-            para.text = format!("paragraph {idx}");
-        }
+        let paras: Vec<Paragraph> = (0..100).map(|idx| written(&format!("paragraph {idx}"))).collect();
         let composed: Vec<ComposedParagraph> = Vec::new();
         let page_def = a4_page_def();
         let col_def = ColumnDef::default();
@@ -1972,19 +1302,10 @@ mod tests {
     #[test]
     fn test_typeset_line_split() {
         let engine = TypesetEngine::with_default_dpi();
-        let styles = ResolvedStyleSet::default();
+        let styles = tall_styles();
 
         // 여러 줄이 있는 큰 문단 (페이지 경계에서 줄 단위 분할)
-        let paras = vec![Paragraph {
-            line_segs: (0..50)
-                .map(|_| LineSeg {
-                    line_height: 1800,
-                    line_spacing: 200,
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        }];
+        let paras = vec![written(&vec!["가"; 50].join("\n"))];
         let composed: Vec<ComposedParagraph> = Vec::new();
         let page_def = a4_page_def();
         let col_def = ColumnDef::default();
@@ -2255,13 +1576,14 @@ mod tests {
     #[test]
     fn test_typeset_1995_multi_fullpage_images_split_pages() {
         use crate::model::shape::{TextWrap, VertRelTo};
-        let pages = |vert_rel_to: VertRelTo| {
+        let pages = |vert_rel_to: VertRelTo, flow_with_text: bool| {
             // 전면 non-TAC 이미지 3장 (각 60000 HU ≈ 800px, 본문 60%+ 점유, wrap=Square)
             let make_pic = || {
                 let mut pic = crate::model::image::Picture::default();
                 pic.common.treat_as_char = false;
                 pic.common.text_wrap = TextWrap::Square;
                 pic.common.vert_rel_to = vert_rel_to;
+                pic.common.flow_with_text = flow_with_text;
                 pic.common.width = 51974;
                 pic.common.height = 60000;
                 crate::model::control::Control::Picture(Box::new(pic))
@@ -2269,6 +1591,7 @@ mod tests {
             let paras = vec![Paragraph {
                 line_segs: vec![LineSeg { line_height: 1000, line_spacing: 600, ..Default::default() }],
                 controls: vec![make_pic(), make_pic(), make_pic()],
+                char_count: 3 * 8 + 1,
                 ..Default::default()
             }];
             let (engine, styles) = (TypesetEngine::with_default_dpi(), ResolvedStyleSet::default());
@@ -2277,11 +1600,11 @@ mod tests {
             );
             made.pages.len()
         };
-        // 문단을 따라 흐르는 전면 이미지 3장 → 각각 한 페이지 (>= 3). 결함 시 1 페이지에 스택(RED).
-        let flowing = pages(VertRelTo::Para);
-        assert!(flowing >= 3, "[#1995] 전면 non-TAC 이미지 3장은 각각 한 페이지에 단독 배치되어야 함(>= 3 페이지). 실제 {flowing} 페이지 — 미수정 시 한 앵커에 스택");
-        // [hwpx-cowork] 2026-12-27 쪽 기준 그림은 문단을 따라 흐르지 않아 서로 밀지 않는다 — 앵커 쪽에 함께 선다(공개 문서 `issue8842`, 한/글 2022: 어울림 그림 둘이 모두 168쪽).
-        assert_eq!(pages(VertRelTo::Page), 1);
+        // 한/글 2022 시험지 `manypics`(51,974 × 60,000 어울림 셋): 본문 제한이면 한 쪽에 한 장, 제한을 끄면 셋이 앵커 쪽에 겹친다.
+        assert_eq!(pages(VertRelTo::Para, true), 3);
+        assert_eq!(pages(VertRelTo::Para, false), 1);
+        // [hwpx-cowork] 2026-12-27 쪽 기준 그림은 문단을 따라 흐르지 않아 서로 밀지 않는다 — 앵커 쪽에 함께 겹친다.
+        assert_eq!(pages(VertRelTo::Page, true), 1);
     }
 
     /// #4770: 같은 앵커에 겹친 Square 전면 그림 무리라도, 저장 첫 줄이 그림 폭 이상
@@ -2340,50 +1663,6 @@ mod tests {
             "[#4770] 저장 줄이 그림 옆에 끼인(cs ≥ 그림 폭) 스택은 앵커 쪽 1 페이지에 \
              남아야 함. 실제 {} 페이지 — 낱장 분산이 오발동",
             typeset_result.pages.len(),
-        );
-    }
-
-    #[test]
-    fn test_4770_anchor_pile_contract_requires_square_stack_and_page_bottom() {
-        use crate::document_core::queries::rendering::body_pile_stays_on_anchor_page;
-        use crate::model::page::PageAreas;
-        use crate::model::shape::TextWrap;
-
-        let page_def = a4_page_def();
-        let body_area = PageAreas::from_page_def(&page_def).body_area;
-        let make_para = |text_wrap| {
-            let make_pic = || {
-                let mut pic = crate::model::image::Picture::default();
-                pic.common.treat_as_char = false;
-                pic.common.text_wrap = text_wrap;
-                pic.common.allow_overlap = false;
-                pic.common.width = 51974;
-                pic.common.height = 60000;
-                crate::model::control::Control::Picture(Box::new(pic))
-            };
-            Paragraph {
-                line_segs: vec![LineSeg {
-                    vertical_pos: body_area.bottom - 60000,
-                    column_start: 51974,
-                    segment_width: 3480,
-                    ..Default::default()
-                }],
-                controls: vec![make_pic(), make_pic(), make_pic()],
-                ..Default::default()
-            }
-        };
-
-        assert!(
-            body_pile_stays_on_anchor_page(&make_para(TextWrap::Square), 30000, body_area.bottom),
-            "페이지 상단 기준 vpos가 본문 하단에 정확히 닿는 Square 스택은 앵커 쪽에 남아야 함"
-        );
-        assert!(
-            !body_pile_stays_on_anchor_page(
-                &make_para(TextWrap::TopAndBottom),
-                30000,
-                body_area.bottom,
-            ),
-            "TopAndBottom 전면 그림은 cs/vpos가 같아도 #1995 낱장 배치를 억제하면 안 됨"
         );
     }
 

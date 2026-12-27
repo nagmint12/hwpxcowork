@@ -161,8 +161,10 @@ impl CommonObjAttr {
 pub fn layout_size_hu(common: &CommonObjAttr, shape_attr: &ShapeComponentAttr) -> (i32, i32) {
     let w = common.width.min(i32::MAX as u32) as i32;
     let h = common.height.min(i32::MAX as u32) as i32;
-    let cur_w = w.max(if shape_attr.current_width_was_zero { 0 } else { shape_attr.current_width.min(i32::MAX as u32) as i32 });
-    let cur_h = h.max(if shape_attr.current_height_was_zero { 0 } else { shape_attr.current_height.min(i32::MAX as u32) as i32 });
+    // [hwpx-cowork] 2026-12-27 뒤집힌 도형은 지금 크기를 음수로 적는다(HWP5 `30307_local_service_reform.hwp`: 높이 −593). 부호 없는 수로 읽으면 줄 높이가 21억이 된다.
+    let current = |value: u32| (value as i32).unsigned_abs().min(i32::MAX as u32) as i32;
+    let cur_w = w.max(if shape_attr.current_width_was_zero { 0 } else { current(shape_attr.current_width) });
+    let cur_h = h.max(if shape_attr.current_height_was_zero { 0 } else { current(shape_attr.current_height) });
     if common.hwpx_size_rule {
         // 상대 크기(widthRelTo·heightRelTo ≠ ABSOLUTE, 값 단위 1/100 %)는 이 축들이 아직 % 를 HU 로 바꾸지
         // 못한다 — 그 축만 종전 값(재저장본은 한/글이 curSz 에 실제 크기를 적어 둠)을 둔다. 남은 일.

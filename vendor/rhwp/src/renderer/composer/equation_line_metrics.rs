@@ -6,14 +6,6 @@ use super::{ComposedLine, ComposedParagraph, ResolvedStyleSet};
 use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit, DEFAULT_DPI};
 
-pub(super) fn refresh_equation_rows(
-    composed: &mut ComposedParagraph,
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-) {
-    refresh_rows(composed, para, styles, false);
-}
-
 pub(super) fn try_refresh_equation_rows<S: crate::storage::Storage>(
     composed: &mut ComposedParagraph,
     para: &Paragraph,
@@ -21,24 +13,6 @@ pub(super) fn try_refresh_equation_rows<S: crate::storage::Storage>(
     storage: &S,
 ) -> Result<(), S::Error> {
     try_refresh_rows(composed, para, styles, false, storage)
-}
-
-fn refresh_rows(
-    composed: &mut ComposedParagraph,
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-    regenerated: bool,
-) {
-    match try_refresh_rows(
-        composed,
-        para,
-        styles,
-        regenerated,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(()) => (),
-        Err(never) => match never {},
-    }
 }
 
 fn try_refresh_rows<S: crate::storage::Storage>(
@@ -583,46 +557,3 @@ fn try_refresh_single_tac_host_row<S: crate::storage::Storage>(
     Ok(())
 }
 
-/// 실제 재조판 뒤 텍스트와 수식 줄을 composition과 같은 메트릭으로 저장하고,
-/// 마지막으로 문단 세로 정렬점의 저장 기준선을 발행한다.
-pub(super) fn publish_regenerated_rows(para: &mut Paragraph, styles: &ResolvedStyleSet) {
-    publish_equation_rows(para, styles);
-    super::line_breaking::publish_vertical_alignment_baselines(para, styles);
-}
-
-/// 단일/여러 수식의 실제 줄 소속은 기존 composition이 결정한다.
-fn publish_equation_rows(para: &mut Paragraph, styles: &ResolvedStyleSet) {
-    let mut has_inline_equation = false;
-    let supported = para.controls.iter().all(|control| match control {
-        Control::Equation(equation) if equation.common.treat_as_char => {
-            has_inline_equation = true;
-            true
-        }
-        // 구역·단 선언과 책갈피는 이 줄의 개체 점유를 바꾸지 않는다.
-        // 첫 문단도 동일한 실제 수식 줄 결과를 소비하며, 다른 흐름 개체는 제외한다.
-        Control::SectionDef(_) | Control::ColumnDef(_) | Control::Bookmark(_) => true,
-        _ => false,
-    });
-    if !has_inline_equation || !supported {
-        return;
-    }
-    let mut composed = super::compose_paragraph(para);
-    refresh_rows(&mut composed, para, styles, true);
-    if composed.lines.len() != para.line_segs.len() {
-        return;
-    }
-    let mut rows = para.line_segs.clone();
-    let mut top = rows.first().map_or(0, |row| row.vertical_pos);
-    for (row, common) in rows.iter_mut().zip(composed.lines) {
-        row.vertical_pos = top;
-        row.line_height = common.line_height;
-        row.text_height = common.line_height;
-        row.baseline_distance = common.baseline_distance;
-        row.line_spacing = common.line_spacing;
-        row.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-        top = top
-            .saturating_add(row.line_height)
-            .saturating_add(row.line_spacing);
-    }
-    para.replace_line_segs(rows);
-}

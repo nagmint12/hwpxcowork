@@ -1,6 +1,6 @@
 //! 그림/캡션 레이아웃 + 각주 영역 레이아웃
 
-use super::super::composer::{compose_paragraph, ComposedLine, ComposedParagraph};
+use super::super::composer::{ComposedLine, ComposedParagraph};
 use super::super::page_layout::LayoutRect;
 use super::super::pagination::{
     FootnoteContentCut, FootnoteFloatCut, FootnoteFragment, FootnoteRef, FootnoteSource,
@@ -8,18 +8,18 @@ use super::super::pagination::{
 };
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
-use super::super::{hwpunit_to_px, AutoNumberCounter, PathCommand, StrokeDash, TextStyle};
+use super::super::{hwpunit_to_px, AutoNumberCounter, TextStyle};
 use super::border_rendering::border_width_to_px;
 use super::header_footer_layout::list_grid;
 use super::text_measurement::{estimate_text_width, resolved_to_text_style};
 use super::utils::{
-    extract_picture_transform, find_bin_data_bytes, picture_data_is_unusable,
+    find_bin_data_bytes, picture_data_is_unusable,
     picture_display_size_hu,
 };
 use super::{footnote_separator_length_px, LayoutEngine, ParagraphVerticalSpacing};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
-use crate::model::footnote::{FootnoteShape, NumberFormat};
+use crate::model::footnote::FootnoteShape;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
     Caption, CaptionDirection, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo,
@@ -3371,16 +3371,6 @@ fn get_footnote_paragraphs<'a>(
             &[]
         }
     }
-}
-
-fn format_control_note_marker(
-    number: u16,
-    number_shape: u32,
-    before_decoration_letter: u16,
-    after_decoration_letter: u16,
-) -> String {
-    // [hwpx-cowork] 한 곳(renderer::format_note_marker)에서 — 사용자 기호·원 문자 모양·장식 없음까지
-    crate::renderer::format_note_marker(number, number_shape, before_decoration_letter, after_decoration_letter)
 }
 
 /// [hwpx-cowork] 2026-11-04 표 캡션 영역 잘림 — 한/글 2022 실측(숨은 COM, CreatePageImage 표식 색 상자,

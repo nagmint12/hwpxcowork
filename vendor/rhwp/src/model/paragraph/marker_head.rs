@@ -13,9 +13,8 @@ pub struct MarkerHead {
     pub text_distance: i16,
     /// 마커 글자 모양. `u32::MAX`는 참조 없이 문단 글자 모양을 따른다.
     pub char_shape_id: u32,
-    /// 내장 기본 개요 `^N`의 참조 형식 폭(em). 한 자리 숫자와 마침표의 예약 칸은
-    /// 수준당 1em이며 실제 번호 글리프의 전진폭과 구분한다. 파일의 명시적 정의나
-    /// 글머리표에는 이 합성 값을 부여하지 않는다. bit2가 켜지면 실제 폭을 사용한다.
-    pub reference_width_em: Option<u8>,
+    /// 번호 꼴의 예약 칸(반각 수, `numbering_reference_half_ems`). 너비를 글자에 맞추지 않는 머리(bit2 꺼짐)는 실제 번호의
+    /// 자릿수나 글꼴의 전진 폭이 아니라 이 칸을 차지한다. 글머리표에는 없다.
+    pub reference_half_ems: Option<u16>,
 }
 crate::storage::clone_copy!(MarkerHead);

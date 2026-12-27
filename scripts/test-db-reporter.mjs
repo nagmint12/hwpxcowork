@@ -14,7 +14,7 @@ export default async function* report(source) {
       const whole = d.nesting === 0 && d.file && path.resolve(d.name) === path.resolve(d.file); if (whole && type === 'test:pass') continue;
       const up = (names.get(d.file) || []).slice(0, d.nesting); const k = key(d); const at = ends.get(k) ?? Date.now(); ends.delete(k);
       const result = d.skip !== undefined ? 'skip' : d.todo !== undefined ? 'todo' : type === 'test:pass' ? 'pass' : 'fail';
-      log.add({ file: d.file, name: whole ? '(파일 전체)' : [...up, d.name].join(' > '), depth: d.nesting, line: d.line, result, durationMs: d.details?.duration_ms ?? 0, finishedAt: at, error: type === 'test:fail' ? errText(d.details?.error) : null });
+      log.add({ file: d.file, name: whole ? '(파일 전체)' : [...up, d.name].join(' > '), depth: d.nesting, line: d.line, result, durationMs: d.details?.duration_ms ?? 0, finishedAt: at, error: type === 'test:fail' ? errText(d.details?.error) : null, method: /\.test\.mjs$/.test(d.file || '') ? null : process.env.HWPX_TEST_METHOD || null });
     }
   } finally { log.db.close(); }
   yield '';

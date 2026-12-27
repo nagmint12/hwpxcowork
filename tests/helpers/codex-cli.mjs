@@ -26,6 +26,9 @@ if(args[0]==='app-server') {
    const result=${JSON.stringify({ data: [{ skills }] })};
    console.log(JSON.stringify({id:req.id,result})); break;
   }
+  // 2026-12-27 진짜 CLI 처럼(0.180 실측: 설정 읽기 약 0.5초, 모르는 질문은 곧바로 오류 -32600) — 답하지 않으면 실행기가 요청마다 20초를 기다린다
+  if(req.method==='config/read') { console.log(JSON.stringify({id:req.id,result:{config:{mcp_servers:{}},origins:{}}})); break; }
+  if(req.id!=null && req.method!=='initialize') { console.log(JSON.stringify({id:req.id,error:{code:-32600,message:'unknown method: '+req.method}})); break; }
  }
  process.exit(0);
 }

@@ -102,8 +102,6 @@ impl DocumentCore {
             recent_pages,
             typeset_tail_job,
             typeset_tail_completed,
-            paragraph_format_memo,
-            stored_rows_memo,
             measure_frame_memo,
             metric_request_memo,
             list_memo,

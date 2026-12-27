@@ -318,7 +318,7 @@ pub(crate) fn paragraph_fingerprint(
                 width_adjust,
                 text_distance,
                 char_shape_id,
-                reference_width_em,
+                reference_half_ems,
             } = head;
             fp.put(marker.as_str());
             fp.put(&(
@@ -326,7 +326,7 @@ pub(crate) fn paragraph_fingerprint(
                 *width_adjust,
                 *text_distance,
                 *char_shape_id,
-                *reference_width_em,
+                *reference_half_ems,
             ));
         }
     }
@@ -476,7 +476,7 @@ pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
                 width_adjust,
                 text_distance,
                 char_shape_id,
-                reference_width_em,
+                reference_half_ems,
             } = head;
             (1_u8, text.as_str()).hash(&mut hasher);
             (
@@ -484,7 +484,7 @@ pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
                 *width_adjust,
                 *text_distance,
                 *char_shape_id,
-                *reference_width_em,
+                *reference_half_ems,
             )
                 .hash(&mut hasher);
         }

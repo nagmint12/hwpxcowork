@@ -1,4 +1,4 @@
-//! [hwpx-cowork] 2026-12-27 새 길 표의 뒤에서 다음 단을 기다리는 옛 길의 자리차지 그림·도형.
+//! [hwpx-cowork] 2026-12-27 다음 단을 기다리는 자리차지·어울림 그림·도형.
 //!
 //! 한/글의 대기열은 하나라 넣은 차례대로 놓고, 뒤의 것이 앞의 것을 피한다. 옛 대기열은 단을 열자마자 제 개체를 맨 위에 놓으므로, 앞 문단의 표가 아직 남은 조각을 기다리면 그
 //! 조각 위에 겹쳤다. 그런 개체만 표와 같은 차례에 둔다(한/글 2022 시험지 `v2_all` 문단 17 → 19 → 20: 표 조각 0~1,800 · 글상자 1,800 · 다음 표 8,800, 둘째 쪽 첫 글은 조각 옆의 0).
@@ -47,16 +47,16 @@ impl TypesetState {
 
     /// 답이 거짓이면 옛 대기열의 것이다. `occupied` = 차지 상자(쪽 절대 HU).
     fn queue_frame_behind_tables(&mut self, frame: &DeferredStoredFrameControl, control: &Control, occupied: &FrameExclusion, require_both_overlap: bool) -> bool {
-        let key = (frame.para_index, frame.control_index);
         let Some(common) = control_common(control) else { return false };
-        let after_a_table = self.data.queued_record_tables.iter().any(|entry| (entry.para_index, entry.control_index) < key);
         // [hwpx-cowork] 2026-12-27 어울림 개체도 같은 대기열이다. 단 맨 위에 두면 표 조각을 덮고 표 옆의 글까지 그 아래로 민다(한/글 2022 시험지 `push_behind` b-ps: 뒤 글은 표 옆 0 부터).
         let policy = match PlacedWrap::from_text_wrap(common.text_wrap) {
             PlacedWrap::TopAndBottom if matches!(frame.placement.flow, ParagraphFloatFlow::StoredPicture { .. }) => Some(FrameExclusionPolicy::TopBottom),
             PlacedWrap::Square => frame.side.as_ref().map(|side| side.policy),
             _ => None,
         };
-        let Some(policy) = policy.filter(|_| after_a_table) else { return false };
+        // [hwpx-cowork] 2026-12-28 앞에 기다리는 것이 표든 그림이든 없든 같은 대기열이다. 표 뒤의 것만 여기 두면 넘긴 그림들이 모두 다음 단 맨 위에 겹친다(한/글 2022 시험지
+        // `manypics`: 자리차지 40,000 × 30,000 여섯 장은 쪽마다 두 장씩 세 쪽, 어울림 51,974 × 60,000 세 장은 한 장씩 세 쪽 ↔ 둘째 쪽에 네 장 · 두 장이 겹침).
+        let Some(policy) = policy else { return false };
         let left = crate::renderer::px_to_hwpunit(self.inline_flow_column().x, self.data.layout.dpi);
         let origin = (self.data.pages.len(), self.data.current_column);
         self.data.frames_behind.push(FrameBehind {
@@ -75,6 +75,14 @@ impl TypesetState {
     /// 이 단에서 꺼낼 것이 있는가.
     pub(in crate::renderer::typeset) fn has_frames_behind_due(&self) -> bool {
         self.data.frames_behind.iter().any(|own| own.origin != (self.data.pages.len(), self.data.current_column))
+    }
+
+    /// 기다리는 표 없이 그림·도형만 있는 새 단: 모두 놓고 그 아래에 기다리던 각주를 잇는다.
+    pub(super) fn step_waiting_frames(&mut self) {
+        if self.has_frames_behind_due() {
+            self.place_frames_behind(None);
+            self.step_record_notes();
+        }
     }
 
     /// `before` 보다 앞선(없으면 모든) 개체를 이 단에 놓는다. 앞의 것에 밀려 안 들면 다음 단을 더 기다린다 — 아무것도 밀지 않는 자리에서도 안 들면 둔다(진행 보장).
@@ -187,26 +195,6 @@ impl TypesetState {
         self.data.frames_behind.retain(|own| own.frame.para_index != para_index);
     }
 
-    /// 표 조각 옆에 선 문단의 자리차지 그림·도형이 그 아래로 밀리고 이 단에 드는 것: 밀린 자리에 놓는다. 옛 길은 문단 자리에 그려 표를 덮는다. 단에 안 드는 것은 [`Self::a_table_pushes_it_out`] 의 것이다.
-    /// 각주가 든 글상자는 옛 길이 각주를 걷는 자리를 지나야 하므로 받지 않는다.
-    pub(in crate::renderer::typeset) fn place_shape_below_tables(&mut self, (para_index, control_index): (usize, usize), para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
-        let control = &para.controls[control_index];
-        let Some(own) = self.meets_a_table(para_index, control_index, para, styles) else { return false };
-        if own.wrap != PlacedWrap::TopAndBottom || crate::renderer::list_layout::holds_notes(control) {
-            return false;
-        }
-        let pushed = self.data.placement_list.push_below_earlier(&own, styles.flow_options.require_both_overlap);
-        let Some(common) = control_common(control).filter(|_| pushed > own.vertical.start) else { return false };
-        let top = crate::renderer::px_to_hwpunit(self.inline_flow_column().y, self.data.layout.dpi);
-        // 글이 든 문단의 줄은 이미 섰다. 개체가 그 줄보다 위나 사이로 내려오면 줄이 개체를 피해 다시 서야 하므로 옛 길에 둔다(시험지 `z2_offunder` 문단 108).
-        let lined = !para.text.trim().is_empty() || para.controls.iter().any(Control::is_treat_as_char_object);
-        if lined && hwpunit_to_px(pushed - top, self.data.layout.dpi) + 0.5 < self.data.current_height {
-            return false;
-        }
-        let candidate = PlacementCandidate { vertical: pushed..pushed + own.vertical.end - own.vertical.start, ..own };
-        self.put_shape(candidate, common.z_order, top, FrameExclusionPolicy::TopBottom);
-        true
-    }
 }
 
 impl TypesetEngine {

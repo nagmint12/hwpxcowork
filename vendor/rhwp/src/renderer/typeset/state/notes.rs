@@ -427,21 +427,7 @@ impl TypesetState {
         if self.body_notes_wait_for_tables() {
             return Ok(());
         }
-        // [hwpx-cowork] 2026-12-25 앞 쪽에서 넘어온 표·그림 아래에 각주가 다 안 들면 드는 줄까지만 싣고 나머지는(한 줄도 안 들면 통째로) 다음 쪽으로 넘긴다. 통째로
-        // 등록하면 각주가 그 개체에 겹치고, 거기에 들 본문 줄까지 이 쪽을 건너뛴다(한/글 2022 시험지 q1_note·a2_note: 남은 자리 1,400 이면 각주 0 · 본문 한
-        // 줄, 3,700 이면 세 줄 각주의 첫 줄 · 본문 한 줄).
-        let wait = self.data.notes_wait_below_frame && !self.data.page_start_stored_frames.is_empty();
         while let Some(entry) = self.data.deferred_body_footnotes.front() {
-            if wait
-                && entry.continuation.is_none()
-                && !entry.lines.is_empty()
-                && entry.lines.iter().all(|&(height, spacing)| height > 0.0 && height + spacing > 0.0)
-                && !self.note_content_fits_lane(entry.height, entry.note.fragment.is_none_or(|f| f.draw_separator))
-            {
-                let lines = Arc::clone(&entry.lines);
-                self.data.deferred_body_footnotes[0].continuation = Some(ColumnNoteContinuation::EqualWidth(lines));
-                continue;
-            }
             let consumed = match entry.continuation.as_ref() {
                 Some(ColumnNoteContinuation::EqualWidth(_)) => {
                     self.drain_equal_width_note_with_storage(storage)?
@@ -621,49 +607,6 @@ impl TypesetState {
         self.sync_current_page_footnote_area();
     }
 
-    pub(in crate::renderer::typeset) fn projected_footnote_height(
-        &self,
-        note_content_height: f64,
-        note_count: usize,
-    ) -> f64 {
-        self.projected_footnote_height_in_frame(note_content_height, note_count, false)
-    }
-
-    fn projected_footnote_height_in_frame(
-        &self,
-        note_content_height: f64,
-        note_count: usize,
-        fresh: bool,
-    ) -> f64 {
-        if let Some(height) =
-            self.projected_scoped_footnote_height(note_content_height, note_count, fresh)
-        {
-            return height;
-        }
-        let current_height = if fresh {
-            0.0
-        } else {
-            self.data.current_footnote_height
-        };
-        if note_count == 0 {
-            return current_height;
-        }
-        let separator = if !fresh && self.data.current_page_has_footnote_separator {
-            0.0
-        } else {
-            self.data.footnote_separator_overhead
-        };
-        let between_count = if fresh || self.data.is_first_footnote_on_page {
-            note_count.saturating_sub(1)
-        } else {
-            note_count
-        };
-        current_height
-            + separator
-            + self.data.footnote_between_notes_margin * between_count as f64
-            + note_content_height
-    }
-
     pub(in crate::renderer::typeset) fn sync_current_page_footnote_area(&mut self) {
         let data = &mut *self.data;
         if data.current_footnote_height <= 0.0 {
@@ -682,80 +625,6 @@ impl TypesetState {
     ) {
         self.data.own_line_notes = notes;
         self.data.column_body_notes.fit = column_fit;
-    }
-
-    /// 이미 등록한 각주 위에 `notes` 를 차례로 더했을 때 본문 가용 높이가 줄어드는 양.
-    /// 실제 예약(`add_footnote_fragment_height`)과 같은 구분선·각주 사이 간격을 쓴다.
-    pub(in crate::renderer::typeset) fn own_line_note_cost<'a>(
-        &self,
-        notes: impl Iterator<Item = &'a crate::renderer::typeset::OwnLineNote>,
-    ) -> f64 {
-        let (sum, count) = notes.fold((0.0, 0usize), |(sum, count), note| {
-            (sum + note.content_height, count + 1)
-        });
-        if count == 0 {
-            return 0.0;
-        }
-        let current = self.data.current_footnote_height;
-        let projected = self.projected_footnote_height(sum, count);
-        let penalty = |height: f64| height.max(0.0);
-        (penalty(projected) - penalty(current)).max(0.0)
-    }
-
-    /// 참조 줄 순서대로 본문 각주가 이 쪽에 어떻게 놓일지 정하고, 참조 줄마다 그 줄까지의
-    /// 각주가 본문에서 빼는 높이를 돌려준다(`notes` 는 줄 순서, `space_after_line` 은 그 줄
-    /// 아래끝 뒤에 남는 본문 공간).
-    ///
-    /// 한/글은 줄을 놓을 때마다 그 줄의 각주를 등록한다. 각주가 다 들어가면 뒤 줄은 그 위에
-    /// 들어가야 한다. 다 들어가지 않으면 그 줄 뒤 공간에 들어가는 가장 긴 앞 조각(저장 각주
-    /// 사다리의 나눔 또는 줄 단위)만 이 쪽에 남고, 뒤 줄은 그 앞 조각 위에 남는 공간을 쓴다
-    /// — 글자 줄만 있는 각주는 앞 조각이 남은 공간을 거의 다 채우지만, 나눌 수 없는 표 줄이
-    /// 걸리면 앞 조각이 짧아 뒤 본문이 이어진다(i838 90쪽 각주 273). 한 줄도 들어가지 않으면
-    /// 각주는 통째로 다음 쪽에서 시작한다. 어느 쪽이든 뒤 번호 각주는 다음 쪽으로 따라간다.
-    pub(in crate::renderer::typeset) fn own_line_note_levels(
-        &self,
-        notes: &[crate::renderer::typeset::OwnLineNote],
-        space_after_line: impl Fn(usize) -> f64,
-    ) -> Vec<OwnLineNoteLevel> {
-        let mut levels: Vec<OwnLineNoteLevel> = Vec::new();
-        let mut placed: Vec<crate::renderer::typeset::OwnLineNote> = Vec::new();
-        let mut deferred = self.has_deferred_body_footnotes() || self.has_record_notes();
-        for note in notes {
-            if !deferred {
-                let space = space_after_line(note.line) + 0.5;
-                let with = |content_height: f64| {
-                    let mut probe = note.clone();
-                    probe.content_height = content_height;
-                    self.own_line_note_cost(placed.iter().chain(std::iter::once(&probe)))
-                };
-                if with(note.content_height) <= space {
-                    placed.push(note.clone());
-                } else {
-                    let prefix = match &note.record {
-                        Some(record) => record.split(self, &|height| with(height) <= space).map(|(_, height, ..)| height),
-                        None => (1..note.lines.len())
-                            .rev()
-                            .map(|end| own_line_note_fragment_height(note, 0, end))
-                            .find(|&height| with(height) <= space),
-                    };
-                    if let Some(height) = prefix {
-                        let mut probe = note.clone();
-                        probe.content_height = height;
-                        placed.push(probe);
-                    }
-                    deferred = true;
-                }
-            }
-            let cost = self.own_line_note_cost(placed.iter());
-            match levels.last_mut() {
-                Some(level) if level.line == note.line => level.cost = cost,
-                _ => levels.push(OwnLineNoteLevel {
-                    line: note.line,
-                    cost,
-                }),
-            }
-        }
-        levels
     }
 
     /// 확정한 본문 조각의 줄이 참조한 각주를 그 조각의 쪽에 등록한다.
@@ -902,14 +771,6 @@ fn line_range_height(lines: &[(f64, f64)]) -> f64 {
         return 0.0;
     };
     before.iter().map(|(height, spacing)| height + spacing).sum::<f64>() + last
-}
-
-/// 참조 줄 하나까지의 본문 각주가 이 쪽 본문에서 빼는 높이.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::renderer::typeset) struct OwnLineNoteLevel {
-    pub line: usize,
-    /// 이 줄까지 이 쪽에 놓이는 각주(다 들어가지 않는 각주는 앞 조각)가 본문에서 빼는 높이.
-    pub cost: f64,
 }
 
 /// 각주 줄 `start..end` 조각의 높이 — 마지막 줄 뒤 줄간격은 넣지 않는다.

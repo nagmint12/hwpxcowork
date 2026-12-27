@@ -2,7 +2,7 @@
 
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
-use crate::renderer::composer::{reflow_line_segs_after_cell_split, ParagraphBox};
+use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::page_layout::PageLayoutInfo;
 
@@ -121,7 +121,7 @@ impl DocumentCore {
                     }
                     // 분할 저장 캐시의 원점·폭이 실제 셀/문단 여백과 다를 때만
                     // 편집 producer를 사용한다. 유효한 저장 줄의 컷은 재추정하지 않는다.
-                    reflow_line_segs_after_cell_split(source, frame, &styles, self.dpi);
+                    reflow_line_segs(source, frame, &styles, self.dpi);
                     repaired = true;
                 }
             }

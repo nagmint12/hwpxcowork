@@ -818,58 +818,6 @@ pub(crate) fn recompose_cell_lines_in_frame_with_storage<S: crate::storage::Stor
     Ok(())
 }
 
-/// 저장 `LINE_SEG`가 없는 들여쓴 셀 문단의 구간별 자간을 안전하게
-/// 복원할 수 있는지 판정한다.
-///
-/// 셀 fallback은 역사적으로 첫 글자모양 하나로 재조판한다. 서로 다른 글꼴 크기까지
-/// 일괄 복원하면 검증된 legacy pagination이 바뀌므로, 폭을 결정하는 글꼴·크기·장평은
-/// 같고 자간만 달라지는 문단에 한해 실제 `CharShapeRef` 경계를 사용한다.
-///
-/// 추가로 문단 머리가 둘 이상의 literal ASCII 공백인 경우로 한정한다.
-/// 이 형식은 한컴이 반각 들여쓰기 칸과 구간별 음수 자간을 줄 채움에
-/// 함께 반영하는 native HWP5 장문 셀이다(#3128). 반면 글머리 문자로
-/// 시작하는 짧은 child는 기존 owner-content-box 폭 계약을 계속 사용한다
-/// (76076 p81→p82 `사고` / `를 예방…`).
-pub(crate) fn missing_lineseg_indented_cell_has_uniform_metrics_with_tracking(
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-) -> bool {
-    if !para.line_segs.is_empty()
-        || para.char_shapes.len() < 2
-        || para.text.chars().take_while(|value| *value == ' ').count() < 2
-    {
-        return false;
-    }
-
-    let mut resolved = para
-        .char_shapes
-        .iter()
-        .filter_map(|char_shape| styles.char_styles.get(char_shape.char_shape_id as usize));
-    let Some(first) = resolved.next() else {
-        return false;
-    };
-    let first_tracking = &first.letter_spacings;
-    let mut tracking_differs = false;
-
-    for style in resolved {
-        if style.font_family != first.font_family
-            || style.font_families != first.font_families
-            || (style.font_size - first.font_size).abs() > f64::EPSILON
-            || style.bold != first.bold
-            || style.italic != first.italic
-            || (style.ratio - first.ratio).abs() > f64::EPSILON
-            || style.ratios != first.ratios
-            || style.kerning != first.kerning
-        {
-            return false;
-        }
-        tracking_differs |= (style.letter_spacing - first.letter_spacing).abs() > f64::EPSILON
-            || style.letter_spacings.as_slice() != first_tracking.as_slice();
-    }
-
-    tracking_differs
-}
-
 /// [#2279 axis B] 셀 텍스트 오버플로 시 좌우 패딩 축소 — 렌더/측정 공용 코어.
 ///
 /// 측정과 배치는 동일한 최소 셀 너비 규칙을 사용한다.

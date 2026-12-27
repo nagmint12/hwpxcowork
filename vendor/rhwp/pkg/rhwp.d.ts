@@ -2359,7 +2359,7 @@ export class HwpDocument {
     static lastOpenProfile(): string;
     /**
      * [hwpx-cowork] 조판 중간 결과 기억의 상태(시험·진단용):
-     * `{"paragraphFormat":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch},"storedRows":{…}}`.
+     * `{"measureFrame":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch}}`.
      * hits = 내용·폭·조판 문맥이 같아 다시 계산하지 않은 횟수(문서를 연 뒤 누적).
      */
     layoutMemoStats(): string;

@@ -2184,14 +2184,12 @@ impl HwpDocument {
     }
 
     /// [hwpx-cowork] 조판 중간 결과 기억의 상태(시험·진단용):
-    /// `{"paragraphFormat":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch},"storedRows":{…}}`.
+    /// `{"measureFrame":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch}}`.
     /// hits = 내용·폭·조판 문맥이 같아 다시 계산하지 않은 횟수(문서를 연 뒤 누적).
     #[wasm_bindgen(js_name = layoutMemoStats)]
     pub fn layout_memo_stats(&self) -> String {
         format!(
-            "{{\"paragraphFormat\":{},\"storedRows\":{},\"measureFrame\":{},\"metricRequests\":{},\"listLines\":{}}}",
-            self.core.paragraph_format_memo.stats().to_json(),
-            self.core.stored_rows_memo.stats().to_json(),
+            "{{\"measureFrame\":{},\"metricRequests\":{},\"listLines\":{}}}",
             self.core.measure_frame_memo.stats().to_json(),
             self.core.metric_request_memo.stats().to_json(),
             self.core.list_memo.stats().to_json()
@@ -2271,8 +2269,6 @@ impl HwpDocument {
     /// 다른 횟수를 `layoutMemoStats` 의 `verifyMismatches` 로 센다(결과는 새로 계산한 값을 쓴다).
     #[wasm_bindgen(js_name = setLayoutMemoVerify)]
     pub fn set_layout_memo_verify(&mut self, enabled: bool) {
-        self.core.paragraph_format_memo.set_verify(enabled);
-        self.core.stored_rows_memo.set_verify(enabled);
         self.core.measure_frame_memo.set_verify(enabled);
         self.core.metric_request_memo.set_verify(enabled);
         self.core.list_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-23
@@ -2350,8 +2346,6 @@ impl HwpDocument {
     /// [hwpx-cowork] 조판 기억을 끄거나 켠다(견줌·되돌림용). 끄면 종전처럼 늘 새로 계산한다.
     #[wasm_bindgen(js_name = setLayoutMemoEnabled)]
     pub fn set_layout_memo_enabled(&mut self, enabled: bool) {
-        self.core.paragraph_format_memo.set_enabled(enabled);
-        self.core.stored_rows_memo.set_enabled(enabled);
         self.core.measure_frame_memo.set_enabled(enabled);
         self.core.metric_request_memo.set_enabled(enabled);
         self.core.list_memo.set_enabled(enabled); // [hwpx-cowork] 2026-12-23

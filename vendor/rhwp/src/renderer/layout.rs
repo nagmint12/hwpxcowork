@@ -319,27 +319,6 @@ fn para_is_empty_topbottom_table_anchor(para: &Paragraph) -> bool {
 // [#7203] `stored_topbottom_object_span` · `stored_ladder_leaves_object_room` 은
 // `renderer::stored_float_anchor` 가 정본이다 — 조판(typeset)과 렌더가 같은 값을 쓴다.
 
-/// [hwpx-cowork] 2026-11-04 도형(글상자·차트·OLE 등) 위·아래 캡션이 흐름에 더하는 높이(캡션 줄 + 간격, px).
-/// 왼쪽·오른쪽 캡션은 세로 흐름에 더하지 않는다.
-pub(crate) fn shape_topbottom_caption_extent_px(
-    shape: &crate::model::shape::ShapeObject,
-    dpi: f64,
-) -> f64 {
-    use crate::model::shape::CaptionDirection;
-    let caption = super::composer::shape_caption_for_layout(shape); // [hwpx-cowork] 0.9.0: composer 로 옮겨짐
-    match caption.as_ref() {
-        Some(cap) if matches!(cap.direction, CaptionDirection::Top | CaptionDirection::Bottom) => {
-            let h = super::composer::caption_height_px(&caption, dpi);
-            if h > 0.0 {
-                h + hwpunit_to_px(cap.spacing as i32, dpi)
-            } else {
-                0.0
-            }
-        }
-        _ => 0.0,
-    }
-}
-
 
 
 
@@ -713,34 +692,6 @@ pub(crate) fn control_line_seg_index_with_storage<S: crate::storage::Storage>(
     })
 }
 
-pub(crate) fn para_is_floating_overlay_anchor(para: &Paragraph) -> bool {
-    use crate::model::shape::TextWrap;
-    if !para.text.trim().is_empty() || para.controls.is_empty() {
-        return false;
-    }
-    let shape_floating = |tac: bool, wrap: TextWrap| -> bool {
-        !tac && matches!(
-            wrap,
-            TextWrap::InFrontOfText | TextWrap::BehindText | TextWrap::Through
-        )
-    };
-    para.controls.iter().all(|c| match c {
-        Control::Shape(s) => shape_floating(s.common().treat_as_char, s.common().text_wrap),
-        Control::Picture(pic) => shape_floating(pic.common.treat_as_char, pic.common.text_wrap),
-        Control::Table(t) => {
-            !t.common.treat_as_char
-                && matches!(
-                    t.layout_text_wrap(), // [hwpx-cowork] 2026-11-04 표 TIGHT/THROUGH = SQUARE
-                    TextWrap::InFrontOfText
-                        | TextWrap::BehindText
-                        | TextWrap::Through
-                        | TextWrap::Square
-                )
-        }
-        _ => false,
-    })
-}
-
 /// 문단 앞뒤에서 소비할 확정된 흐름 간격이다.
 /// 각주처럼 별도 영역에서 선택한 문단은 측정과 배치에 같은 결과를 전달한다.
 #[derive(Debug, Clone, Copy)]
@@ -1051,7 +1002,7 @@ mod header_footer_layout;
 mod hidden_paragraph_marker;
 mod host_rows; // [hwpx-cowork] 2026-12-26 글과 한 문단인 새 길 글자처럼 표
 mod note_reference;
-pub(crate) use note_reference::{note_marker_advance_px, note_marker_list_advance_px}; // [hwpx-cowork] 2026-12-01 줄 채우기도 읽음
+pub(crate) use note_reference::note_marker_list_advance_px; // [hwpx-cowork] 2026-12-01 줄 채우기도 읽음
 mod note_separator;
 mod paragraph_border;
 mod paragraph_layout;
@@ -1075,26 +1026,19 @@ mod utils;
 
 pub(crate) use super::composer::shape_caption_for_layout;
 pub(crate) use paragraph_layout::ensure_min_baseline;
-pub(crate) use paragraph_layout::leading_endnote_prefix_geometry;
 pub(crate) use paragraph_layout::{assign_numbering_markers, bullet_marker_text, list_marker_geometry};
-pub(crate) use shape_layout::{
-    normalized_single_line_inline_textbox_host,
-    normalized_single_line_inline_textbox_host_with_storage,
-};
 pub(crate) use table_layout::border_style_has_diagonal;
 pub(crate) use utils::extract_picture_transform;
 // [#4149] 셀 커서 fast path 프로브 (document_core::queries::cursor_rect 전용)
 pub(crate) use terminal_tracking::glyph_letter_spacing_advance;
 pub(crate) use text_measurement::{
     char_width_decision, compute_char_positions, compute_glyph_fit_positions, estimate_text_width,
-    estimate_text_width_exact, estimate_text_width_unrounded,
-    estimate_text_width_unrounded_with_storage, extract_tab_leaders_with_extended,
+    estimate_text_width_exact, estimate_text_width_unrounded, extract_tab_leaders_with_extended,
     explicit_non_right_stop_beyond_edge, find_next_tab_stop, hancom_regenerated_space_width,
-    has_hft_bold_tracking, is_cjk_char,
+    has_hft_bold_tracking,
     is_halfwidth_cjk_quote, kopub_declared_space_em, kopub_space_advance_em,
     resolved_letter_spacing, resolved_to_text_style, split_into_clusters,
-    trace_char_width_decisions, try_resolved_to_text_style, verified_source_projection_face,
-    verified_source_projection_text, CharWidthDecision,
+    trace_char_width_decisions, try_resolved_to_text_style, verified_source_projection_face, CharWidthDecision,
     local_grid_letter_spacing_px,
 };
 // [#6060] forces_halfwidth_cjk_quote 는 통합 테스트

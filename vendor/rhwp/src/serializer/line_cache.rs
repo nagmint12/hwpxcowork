@@ -18,6 +18,15 @@ pub(crate) fn can_serialize_line_partition(para: &Paragraph) -> bool {
     if para.stored_text_partition_is_dirty() {
         return false;
     }
+    // [hwpx-cowork] 2026-12-27 서식은 원문에 적혔고 줄은 아직 다시 나누지 않은 문단(범위 서식·용지 변경에서 화면 뒤쪽에 남은 문단)의 줄은
+    // 옛 서식으로 나눈 것이다. 저장이 조판을 기다리지 않으므로(`finish_interactive_layout_for_export`) 이런 문단이 그대로 파일에 나갈 수 있다.
+    // 한/글 2022 는 파일에 줄이 있으면 그 줄 나눔·줄 높이·줄 간격을 그대로 쓴다 — 실측(12, 0, 0, 3146): 한/글이 저장한 15쪽 문서의 본문을
+    // 10 → 14pt 로 바꾸고 옛 줄을 적은 파일은 16쪽(줄 높이 1000·한 줄 59자 그대로), 줄을 뺀 파일은 26쪽(1400·42자). 줄 간격 160 → 200% 도
+    // 같았다(15쪽·줄 간격 800 ↔ 16쪽·1000). 적지 않아 읽는 쪽이 새로 짓게 한다 — 다시 나눈 뒤의 줄도 어차피 적지 않는다(`is_built`).
+    // 줄 나눔을 지키는 서식(밑줄·문단 위아래 간격 — `interactive_format_reflow` 가 거짓)은 줄이 그대로 맞으므로 적는다.
+    if para.interactive_format_dirty && para.interactive_format_reflow {
+        return false;
+    }
     if para.layout_space_metrics.is_empty() {
         return true;
     }

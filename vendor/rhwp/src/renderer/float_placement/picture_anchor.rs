@@ -110,7 +110,7 @@ fn stored_exclusion_anchor(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Option<f64> {
-    use super::{picture_flow_frame_size_hu, stored_control_line_indices, ObjectPlacementFrame};
+    use super::{stored_control_line_indices, ObjectPlacementFrame};
     use crate::renderer::{hwpunit_to_px, page_layout::LayoutRect};
     let Control::Picture(picture) = paragraph.controls.get(control_index)? else {
         return None;

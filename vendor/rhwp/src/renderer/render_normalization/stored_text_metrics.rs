@@ -9,22 +9,10 @@ use crate::model::{
 };
 use crate::renderer::{
     composer::line_spacing,
-    float_placement::{is_para_topbottom_float, stored_inline_host_has_separate_float_frame},
+    float_placement::stored_inline_host_has_separate_float_frame,
     px_to_hwpunit,
     style_resolver::{detect_lang_category, ResolvedStyleSet},
 };
-
-fn floating_text_host(paragraph: &Paragraph) -> bool {
-    let mut floating = false;
-    for control in &paragraph.controls {
-        match control {
-            Control::Table(table) if is_para_topbottom_float(&table.common) => floating = true,
-            Control::SectionDef(_) | Control::ColumnDef(_) => {}
-            _ => return false,
-        }
-    }
-    floating
-}
 
 fn nominal_height(
     paragraph: &Paragraph,
@@ -98,44 +86,6 @@ fn nominal_height(
         height = height.max(px_to_hwpunit(end_size, dpi));
     }
     ((visible || include_empty) && height > 0).then_some(height)
-}
-
-fn projected_line(paragraph: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> Option<LineSeg> {
-    // 다른 문단의 편집으로 유효한 저장 줄까지 버리지 않는다.
-    // 실제 편집·셀 서식 변경으로 무효화된 줄만 원래 재조판 경로에 맡긴다.
-    if paragraph.stored_text_partition_is_dirty() || paragraph.cell_format_vpos_dirty {
-        return None;
-    }
-    let [line] = paragraph.line_segs.as_slice() else {
-        return None;
-    };
-    let style = styles.para_styles.get(paragraph.para_shape_id as usize)?;
-    if !matches!(style.head_type, HeadType::None)
-        || !matches!(style.line_spacing_type, LineSpacingType::Percent)
-        || !style.line_spacing.is_finite()
-        || style.line_spacing < 100.0
-        || line.text_height <= 0
-        || line.baseline_distance <= 0
-        || line.baseline_distance > line.text_height
-    {
-        return None;
-    }
-    let height = nominal_height(paragraph, styles, dpi, false)?;
-    // 원본 글자 크기와 원본 Percent 간격이 같은 높이를 증명해야 한다.
-    // 1 HWPUNIT는 정수로 저장되는 줄간격의 반올림만 허용한다.
-    let expected_spacing = (f64::from(height) * (style.line_spacing / 100.0 - 1.0)).round();
-    if line.text_height <= height
-        || line.line_height <= height
-        || (f64::from(line.line_spacing) - expected_spacing).abs() > 1.0
-    {
-        return None;
-    }
-    let mut projected = line.clone();
-    projected.line_height = height;
-    projected.text_height = height;
-    projected.baseline_distance = (i64::from(line.baseline_distance) * i64::from(height)
-        / i64::from(line.text_height)) as i32;
-    Some(projected)
 }
 
 /// [hwpx-cowork] #9042. 우리 계열에서 저장한 줄 캐시가 오래된 공동 앵커 표는
@@ -289,71 +239,3 @@ fn managed_cell_line(
     Some((current, stale))
 }
 
-fn project_with_storage<S: crate::storage::Storage>(
-    paragraph: &Paragraph,
-    cell: bool,
-    hwpx_cells: bool,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    storage: &S,
-) -> Result<Option<Paragraph>, S::Error> {
-    let eligible =
-        floating_text_host(paragraph) || (cell && hwpx_cells && paragraph.controls.is_empty());
-    let mut projected = eligible
-        .then(|| projected_line(paragraph, styles, dpi))
-        .flatten()
-        .map(|line| {
-            let mut result = storage.clone_paragraph(paragraph)?;
-            result.line_segs[0] = line;
-            Ok::<_, S::Error>(result)
-        })
-        .transpose()?;
-    for (control_index, control) in paragraph.controls.iter().enumerate() {
-        let Control::Table(table) = control else {
-            continue;
-        };
-        for (cell_index, cell) in table.cells.iter().enumerate() {
-            if cell.text_direction != 0 || cell.line_wrap != 0 {
-                continue;
-            }
-            for (paragraph_index, child) in cell.paragraphs.iter().enumerate() {
-                if let Some(child) =
-                    project_with_storage(child, true, hwpx_cells, styles, dpi, storage)?
-                {
-                    if projected.is_none() {
-                        projected = Some(storage.clone_paragraph(paragraph)?);
-                    }
-                    let result = projected.as_mut().unwrap();
-                    let Control::Table(table) = &mut result.controls[control_index] else {
-                        unreachable!()
-                    };
-                    table.cells[cell_index].paragraphs[paragraph_index] = child;
-                }
-            }
-        }
-    }
-    Ok(projected)
-}
-
-pub(crate) fn normalize_with_storage<S: crate::storage::Storage>(
-    paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-    hwpx_cells: bool,
-    storage: &S,
-) -> Result<Option<Vec<Paragraph>>, S::Error> {
-    let mut result = None;
-    for (index, paragraph) in paragraphs.iter().enumerate() {
-        if let Some(projected) =
-            project_with_storage(paragraph, false, hwpx_cells, styles, dpi, storage)?
-        {
-            if result.is_none() {
-                result = Some(
-                    storage.try_collect(paragraphs.iter().map(|p| storage.clone_paragraph(p)))?,
-                );
-            }
-            result.as_mut().unwrap()[index] = projected;
-        }
-    }
-    Ok(result)
-}

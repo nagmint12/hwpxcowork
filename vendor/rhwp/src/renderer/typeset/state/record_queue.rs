@@ -119,8 +119,16 @@ impl TypesetState {
     /// 앞 간격은 띠에 묻힌다. 흐름을 그만큼 올려 두고 문단이 제 앞 간격을 그대로 더한다. 한/글 2022: 기록 issue8732 문단 265(앞 간격 1,000 · 띠 끝 16,285 = 첫 줄), 시험지
     /// `z2_far`(그림 64,162 · 앞 간격 1,000 → 64,162)·`a1_far`(62,182 → 62,182·64,162)·`d1_wo`·`w2_mix`. 한 번 올린 뒤에는 아무 일도 하지 않는다.
     pub(in crate::renderer::typeset) fn start_below_carried(&mut self, spacing_before: f64) {
-        let bottom = self.data.page_start_stored_frames.iter().map(carried_bottom).fold(0.0, f64::max);
-        if spacing_before > 0.0 && bottom > 0.0 && self.data.current_items.is_empty() && (bottom - self.data.current_height).abs() <= 0.01 {
+        let mut bottom = self.data.page_start_stored_frames.iter().map(carried_bottom).fold(0.0, f64::max);
+        // 대기열이 이 단에 놓은 개체(`frames_behind.rs`)도 같다.
+        let top = self.inline_flow_column().y;
+        for item in &self.data.current_items {
+            let PageItem::Shape { para_index, control_index } = item else { return };
+            let Some(placed) = self.data.placement_list.get(*para_index, *control_index) else { return };
+            bottom = bottom.max(crate::renderer::hwpunit_to_px(placed.vertical.end, self.data.layout.dpi) - top);
+        }
+        // 쪽 절대 HU 를 거치면 반올림이 남는다.
+        if spacing_before > 0.0 && bottom > 0.0 && (bottom - self.data.current_height).abs() <= 0.05 {
             self.align_flow_to((bottom - spacing_before).max(0.0));
         }
     }
@@ -157,33 +165,6 @@ impl TypesetState {
         })
     }
 
-    /// 지금 흐름 아래로 줄이 피할 것이 쪽 배치 목록에 있는가. 새 길로 놓은 표의 띠가 흐름보다 위에서 끝났으면 뒤 줄과 상관없다 — 세지 않으면 나뉜 표 뒤의 글자처럼 표가
-    /// 저장 줄 길을 못 타고, 그 뒤 그리기가 문단마다 141 씩 올라간다(`issue4599` 구역 2 문단 239·240: 한/글보다 140·288HU 위).
-    pub(in crate::renderer::typeset) fn has_line_exclusions_ahead(&self) -> bool {
-        let dpi = self.data.layout.dpi;
-        let flow = crate::renderer::px_to_hwpunit(self.inline_flow_column().y + self.data.current_height, dpi) + 1;
-        self.data.placement_list.entries().iter().any(|entry| {
-            let Some(line) = &entry.line else { return false };
-            let end = entry.object_box.map_or(line.vertical.end, |own| line.vertical.start.saturating_add(own.height));
-            end > flow || !self.data.table_pieces.contains_key(&(entry.para_index, entry.control_index))
-        })
-    }
-
-    /// [hwpx-cowork] 2026-12-26 저장된 자리를 떠난 단에서, 이 문단의 줄이 옛 어울림 개체 옆에 좁게 나뉘어 있는가. 옆에 개체가 없는 쪽으로 옮겨진 뒤에도 옛 조각대로 두면 줄이 늘어난 채 남는다(공개 문서
-    /// `issue6778` 표 0/3 에 행 셋을 넣어 저장한 파일에서 그 행을 지움: 쪽을 넘던 어울림 표 옆의 문단 16 이 다음 쪽 맨 위에서 다섯 줄, 한/글 2022 는 세 줄).
-    pub(in crate::renderer::typeset) fn holds_old_sides(&self, para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
-        // [hwpx-cowork] 2026-12-27 파일 줄의 폭은 그때 옆에 있던 개체의 것이고, 줄 고리가 지금 배치로 깎아 보아 같으면 그대로, 다르면 새로 짓는다
-        // (한/글 2022 시험지 `n3_under` 옆_bxs 꼴: 어울림 표를 글자처럼 바꾸면 옆의 도형 문단은 두 줄 → 한 줄).
-        if !para.keeps_file_lines() {
-            return false;
-        }
-        let hu = |px: f64| crate::renderer::px_to_hwpunit(px, self.data.layout.dpi);
-        let margins = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |style| style.margin_left.max(0.0) + style.margin_right.max(0.0) + style.indent.abs());
-        let full = hu(self.inline_flow_column().width - margins);
-        // 한 글자 폭보다 좁아야 어울림이다.
-        para.line_segs.iter().any(|line| line.segment_width > 0 && line.segment_width < full - line.text_height.max(1_000))
-    }
-
     pub(in crate::renderer::typeset) fn record_mark(&self, para_index: usize, controls: usize) -> RecordMark {
         RecordMark {
             items: self.data.current_items.len(),
@@ -194,25 +175,6 @@ impl TypesetState {
             notes: self.note_mark(para_index, controls),
             bands: self.data.visible_float_exclusions.len(),
         }
-    }
-
-    /// 표시 뒤에 이 문단이 이 단에 놓은 표와 각주, 대기열에 넣은 표를 모두 거둔다. 단이 바뀐 뒤에는 부르지 않는다.
-    pub(in crate::renderer::typeset) fn recover_record_tables(&mut self, para_index: usize, mark: RecordMark) {
-        self.data.deferred_next_page_stored_frames.retain(|frame| frame.para_index != para_index);
-        self.data.deferred_next_column_stored_frames.retain(|frame| frame.para_index != para_index);
-        self.forget_frames_behind(para_index);
-        for item in self.data.current_items.split_off(mark.items) {
-            if let PageItem::Table { para_index, control_index } | PageItem::PartialTable { para_index, control_index, .. } | PageItem::Shape { para_index, control_index } = item {
-                self.data.table_pieces.remove(&(para_index, control_index));
-            }
-        }
-        self.data.queued_record_tables.truncate(mark.queued);
-        self.data.placement_list = mark.list;
-        if !mark.pre_emitted {
-            self.data.pre_emitted_host_paras.remove(&para_index);
-        }
-        self.recover_notes(para_index, mark.notes);
-        crate::renderer::layout_trace_log::truncate(mark.trace);
     }
 
     pub(in crate::renderer::typeset) fn queue_record_table(
@@ -395,9 +357,9 @@ impl TypesetState {
         self.data.current_items.is_empty() && (self.data.current_height <= 0.5 || self.carried_frame_bands().is_empty())
     }
 
-    /// 다음 단이 열리면 놓을 새 길 표가 기다리는가(쪽이 바뀌어야 꺼내는 자유 표는 빼고).
+    /// 다음 단이 열리면 놓을 표나 그림이 기다리는가(쪽이 바뀌어야 꺼내는 자유 표는 빼고).
     pub(in crate::renderer::typeset) fn waits_for_the_next_column(&self) -> bool {
-        self.data.queued_record_tables.iter().any(|entry| !entry.page)
+        self.data.queued_record_tables.iter().any(|entry| !entry.page) || !self.data.frames_behind.is_empty()
     }
 
     /// 이 단에 본문의 줄이 이미 있는가. 앞 쪽에서 넘어온 떠 있는 표의 조각은 줄이 아니다.
@@ -508,7 +470,7 @@ impl TypesetState {
     /// 그 단의 것이다 — 남기면 다음 쪽 맨 위에 서서 띠 뒤 글을 밀었다(한/글 2022 시험지 `n2_obj` 1·3·9·11·17·19·28·31). 쪽 대기열의 표는 다음 쪽의 것이다. 단을 연 적이 있으면 참.
     pub(in crate::renderer::typeset) fn settle_tables_in_later_columns<S: crate::storage::Storage>(&mut self, storage: &S) -> Result<bool, S::Error> {
         let mut opened = false;
-        while self.data.current_column + 1 < self.data.col_count && self.data.queued_record_tables.iter().any(|entry| !entry.page) {
+        while self.data.current_column + 1 < self.data.col_count && self.waits_for_the_next_column() {
             self.advance_column_or_new_page_with_storage(storage)?;
             opened = true;
         }
@@ -634,15 +596,6 @@ impl TypesetState {
         matches!(self.data.current_items.last(), Some(PageItem::FullParagraph { para_index } | PageItem::PartialParagraph { para_index, .. }) if *para_index == para)
     }
 
-    /// 지금 단의 마지막 항목이 새 길로 놓은 표인가(그 문단 번호). 그 표의 흐름 끝에는 뒤 문단의 앞 간격이 띠에 묻히는 몫이 이미 들어 있다.
-    pub(in crate::renderer::typeset) fn follows_record_table(&self) -> Option<usize> {
-        match self.data.current_items.last() {
-            Some(PageItem::Table { para_index, control_index } | PageItem::PartialTable { para_index, control_index, .. }) => {
-                self.data.table_pieces.contains_key(&(*para_index, *control_index)).then_some(*para_index)
-            }
-            _ => None,
-        }
-    }
 }
 
 /// 제 떠 있는 '자리 차지' 표에 걸려 표 아래에서 시작하는 줄인가 — 글이나 글자처럼 개체가 든 줄이 세로 오프셋보다 높다. 그 줄이 쪽 원점에 저장됐으면 표가 앞 쪽들을 채우고 난 자리이고, 문단(표)은 앞 쪽에서 시작했다. 거기서

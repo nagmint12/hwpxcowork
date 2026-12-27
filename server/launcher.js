@@ -47,6 +47,14 @@ function restoreConnectionSettings(previous, attempted) {
   }
 }
 
+// [hwpx-cowork] 2026-12-27 자식의 종료 알림(exit)과 자식이 보낸 신호(IPC — stopping·drained)는 다른 통로로 와서 드물게 차례가 뒤집힌다(잰 것: drained 가 2ms 늦음).
+// exit 에서 곧바로 판단하면 정상 재시작을 장애로 보아 1초 뒤 다시 켜고, 새 설정으로 못 떴을 때 이전 연결 설정으로 되돌리지 않았다(시험 T06971 이 가끔 실패).
+// 남은 신호는 통로가 닫히기(disconnect) 전에 모두 온다 — 그때까지 기다린다. 손자 프로세스가 통로를 쥐고 있는 경우를 생각해 2초까지만
+function signalsDone(child, limitMs = 2000) {
+  if (!child.connected) return Promise.resolve();
+  return new Promise((resolve) => { const timer = setTimeout(resolve, limitMs); child.once('disconnect', () => { clearTimeout(timer); resolve(); }); });
+}
+
 /** 시험에서도 임시 config/데이터를 주입할 수 있는 관리 실행기.
  *  onSpawn(child): 서버 자식을 띄울 때마다(재시작 포함) — stdio 'pipe' 로 쓰는 쪽(포터블 관리자 앱)이 시작 실패 출력까지 읽게 */
 async function startManagedChild({ root = projectRoot, entry = path.join(root, 'server', 'index.js'), env = process.env, stdio = 'inherit', startupTimeoutMs = 30000, handleSignals = true, onSpawn = () => {}, onReady = () => {}, onExit = () => {} } = {}) {
@@ -104,7 +112,9 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
     const execArgv = heapMb >= 512 ? [...process.execArgv.filter((a) => !a.startsWith('--max-old-space-size')), `--max-old-space-size=${heapMb}`] : process.execArgv;
     const child = fork(entry, [], { cwd: root, env: childEnv, stdio: output, windowsHide: true, execArgv });
     onSpawn(child);
-    const record = { child, config: configuration, ready: false, drained: false, timer: null, failedStartTimer: null };
+    const record = { child, config: configuration, ready: false, drained: false, timer: null, failedStartTimer: null, ended: null };
+    // ended = 이 자식의 끝을 처리한 때(종료 + 남은 신호) — 끝을 기다리는 쪽은 'exit' 가 아니라 이것을 기다린다
+    let markEnded; record.ended = new Promise((resolve) => { markEnded = resolve; });
     active = record;
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -146,9 +156,13 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
         }
       });
       child.once('error', (error) => settle(error));
-      child.once('exit', (code, signal) => {
+      child.once('exit', async (code, signal) => {
         clearTimeout(record.timer);
         clearTimeout(record.failedStartTimer);
+        await signalsDone(child);
+        try { handleEnd(code, signal); } finally { markEnded(); }
+      });
+      const handleEnd = (code, signal) => {
         settle(new Error(`서버가 시작 중 종료되었습니다 (${code ?? signal}).`));
         if (active !== record) return;
         active = null;
@@ -162,7 +176,7 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
               // 시작 실패한 자식의 종료를 기다린 뒤 딱 한 번 복구한다.
               if (active?.child && active.child.exitCode === null && active.child.signalCode === null) {
                 send(active.child, { type: 'hwpx:stop' });
-                await new Promise((done) => active.child.once('exit', done));
+                await active.ended;
               }
               restoreConnectionSettings(previousGood, ticket.config);
               console.error('[hwpx-cowork] 새 설정으로 시작하지 못해 이전 연결 설정으로 복구합니다.');
@@ -172,7 +186,7 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
         } else if (record.ready || recovery) {
           finish(code || 1);
         }
-      });
+      };
     });
   }
   function signalStop() { void stop(); }
@@ -183,7 +197,7 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
     stopPromise = new Promise((resolve) => {
       const child = active?.child;
       if (!child || child.exitCode !== null || child.signalCode !== null) { finish(0); resolve(); return; }
-      child.once('exit', resolve);
+      active.ended.then(resolve);
       send(child, { type: 'hwpx:stop' });
     });
     return stopPromise;

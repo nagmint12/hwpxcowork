@@ -82,8 +82,15 @@ impl DocumentCore {
             return;
         }
         for (result, section) in self.pagination.iter_mut().zip(&self.document.sections) {
-            for item in result.pages.iter_mut().flat_map(|page| &mut page.column_contents).flat_map(|column| &mut column.items) {
-                if let crate::renderer::pagination::PageItem::PartialParagraph { para_index, start_line, end_line } = item {
+            for column in result.pages.iter_mut().flat_map(|page| &mut page.column_contents) {
+                let plans = &column.inline_flow_plans;
+                for item in &mut column.items {
+                    let crate::renderer::pagination::PageItem::PartialParagraph { para_index, start_line, end_line } = item else { continue };
+                    // [hwpx-cowork] 2026-12-28 줄 번호는 그 단의 줄 계획이 센 것이고 그리기도 계획의 줄을 읽는다. 문서의 줄 수로 자르면 줄 하나인 표 문단이 통째로 빠져
+                    // 되돌린 바로 뒤 그 칸에 캐럿을 놓지 못했다.
+                    if plans.get(para_index).and_then(|plan| plan.text_rows.as_ref()).is_some_and(|rows| *end_line <= rows.len()) {
+                        continue;
+                    }
                     let lines = section.paragraphs.get(*para_index).map_or(0, |paragraph| paragraph.line_segs.len());
                     *end_line = (*end_line).min(lines);
                     *start_line = (*start_line).min(*end_line);

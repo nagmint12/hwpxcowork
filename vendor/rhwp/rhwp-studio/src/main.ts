@@ -822,8 +822,8 @@ async function initialize(): Promise<void> {
     // 구역 인덱스로 쓰는 rhwp 관례)로 표현 불가 → 호스트 문단 시작으로 강등.
     wasm.prepareAsyncExport = async pause => { await inputHandler?.prepareAsyncExport(pause); };
     wasm.onBeforeExport = () => {
-      // [hwpx-cowork] 2026-11-20 저장 사본은 모든 쪽이 정해진 쪽 나눔을 쓴다 — 멈춰 둔 뒤쪽 조판을 먼저 끝낸다.
-      inputHandler?.flushTypesetTailIfPending('before-export');
+      // [hwpx-cowork] 2026-12-27 저장 전에 남은 쪽 나눔을 끝내지 않는다(2026-11-20 의 것 — 그때는 엔진이 파일의 줄 자리로 쪽을 정했다). 저장에는 조판이
+      // 필요 없고, 여기서 끝내면 화면이 그동안 멈춘다(1,002쪽에서 약 5초). 캐럿 자리만 문서에 적는다.
       const p = inputHandler?.getCursorPosition();
       if (!p) return;
       wasm.setCaretPosition(

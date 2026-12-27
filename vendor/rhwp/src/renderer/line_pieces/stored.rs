@@ -309,29 +309,6 @@ pub(crate) fn stored_rows_reproduce_frame_expectation_with_storage<S: crate::sto
     })
 }
 
-/// Report a cache-key mismatch already found by the production admission gate.
-///
-/// Off unless `RHWP_DIAG_STORED_ROW_KEY` is set, so the production path pays
-/// one `var_os` and no allocation. Probes a clone: a report must not be able to
-/// move the frame it is reporting on.
-pub(super) fn report_stored_row_key_mismatch(
-    para: &Paragraph,
-    frame: &LayoutFrame,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) {
-    match report_stored_row_key_mismatch_with_storage(
-        para,
-        frame,
-        styles,
-        dpi,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn report_stored_row_key_mismatch_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     frame: &LayoutFrame,
@@ -366,16 +343,3 @@ pub(crate) fn report_stored_row_key_mismatch_with_storage<S: crate::storage::Sto
     Ok(())
 }
 
-/// [hwpx-cowork] 2026-11-28 줄 조각 K5k(구조 정리 1단계 — 결과 그대로 K5: 저장 줄 승인 들머리 —
-/// 단 채우기 쪽이 부를 이름(저장 줄이 새로 깎은 조각과 맞는지). = [`crate::renderer::line_pieces::approve_stored_rows`].
-/// 감싸기만, 부르는 자리(`typeset/controls/object_place.rs`) 바꾸기는 K5p(단).
-/// [hwpx-cowork] 2026-11-29 K9d(n40 위): `carved` = 계획이 줄마다 배제로 깎였는가. 깎이지 않았으면 줄의 후보가 y 와 무관하므로
-/// 저장 줄 n 을 그 후보와 견준다(`approve_stored_rows_uncarved` — 우리 글 나눔의 줄 수와 관계없이).
-#[allow(dead_code)]
-pub(crate) fn recut_stored_line(stored: &[LineSeg], planned: &[LineSeg], carved: bool) -> Option<Vec<LineSeg>> {
-    if carved {
-        crate::renderer::line_pieces::approve_stored_rows(stored, planned)
-    } else {
-        crate::renderer::line_pieces::approve_stored_rows_uncarved(stored, planned)
-    }
-}

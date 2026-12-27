@@ -1637,6 +1637,23 @@ export function formattingFingerprint(doc, ref) {
   // 구역 재해석/정의 변경 전까지만 글과 서식을 포함한 기존 지문을 재사용한다.
   const entry = semanticParagraphEntry(doc, ref); return entry.fingerprint ??= fingerprintHash(entry.value);
 }
+/**
+ * [hwpx-cowork] 2026-12-27 두 문단의 서식 지문이 같은가 — `formattingFingerprint(a, aRef) === formattingFingerprint(b, bRef)` 와 같은 답을 지문을 만들지
+ * 않고 낸다. 지문 = 값(글 + 문단·스타일 정의 해시 + 글자마다 글자 모양 해시 64자)을 JSON 으로 적은 SHA-256 이라 JSON 이 같다 = 값의 칸이 모두 같다.
+ * 본문 문단 하나의 JSON 은 17KB 쯤(4,096자를 넘어 기억도 안 된다)이고 실시간 저장은 한 글자를 고쳐도 두 문서의 모든 문단을 견주고 저장 뒤 한 번 더
+ * 견준다 — 1,002쪽 문서(문단 9,497 + 칸 문단 9,000)에서 저장 한 번에 SHA-256 을 세 벌(약 1.3초) 계산했다. 지문은 다를 때·덩어리에 실을 때만 만든다.
+ * 이미 만든 지문이 두 쪽에 다 있으면 그것을 견준다.
+ */
+export function sameFormatting(a, aRef, b, bRef) {
+  const x = semanticParagraphEntry(a, aRef); const y = semanticParagraphEntry(b, bRef);
+  if (x.fingerprint !== undefined && y.fingerprint !== undefined) return x.fingerprint === y.fingerprint;
+  const v = x.value; const w = y.value;
+  if (v.text !== w.text || v.paragraph !== w.paragraph || v.style !== w.style || v.empty !== w.empty || v.breaks !== w.breaks) return false;
+  const p = v.chars; const q = w.chars;
+  if (p.length !== q.length) return false;
+  for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) return false;
+  return true;
+}
 // [hwpx-cowork] 같은 지문 값(JSON)의 SHA-256 은 한 번만(문서·사본을 넘어 — 칸 문단 수만 개가 같은 서식 꼴이다, 2026-11-27). 값 = hash(value) 그대로
 const FINGERPRINT_MEMO = new Map(); let fingerprintChars = 0;
 function fingerprintHash(value) {

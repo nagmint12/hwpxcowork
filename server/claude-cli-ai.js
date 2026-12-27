@@ -120,6 +120,9 @@ export function claudeEnvironment(env = process.env) {
   // [hwpx-cowork] 2026-12-11 MCP 도구 결과 한도(기본 25,000 토큰 — 넘으면 대화에 싣지 않고 파일로 돌린다): 긴 기관 서식 SKILL.md(140,000자 ≈ 7만 토큰)와
   // 서버 응답 한도(config.limits.mcpResponseChars 기본 100,000자)를 한 번에 받게. 사용자가 이미 정했으면 그 값
   clean.MAX_MCP_OUTPUT_TOKENS = typeof env.MAX_MCP_OUTPUT_TOKENS === 'string' && /^\d+$/.test(env.MAX_MCP_OUTPUT_TOKENS) ? env.MAX_MCP_OUTPUT_TOKENS : '80000';
+  // [hwpx-cowork] 2026-12-27 MCP 도구 설명 한도(Claude Code 기본 4,096자, 2.1.296 전 2,048자 — 넘는 글은 잘라 모델에 보인다). edit 설명은 op 꼴 목록까지 5,978자
+  // (기관 서식 켬 8,205자)라 뒤쪽 op(fill·toc·figure·replace_all·쪽 구성·code …)가 모델에 닿지 않았다(가짜 API 로 잼 — test-lab/tools/mcp-client-cut.mjs). 2.1.280 부터 받는다
+  clean.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = typeof env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH === 'string' && /^[1-9]\d*$/.test(env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH) ? env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH : '20000';
   return clean;
 }
 

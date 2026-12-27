@@ -71,99 +71,6 @@ fn line_fields(lines: &[LineSeg]) -> Vec<(u32, i32, i32, i32, i32, i32, i32, i32
         .collect()
 }
 
-fn frozen_scalar_projection(
-    para: &Paragraph,
-    available_width_px: f64,
-    styles: &ResolvedStyleSet,
-    dpi: f64,
-) -> Vec<LineSeg> {
-    let text_chars = para.text.chars().collect::<Vec<_>>();
-    let style = styles.para_styles.get(para.para_shape_id as usize);
-    let indent_px = style.map(|value| value.indent).unwrap_or(0.0);
-    let english_break_unit = style.map(|value| value.english_break_unit).unwrap_or(0);
-    let korean_break_unit = style.map(|value| value.korean_break_unit).unwrap_or(0);
-    let condense_min_space = style.map(|value| value.condense_min_space).unwrap_or(0);
-    let default_tab_width = style.map(|value| value.default_tab_width).unwrap_or(0.0);
-    let line_spacing_type = style
-        .map(|value| value.line_spacing_type)
-        .unwrap_or(LineSpacingType::Percent);
-    let line_spacing_value = style.map(|value| value.line_spacing).unwrap_or(160.0);
-    let tokens = tokenize_paragraph_with_regenerated_space_metric(
-        &text_chars,
-        &para.char_offsets,
-        &para.char_shapes,
-        styles,
-        english_break_unit,
-        korean_break_unit,
-        SpaceMetric::Stored,
-        &[],
-        para.control_mask & (1 << 0x18) != 0,
-        &para.literal_figure_spaces,
-    );
-    let line_breaks = fill_lines_before_cursor(
-        &tokens,
-        &text_chars,
-        available_width_px,
-        indent_px,
-        default_tab_width,
-        korean_break_unit,
-        condense_min_space,
-        0,
-        true,
-    );
-    let segment_width = px_to_hwpunit(available_width_px, dpi);
-    let source_tag = para
-        .line_segs
-        .first()
-        .map(|line| line.tag)
-        .unwrap_or(LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY);
-    let mut vertical_pos = para
-        .line_segs
-        .first()
-        .map(|line| line.vertical_pos)
-        .unwrap_or(0);
-
-    line_breaks
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let font_size = if line.max_font_size > 0.0 {
-                line.max_font_size
-            } else {
-                12.0
-            };
-            let line_height = font_size_to_line_height(font_size, dpi);
-            let line_spacing = compute_line_spacing_hwp(
-                line_spacing_type,
-                line_spacing_value,
-                line_height,
-                dpi,
-            );
-            let projected = LineSeg {
-                text_start: if index == 0 {
-                    0
-                } else {
-                    char_index_to_utf16_offset(para, line.start_idx)
-                },
-                vertical_pos,
-                line_height,
-                text_height: line_height,
-                baseline_distance: baseline_distance_hwp(line_height),
-                line_spacing,
-                column_start: 0,
-                segment_width,
-                tag: if source_tag == 0 {
-                    LineSeg::TAG_SINGLE_SEGMENT_LINE
-                } else {
-                    source_tag
-                },
-            };
-            vertical_pos += line_height + line_spacing;
-            projected
-        })
-        .collect()
-}
-
 #[test]
 fn frame_reflow_projects_two_intervals_as_one_physical_row() {
     let styles = styles(&[12.0]);
@@ -747,7 +654,7 @@ fn picture_band_frame_fill_inherits_provenance_not_cached_row_state() {
 }
 
 #[test]
-fn eligible_scalar_reflow_projects_the_frozen_scalar_oracle() {
+fn a_reflow_keeps_the_first_seat_and_the_cell_width_grid() {
     let styles = styles(&[12.0]);
     let mut para = paragraph(
         "alpha beta gamma delta epsilon",
@@ -761,13 +668,6 @@ fn eligible_scalar_reflow_projects_the_frozen_scalar_oracle() {
         tag: LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY,
         ..Default::default()
     }];
-    let mut expected = frozen_scalar_projection(&para, 50.0, &styles, 96.0);
-    assert!(expected.len() > 1, "fixture must exercise row recurrence");
-    // [#7412] 셀 내용 상자는 한/글 저장본처럼 4 HWPUNIT 격자로 내린 폭(3750 → 3748)을
-    // 발행한다. 줄 나눔은 동결 오라클과 같아야 하므로 폭 필드만 격자 값으로 맞춘다.
-    for line in &mut expected {
-        line.segment_width -= line.segment_width.rem_euclid(4);
-    }
 
     reflow_line_segs(
         &mut para,
@@ -776,7 +676,8 @@ fn eligible_scalar_reflow_projects_the_frozen_scalar_oracle() {
         96.0,
     );
 
-    assert_eq!(line_fields(&para.line_segs), line_fields(&expected));
+    // 낱말마다 한 줄. [#7412] 칸 내용 상자는 한/글 저장본처럼 4 HWPUNIT 격자로 내린 폭(3750 → 3748)을 낸다.
+    assert_eq!(para.line_segs.iter().map(|line| line.text_start).collect::<Vec<_>>(), [0, 6, 11, 17, 23]);
     assert!(para
         .line_segs
         .iter()

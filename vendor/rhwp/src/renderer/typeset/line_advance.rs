@@ -8,7 +8,6 @@
 //! 옛 다시 셈(조각마다 더함)은 이 파일로 옮긴 자리에서 지웠다 — 남기지 않는다(사용자 지시 11-28: fork 와 이중 금지).
 
 use crate::model::paragraph::LineSeg;
-use crate::renderer::hwpunit_to_px;
 use crate::renderer::line_pieces::LineRecord;
 
 /// 줄 기록 하나의 전진(HU) — 전체 H + 간격 S.
@@ -21,13 +20,5 @@ pub(crate) fn rows_advance_hu(rows: &[LineSeg]) -> i32 {
     LineRecord::project(rows)
         .iter()
         .fold(0i32, |sum, line| sum.saturating_add(advance_hu(line)))
-}
-
-/// 문단(또는 그 앞부분 `rows`)의 줄 전진 합(px) — 물리 줄마다 px 로 바꿔 더한다(줄마다 바꾸던 옛 셈과 같은 반올림 차례).
-pub(crate) fn rows_advance_px(rows: &[LineSeg], dpi: f64) -> f64 {
-    LineRecord::project(rows)
-        .iter()
-        .map(|line| hwpunit_to_px(advance_hu(line), dpi))
-        .sum()
 }
 

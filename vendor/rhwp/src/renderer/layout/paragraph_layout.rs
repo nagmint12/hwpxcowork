@@ -1,7 +1,7 @@
 //! 문단 레이아웃 (인라인 표, 문단 전체/부분, composed/raw) + 번호 매기기
 
 use super::super::composer::{
-    compose_paragraph, effective_text_for_metrics, ComposedLine, ComposedParagraph, ComposedTextRun,
+    effective_text_for_metrics, ComposedLine, ComposedParagraph, ComposedTextRun,
 };
 use super::super::height_measurer::MeasuredTable;
 use super::super::kerning::{
@@ -11,7 +11,7 @@ use super::super::page_layout::LayoutRect;
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{
-    format_number, hwpunit_to_px, px_to_hwpunit, AutoNumberCounter, NumberFormat as NumFmt,
+    hwpunit_to_px, px_to_hwpunit, AutoNumberCounter,
     ShapeStyle, TabStop, TextStyle,
 };
 use super::border_rendering::{create_box_border_line_nodes, text_border_is_drawn};
@@ -22,7 +22,7 @@ use super::text_measurement::{
     resolved_to_text_style,
 };
 use super::utils::{
-    expand_numbering_format, extract_picture_transform, find_bin_data_bytes,
+    expand_numbering_format, find_bin_data_bytes,
     picture_display_size_hu, resolve_numbering_id,
 };
 use super::{
@@ -62,7 +62,7 @@ use crate::model::shape::{
     Caption, CaptionDirection, CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, TextWrap,
     VertRelTo,
 };
-use crate::model::style::{Alignment, HeadType, LineSpacingType, Numbering, UnderlineType};
+use crate::model::style::{Alignment, HeadType, LineSpacingType, UnderlineType};
 use leading_justification::LeadingSpacePlan;
 
 const CAPTION_CELL_SENTINEL: usize = 65534;
@@ -627,18 +627,6 @@ fn preserves_stored_first_visible_break_after_bottom_caption_table(para: &Paragr
         && crate::renderer::height_measurer::is_tac_table_inline_in_para(table, segment_width, para)
 }
 
-/// inline TAC 문단의 저장 `LINE_SEG` 시작점을 visible character index로 변환한다.
-///
-/// 보통 index 0은 실질적인 개행이 아니므로 제외한다. 단,
-/// [`preserves_stored_first_visible_break_after_bottom_caption_table`]가 소유권을 증명하면
-/// 두 번째 저장 줄의 index 0만 보존한다.
-pub(super) fn inline_table_stored_line_break_char_indices(para: &Paragraph) -> Vec<usize> {
-    inline_table_stored_line_breaks(para)
-        .into_iter()
-        .map(|(char_idx, _)| char_idx)
-        .collect()
-}
-
 /// [#6181] 위와 같은 줄 나눔 목록에 **그 줄을 소유한 `line_segs` 인덱스**를 함께 준다.
 ///
 /// `char_idx == 0` 인 저장 줄은 실질 개행이 아니라 걸러지므로, 목록의 n 번째 나눔이
@@ -925,7 +913,7 @@ pub(crate) fn bullet_marker_text(
                 width_adjust: 0,
                 text_distance: 50,
                 char_shape_id: u32::MAX,
-                reference_width_em: None,
+                reference_half_ems: None,
             },
         ));
     }
@@ -958,7 +946,7 @@ pub(crate) fn bullet_marker_text(
             width_adjust: bullet.width_adjust,
             text_distance: bullet.text_distance,
             char_shape_id: bullet.char_shape_id,
-            reference_width_em: None,
+            reference_half_ems: None,
         },
     ))
 }
@@ -984,7 +972,6 @@ pub(crate) fn numbering_head_text(
     // 기본 모양(전 수준 ^N)으로 fallback 한다. NUMBER 는 불변 —
     // 정의 없는 NUMBER 는 종전대로 번호를 그리지 않는다.
     let synthesized_default;
-    let mut reference_width_em = None;
     let numbering = match numbering_id
         .checked_sub(1)
         .and_then(|i| styles.numberings.get(i as usize))
@@ -992,9 +979,6 @@ pub(crate) fn numbering_head_text(
         Some(n) => n,
         None if para_style.head_type == HeadType::Outline => {
             synthesized_default = crate::renderer::layout::utils::default_outline_numbering();
-            // 내장 ^N은 각 수준의 한 자리 참조 형식을 예약한다. 실제 계수기의
-            // 자릿수나 선택된 글꼴의 숫자·마침표 전진폭으로 영역을 바꾸지 않는다.
-            reference_width_em = Some(level.min(6) + 1);
             &synthesized_default
         }
         None => return None,
@@ -1017,7 +1001,7 @@ pub(crate) fn numbering_head_text(
             width_adjust: head.width_adjust,
             text_distance: head.text_distance,
             char_shape_id: head.char_shape_id,
-            reference_width_em,
+            reference_half_ems: Some(crate::renderer::layout::utils::numbering_reference_half_ems(format_str, numbering, level_idx)),
         },
     ))
 }
@@ -2700,22 +2684,6 @@ fn unjustified_leading_spaces_by_run(line: &ComposedLine, limit: usize) -> Vec<u
         .collect()
 }
 
-// 오른쪽 탭 정지는 숫자 블록의 끝이다. 리더 여백으로 정지점을 옮기지 않는다.
-fn right_leader_number_origin(
-    tab: &TabStop,
-    has_inline_tab: bool,
-    effective_margin_left: f64,
-    available_width: f64,
-    digit_width: f64,
-) -> f64 {
-    let target = if !has_inline_tab && available_width > 0.0 {
-        effective_margin_left + available_width
-    } else {
-        tab.position
-    };
-    target - digit_width
-}
-
 /// A left automatic tab fixes the label's end position. Distribution belongs
 /// to text after that anchor, including when character styles split the label.
 fn fixed_auto_tab_prefix_by_run(line: &ComposedLine) -> Vec<usize> {
@@ -3487,7 +3455,6 @@ const EMPTY_LINE_OWN_MARGIN_TOLERANCE_HU: i32 = 200;
 const TAC_OBJECT_ASCENT_RATIO: f64 = 0.85;
 
 mod endnote_prefix;
-pub(crate) use endnote_prefix::leading_endnote_prefix_geometry;
 mod inline_picture_alignment;
 
 /// [#7548] 문단의 전폭 저장 줄(가장 넓은 원본 줄)의 시작 cs 와 끝(cs+sw).
@@ -3626,18 +3593,15 @@ impl LayoutEngine {
         measured_tables: &[MeasuredTable],
         plan: &crate::renderer::inline_flow::InlineFlowPlan,
     ) {
-        use crate::renderer::inline_flow::InlineFlowContent;
-        // [hwpx-cowork] 2026-12-24 다른 문단의 계획이면 그리지 않는다. 마무리 조판이 이 쪽을 다시 짠다.
-        if !plan.fits(para) {
-            return;
-        }
         if let Some(rows) = &plan.text_rows {
-            let mut projected = para.clone();
+            // [hwpx-cowork] 2026-12-27 계획의 줄은 안내 글과 상호 참조의 번호를 끼운 글의 자리다(`list_layout::body_axis`). 그 글로 구성한 뒤 글자 번호를 모델의 것으로 되돌린다 — 칸(`record_paint/list.rs`)과 같다.
+            let axis = crate::renderer::list_layout::body_axis(para);
+            let mut projected = axis.as_ref().map_or_else(|| para.clone(), |(own, _)| own.clone());
             projected.line_segs = rows.clone();
             projected.hwpx_axis_shift = 0;
             // [hwpx-cowork] 2026-12-26 줄 고리가 앉힌 글자처럼 개체(`record_paint/body_objects.rs`).
             let (tables, seats) = if plan.seats_objects {
-                let tables = self.body_table_boxes(para_index, para, styles, measured_tables);
+                let tables = self.body_table_boxes(para_index, para, styles, measured_tables, col_area);
                 let seats = self.seat_body_objects(&mut projected, rows, &tables);
                 (tables, seats)
             } else {
@@ -3646,6 +3610,15 @@ impl LayoutEngine {
             let mut composed =
                 crate::renderer::composer::compose_paragraph_in_context(&projected, styles);
             super::host_rows::keep_row_metrics(&mut composed, &projected); // [hwpx-cowork] 2026-12-26 글과 한 문단인 새 길 표
+            if let Some((_, inserts)) = &axis {
+                super::record_paint::list::to_model_axis(&mut composed, inserts, &projected);
+                let mut own = para.clone();
+                own.line_segs = std::mem::take(&mut projected.line_segs);
+                own.line_segs.iter_mut().for_each(|row| row.text_start = crate::renderer::list_layout::to_model(inserts, row.text_start).0);
+                own.hwpx_axis_shift = 0;
+                own.controls = std::mem::take(&mut projected.controls);
+                projected = own;
+            }
             let children_before = col_node.children.len();
             // [hwpx-cowork] 2026-12-02 계획 길로 그리는 문단의 문단 번호·개요 번호·글머리표. 옛 길은 호출자가
             // `apply_paragraph_numbering` 의 결과(numbering_text 를 실은 조합)를 그리는데, 이 함수는 계획 줄로 문단을 다시
@@ -3673,11 +3646,7 @@ impl LayoutEngine {
             }
             // [hwpx-cowork] 2026-12-27 새 길이 문단째 놓은 줄은 떠 있는 개체를 이미 피한 확정 자리다. 줄 그리기의 밀기들은 옛 길의 저장 줄에 맞춘 어림이라(형제 자리차지 높이를 더할지를 40px 로 가름 — `calc_sibling_topandbottom_reserved_hu`)
             // 한 번 더 밀었다: 여백까지 40px 이하인 떠 있는 표와 한 문단인 글자처럼 그림이 표 높이만큼 다음 줄로 내려갔다(한/글 2022 `v9-1`: 줄·그림 1,848 ↔ 3,697). 그리는 사본에서는 줄을 밀지 않는 개체로 둔다.
-            let placed_by_rows = crate::renderer::list_layout::rows_hold_tables(para)
-                || measured_tables.iter().any(|own| own.para_index == para_index && own.seating != crate::renderer::list_layout::Seating::Inline);
-            if placed_by_rows {
-                projected.controls.iter_mut().for_each(crate::renderer::page_placement_list::stop_pushing_lines);
-            }
+            projected.controls.iter_mut().for_each(crate::renderer::page_placement_list::stop_pushing_lines);
             let shown = (!seats.is_empty()).then(|| self.show_body_seats(&mut composed, &projected, seats.clone()));
             self.layout_composed_paragraph_in_frame(
                 tree,
@@ -3723,473 +3692,6 @@ impl LayoutEngine {
                     tree, col_node, para, (section_index, para_index), (&seats, &tables), rows, plan.line_range.unwrap_or((0, rows.len())), &line_top,
                     col_area.y + plan.start, styles, col_area, measured_tables, bin_data_content,
                 );
-            }
-            // [hwpx-cowork] 2026-11-26 R5B: 자기 떠 있는 개체 host 계획(줄 고리)이 놓은 표는 그
-            // 배치 기록(개체 크기·자리 x·y — 쪽 나눔이 정한 자리)을 그대로 그린다(다시 재지 않음 — 측정·배치 공통 결과).
-            for item in &plan.boxes {
-                let InlineFlowContent::FloatingTable {
-                    control,
-                    resolved_position: Some((left, top)),
-                } = &item.content
-                else {
-                    continue;
-                };
-                let Some(Control::Table(table)) = para.controls.get(*control) else {
-                    continue;
-                };
-                let measured = measured_tables
-                    .iter()
-                    .find(|m| m.para_index == para_index && m.control_index == *control);
-                let top = col_area.y + top;
-                self.layout_table(
-                    tree,
-                    col_node,
-                    table,
-                    section_index,
-                    styles,
-                    0,
-                    col_area,
-                    top,
-                    bin_data_content,
-                    0,
-                    Some((para_index, *control)),
-                    Alignment::Left,
-                    None,
-                    0.0,
-                    0.0,
-                    None,
-                    Some(col_area.y + plan.start),
-                    None,
-                    false,
-                    0.0,
-                    Some((Some(col_area.x + left), top)),
-                    Self::standalone_table_char_border_fill(Some(para), table, styles),
-                );
-            }
-            return;
-        }
-        let chars: Vec<_> = para.text.chars().collect();
-        let logical_starts = crate::renderer::inline_flow::text_logical_starts(para);
-        let logical_end = logical_starts[chars.len()];
-        let mut paragraph_fill_bands = Vec::new();
-        // [hwpx-cowork] 2026-12-02 조판 부호 보기: 줄마다 원문 글자 범위(틈 부호·자리표의 줄 소속) — 줄의 글 상자 범위·그림 자리.
-        let show_codes = self.show_control_codes.get();
-        let mut label_lines: Vec<(usize, usize, f64)> = Vec::new();
-        // 줄마다 그 줄에 놓인 글자처럼 개체(그림·표)의 컨트롤 번호 — 칸 뒤 표지의 줄 소속
-        let row_objects: Vec<Vec<usize>> = plan
-            .rows
-            .iter()
-            .map(|row| {
-                plan.boxes[row.boxes.clone()]
-                    .iter()
-                    .filter_map(|item| match &item.content {
-                        InlineFlowContent::Picture { control, .. } | InlineFlowContent::Table { control, .. } => Some(*control),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect();
-        let row_source_starts: Vec<usize> = if show_codes {
-            let text_positions = para.control_text_positions();
-            let mut starts = Vec::with_capacity(plan.rows.len());
-            let mut prev = 0usize;
-            for (i, row) in plan.rows.iter().enumerate() {
-                let first = plan.boxes[row.boxes.clone()]
-                    .iter()
-                    .filter_map(|item| match &item.content {
-                        InlineFlowContent::Text { range, .. } => Some(range.start),
-                        InlineFlowContent::Picture { control, .. } | InlineFlowContent::Table { control, .. } => {
-                            Some(text_positions.get(*control).copied().unwrap_or(chars.len()).min(chars.len()))
-                        }
-                        _ => None,
-                    })
-                    .min();
-                let start = if i == 0 { 0 } else { first.unwrap_or(prev).max(prev) };
-                starts.push(start);
-                prev = start;
-            }
-            starts
-        } else {
-            Vec::new()
-        };
-        // Physical rows and per-character positions are the measurement
-        // result. Preserve them in the render tree and coalesce compatible
-        // adjacent characters without measuring their advances again.
-        for (line_index, row) in plan.rows.iter().enumerate() {
-            let mut line = RenderNode::new(
-                tree.next_id(),
-                RenderNodeType::TextLine(TextLineNode::with_para_vpos(
-                    row.height,
-                    row.baseline,
-                    section_index,
-                    para_index,
-                    line_index as u32,
-                    super::super::px_to_hwpunit(row.y, self.dpi),
-                )
-                .with_grid_content(row.content_top_offset, row.baseline, styles.flow_options)),
-                BoundingBox::new(
-                    col_area.x + row.frame_x,
-                    col_area.y + row.y,
-                    row.frame_width,
-                    row.height,
-                ),
-            );
-            for item in &plan.boxes[row.boxes.clone()] {
-                if let InlineFlowContent::Picture {
-                    control,
-                    margin_left,
-                    margin_top,
-                    ..
-                } = &item.content
-                {
-                    let Control::Picture(picture) = &para.controls[*control] else {
-                        continue;
-                    };
-                    let (width, height) = self.resolve_inline_picture_size(picture, col_area);
-                    let data_id = picture.image_attr.bin_data_id;
-                    let image = make_picture_image_node(
-                        tree,
-                        picture,
-                        section_index,
-                        para_index,
-                        *control,
-                        None,
-                        picture.render_crop_rect(),
-                        picture.crop_reference_size(),
-                        data_id,
-                        find_bin_data_bytes(bin_data_content, data_id),
-                        BoundingBox::new(
-                            col_area.x + item.x + margin_left,
-                            col_area.y + item.y + margin_top,
-                            width,
-                            height,
-                        ),
-                    );
-                    self.append_picture_image_node(tree, &mut line, picture, image);
-                    continue;
-                }
-                let InlineFlowContent::Text {
-                    range, style, lang, ..
-                } = &item.content
-                else {
-                    continue;
-                };
-                let text: String = chars[range.clone()].iter().collect();
-                let text_style = resolved_to_text_style(styles, *style, *lang);
-                let x = col_area.x + item.x;
-                let y = col_area.y + item.y;
-                if let Some(previous) = line.children.last_mut() {
-                    if let RenderNodeType::TextRun(run) = &mut previous.node_type {
-                        // 메트릭 전용 개행은 문자가 없으므로 가시 런의 원점 배열에 합치지 않는다.
-                        if !range.is_empty()
-                            && run.style == text_style
-                            && run.char_shape_id == Some(*style)
-                            && run.char_start.is_some_and(|start| {
-                                start + run.logical_char_count() == logical_starts[range.start]
-                            })
-                            && (previous.bbox.x + previous.bbox.width - x).abs() < 0.01
-                            && (previous.bbox.y - y).abs() < 0.01
-                        {
-                            let positions = run.layout_positions.as_mut().unwrap();
-                            let start = previous.bbox.width;
-                            run.text.push_str(&text);
-                            previous.bbox.width += item.width;
-                            positions.push(start + item.width);
-                            run.is_para_end = range.end == chars.len();
-                            continue;
-                        }
-                    }
-                }
-                line.children.push(RenderNode::new(
-                    tree.next_id(),
-                    RenderNodeType::TextRun(TextRunNode {
-                        text,
-                        style: text_style,
-                        char_shape_id: Some(*style),
-                        para_shape_id: Some(para.para_shape_id),
-                        section_index: Some(section_index),
-                        para_index: Some(para_index),
-                        char_start: Some(logical_starts[range.start]),
-                        cell_context: None,
-                        is_para_end: range.end == chars.len(),
-                        is_line_break_end: false,
-                        rotation: 0.0,
-                        is_vertical: false,
-                        char_overlap: None,
-                        border_fill_id: styles
-                            .char_styles
-                            .get(*style as usize)
-                            .map_or(0, |s| s.border_fill_id),
-                        baseline: item.baseline,
-                        field_marker: FieldMarkerType::None,
-                        layout_positions: Some(if range.is_empty() {
-                            vec![0.0]
-                        } else {
-                            vec![0.0, item.width]
-                        }),
-                        display_text: None,
-                    }),
-                    BoundingBox::new(x, y, item.width, item.height),
-                ));
-            }
-            // 글 없이 개체로 끝나는 마지막 줄도 저장 줄 경로처럼 문단 끝 캐럿 앵커를 둔다.
-            // 앵커가 없으면 저장 줄을 생략한 HWPX를 다시 열 때 개체 뒤 캐럿의 글꼴 높이를 잃는다.
-            if line_index + 1 == plan.rows.len()
-                && !line.children.iter().any(|child| {
-                    matches!(&child.node_type, RenderNodeType::TextRun(run) if run.is_para_end)
-                })
-            {
-                let (text_style, char_shape_id) =
-                    paragraph_active_text_style(styles, Some(para), chars.len());
-                let x = col_area.x + row.x + row.width;
-                line.children.push(RenderNode::new(
-                    tree.next_id(),
-                    RenderNodeType::TextRun(TextRunNode {
-                        text: String::new(),
-                        style: text_style,
-                        char_shape_id,
-                        para_shape_id: Some(para.para_shape_id),
-                        section_index: Some(section_index),
-                        para_index: Some(para_index),
-                        char_start: Some(logical_end),
-                        cell_context: None,
-                        is_para_end: true,
-                        is_line_break_end: false,
-                        rotation: 0.0,
-                        is_vertical: false,
-                        char_overlap: None,
-                        border_fill_id: 0,
-                        baseline: row.baseline,
-                        field_marker: FieldMarkerType::None,
-                        // 공통 계획의 런처럼 글자 원점을 둔다. 글이 없으니 시작점 하나다.
-                        layout_positions: Some(vec![0.0]),
-                        display_text: None,
-                    }),
-                    BoundingBox::new(x, col_area.y + row.y, 0.0, row.height),
-                ));
-            }
-            let anchor = (!line.children.is_empty()).then_some((line.id, line.bbox.y));
-            let top = col_area.y + row.y;
-            let bottom = col_area.y
-                + plan.rows.get(line_index + 1).map_or_else(
-                    || {
-                        let style = styles.para_styles.get(para.para_shape_id as usize);
-                        if crate::renderer::paragraph_outline_reserves_line_spacing(
-                            style.map_or(0, |s| s.border_fill_id),
-                            styles,
-                        ) && !style.is_some_and(|s| s.border_ignore_margin)
-                        {
-                            plan.end - style.map_or(0.0, |s| s.spacing_after)
-                        } else {
-                            row.y + row.height
-                        }
-                    },
-                    |next| next.y.max(row.y + row.height),
-                );
-            paragraph_fill_bands.push(ParagraphFillBand {
-                line_index: Some(line_index),
-                anchor,
-                top,
-                bottom,
-            });
-            // 글자처럼 표만 놓인 줄은 글 조각이 없어 줄 노드를 두지 않는다 — 보기 켬이면 그 줄에 표지를 둘 줄 노드를 둔다(보기 끔 나무 그대로).
-            let needs_label_line = show_codes
-                && line.children.is_empty()
-                && row_objects.get(line_index).is_some_and(|objs| !objs.is_empty());
-            if show_codes && (!line.children.is_empty() || needs_label_line) {
-                // 표지는 글자처럼 표를 그린 뒤(아래 개체 고리) 끼운다 — 표 칸 뒤 `[표]` 자리를 그 표 노드에서 읽는다.
-                label_lines.push((col_node.children.len(), line_index, row.baseline));
-            }
-            if !line.children.is_empty() || needs_label_line {
-                col_node.children.push(line);
-            }
-        }
-        for item in &plan.boxes {
-            let x = col_area.x + item.x;
-            let y = col_area.y + item.y;
-            match &item.content {
-                InlineFlowContent::Text { .. } => {}
-                InlineFlowContent::Picture { .. } | InlineFlowContent::FloatingShape { .. } => {}
-                InlineFlowContent::FloatingTable {
-                    control,
-                    resolved_position,
-                } => {
-                    let Control::Table(table) = &para.controls[*control] else {
-                        continue;
-                    };
-                    let common = &table.common;
-                    let style = styles.para_styles.get(para.para_shape_id as usize);
-                    let ml = hwpunit_to_px(i32::from(table.outer_margin_left), self.dpi);
-                    let mr = hwpunit_to_px(i32::from(table.outer_margin_right), self.dpi);
-                    let width = hwpunit_to_px(common.width as i32, self.dpi) + ml + mr;
-                    let (ref_x, ref_w) =
-                        if common.horz_rel_to == crate::model::shape::HorzRelTo::Para {
-                            let left = style.map_or(0.0, |s| s.margin_left);
-                            (
-                                col_area.x + left,
-                                col_area.width - left - style.map_or(0.0, |s| s.margin_right),
-                            )
-                        } else {
-                            (col_area.x, col_area.width)
-                        };
-                    let offset = hwpunit_to_px(
-                        super::super::float_placement::signed_hwpunit(common.horizontal_offset),
-                        self.dpi,
-                    );
-                    let left = match crate::renderer::float_placement::effective_horz_align(common.horz_align) {
-                        crate::model::shape::HorzAlign::Left
-                        | crate::model::shape::HorzAlign::Inside => ref_x + offset,
-                        crate::model::shape::HorzAlign::Center => {
-                            ref_x + (ref_w - width) / 2.0 + offset
-                        }
-                        _ => ref_x + ref_w - width - offset,
-                    } + ml;
-                    let top =
-                        y + hwpunit_to_px(
-                            super::super::float_placement::signed_hwpunit(common.vertical_offset),
-                            self.dpi,
-                        ) + hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi);
-                    let (left, top) = resolved_position
-                        .map(|(left, top)| (col_area.x + left, col_area.y + top))
-                        .unwrap_or((left, top));
-                    let measured = measured_tables
-                        .iter()
-                        .find(|m| m.para_index == para_index && m.control_index == *control);
-                    self.layout_table(
-                        tree,
-                        col_node,
-                        table,
-                        section_index,
-                        styles,
-                        0,
-                        col_area,
-                        top,
-                        bin_data_content,
-                        0,
-                        Some((para_index, *control)),
-                        Alignment::Left,
-                        None,
-                        0.0,
-                        0.0,
-                        None,
-                        Some(y),
-                        None,
-                        false,
-                        0.0,
-                        Some((Some(left), top)),
-                        Self::standalone_table_char_border_fill(Some(para), table, styles),
-                    );
-                }
-                InlineFlowContent::Table {
-                    control,
-                    margin_left,
-                    margin_top,
-                    ..
-                } => {
-                    let crate::model::control::Control::Table(table) = &para.controls[*control]
-                    else {
-                        continue;
-                    };
-                    let measured = measured_tables
-                        .iter()
-                        .find(|m| m.para_index == para_index && m.control_index == *control);
-                    self.layout_table(
-                        tree,
-                        col_node,
-                        table,
-                        section_index,
-                        styles,
-                        0,
-                        col_area,
-                        y + margin_top,
-                        bin_data_content,
-                        0,
-                        Some((para_index, *control)),
-                        Alignment::Left,
-                        None,
-                        0.0,
-                        0.0,
-                        Some(x + margin_left),
-                        Some(col_area.y + plan.start),
-                        None,
-                        false,
-                        0.0,
-                        None,
-                        Self::standalone_table_char_border_fill(Some(para), table, styles),
-                    );
-                }
-            }
-        }
-        // [hwpx-cowork] 2026-12-02 조판 부호 보기: 이 길(#6812 — 저장 줄 없는 글자처럼 그림·표 문단)은 줄을 바로 지어 표지가 빠졌다
-        // (0.8.7 은 줄 고리로 `[그림]`·`[표]` 를 그림 — codes-audit-20261202 2-engine-code-labels.md §3-b). 줄 고리와 같은
-        // `insert_code_labels` 를 줄마다(원문 글자 범위 = 그 줄 상자들의 범위) 부른다. 한/글 실측: 글자처럼 개체 칸 뒤에 표지(+6칸).
-        for (child_index, line_index, baseline) in label_lines {
-            if child_index >= col_node.children.len() {
-                continue;
-            }
-            let mut line = col_node.children.remove(child_index);
-            let line_start = row_source_starts.get(line_index).copied().unwrap_or(0);
-            let line_end = row_source_starts.get(line_index + 1).copied().unwrap_or(chars.len());
-            let (ly, lh) = (line.bbox.y, line.bbox.height);
-            self.insert_code_labels(
-                tree,
-                col_node,
-                &mut line,
-                super::code_labels::CodeLabelLine {
-                    para,
-                    styles,
-                    line_start,
-                    line_end,
-                    owns_end: line_index + 1 == plan.rows.len(),
-                    guides: &[],
-                    objects: row_objects.get(line_index).map(|objs| objs.as_slice()),
-                    gap_logical: None,
-                    section_index,
-                    para_index,
-                    cell_ctx: &None,
-                    y: ly,
-                    line_height: lh,
-                    baseline,
-                },
-            );
-            col_node.children.insert(child_index, line);
-        }
-        if let Some(style) = styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .filter(|style| style.border_fill_id > 0)
-        {
-            if let (Some(first), Some(last)) =
-                (paragraph_fill_bands.first(), paragraph_fill_bands.last())
-            {
-                let (left, width) = self.border_box_override.get().unwrap_or({
-                    if style.border_ignore_margin {
-                        (
-                            col_area.x + style.margin_left,
-                            col_area.width - style.margin_left - style.margin_right,
-                        )
-                    } else {
-                        (col_area.x, col_area.width)
-                    }
-                });
-                let top = if style.border_ignore_margin {
-                    first.top
-                } else {
-                    col_area.y + plan.start
-                };
-                self.para_border_ranges.borrow_mut().push((
-                    style.border_fill_id,
-                    left - style.border_spacing[0],
-                    top,
-                    width + style.border_spacing[0] + style.border_spacing[1],
-                    last.bottom,
-                    style.border_spacing[2],
-                    style.border_spacing[3],
-                    false,
-                    false,
-                    para_index,
-                    paragraph_fill_bands,
-                ));
             }
         }
     }
@@ -5856,51 +5358,6 @@ impl LayoutEngine {
         )
     }
 
-    /// [hwpx-cowork] Resolve the body frame once before inspecting any line
-    /// range. Pagination and paint use these width-based lines, while the
-    /// initial composition can still contain the character-count fallback.
-    pub(crate) fn body_paragraph_composition(
-        &self,
-        para: &Paragraph,
-        comp: &ComposedParagraph,
-        styles: &ResolvedStyleSet,
-        col_area: &LayoutRect,
-        wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
-    ) -> Option<ComposedParagraph> {
-        let para_style = styles.para_styles.get(comp.para_style_id as usize);
-        let margin_l = para_style.map_or(0.0, |s| s.margin_left);
-        let margin_r = para_style.map_or(0.0, |s| s.margin_right);
-        let frame_width = if para.lines_are_built() {
-            crate::renderer::synthetic_wrap_column_width(
-                col_area.width,
-                margin_l,
-                wrap_anchor,
-                self.dpi,
-            )
-        } else {
-            col_area.width
-        };
-        let inner = (frame_width - margin_l - margin_r).max(0.0);
-        let frame = crate::renderer::composer::ParagraphBox::body_for_style(
-            frame_width,
-            para_style,
-            self.dpi,
-        );
-        (inner > 0.0)
-            .then(|| {
-                self.recompose_body_frame(
-                    comp,
-                    para,
-                    frame,
-                    frame_width,
-                    inner,
-                    styles,
-                    wrap_anchor.is_some(),
-                )
-            })
-            .flatten()
-    }
-
     /// [hwpx-cowork] 본문 문단의 프레임 재구성 — 내용·구성·프레임 폭·문맥이 같은 문단은 문서의 기억을 쓴다
     /// (`composer::frame_memo`). 편집으로 쪽이 밀려 보이는 쪽을 다시 그릴 때, 바뀌지 않은 문단의 줄을 다시 짜지 않는다.
     /// `frame`·`inner` 는 `frame_width` 와 문단 모양에서 만든 것이어야 한다(열쇠는 폭만 담는다).
@@ -6168,55 +5625,6 @@ impl LayoutEngine {
         };
 
         self.resolve_object_size(&picture.common, col_area, &body_area, &paper_area)
-    }
-
-    /// 같은 줄의 그림·도형이 공유하는 기준선에서 개별 상자의 위끝을 구한다.
-    /// 정규 줄 소속만 소비하여 뒤 줄의 개체를 최고 상자로 계상하지 않는다.
-    /// 텍스트 런·런 중간·빈 개체 줄의 실제 발행에 같은 결과를 쓴다.
-    fn inline_visual_box_top_y(
-        &self,
-        para: &Paragraph,
-        line_tac_offsets: &[(usize, f64, usize)],
-        col_area: &LayoutRect,
-        y: f64,
-        baseline: f64,
-        box_h: f64,
-    ) -> f64 {
-        let tallest_box_h = line_tac_offsets
-            .iter()
-            .filter_map(|&(_, _, ci)| match para.controls.get(ci) {
-                Some(Control::Picture(other)) => {
-                    let (_, other_h) = self.resolve_inline_picture_size(other, col_area);
-                    let (_, _, other_top, other_bottom) =
-                        tac_picture_outer_margins_px(other, self.dpi);
-                    Some(
-                        tac_object_box_height_px(other_h, &other.caption, self.dpi)
-                            + other_top
-                            + other_bottom,
-                    )
-                }
-                Some(Control::Shape(other)) => {
-                    let other_h = hwpunit_to_px(other.flow_height_hu(), self.dpi);
-                    let (_, _, other_top, other_bottom) =
-                        tac_object_outer_margins_px(other.common(), self.dpi);
-                    Some(
-                        tac_object_box_height_px(
-                            other_h,
-                            &crate::renderer::composer::shape_caption_for_layout(other),
-                            self.dpi,
-                        ) + other_top
-                            + other_bottom,
-                    )
-                }
-                _ => None,
-            })
-            .fold(box_h, f64::max);
-        if tallest_box_h > box_h + 0.5 {
-            (y + baseline - tallest_box_h).max(y)
-                + (tallest_box_h - box_h) * TAC_OBJECT_ASCENT_RATIO
-        } else {
-            (y + baseline - box_h).max(y)
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7540,8 +6948,10 @@ impl LayoutEngine {
             let baseline = baseline + line_top_extra;
             // [hwpx-cowork] X1: inline object baseline reads the line's alignment point and
             // grid pad. TOP's zero and the object-bottom baseline are valid.
+            // [hwpx-cowork] 2026-12-28 가운데·아래 정렬의 정렬점도 줄 기록 그대로다 — 글꼴의 최소 기준선으로 올리면 글자보다 작은 그림이 내려앉는다
+            // (한/글 2022 시험지 `tacobj` 문단 22·26: 그림 위 165.3 ↔ 173.3).
             let object_baseline = if styles.flow_options.bottom_object_baseline
-                || para_style.is_some_and(|style| style.vertical_alignment == 1)
+                || para_style.is_some_and(|style| style.vertical_alignment != 0)
             {
                 hwpunit_to_px(comp_line.baseline_distance, self.dpi) + line_top_extra
             } else if object_baseline > 0.0 {
@@ -13175,118 +12585,6 @@ impl LayoutEngine {
         Some(modified)
     }
 
-    /// [hwpx-cowork] 조합된 줄에서 글자 `char_pos`(자동 번호 자리표 공백)가 든 run 을 [앞][자리표 한 글자][뒤] 로 나누고 자리표 run 의
-    /// display_text 를 번호로 한다 — 글자 수·글자 번호(캐럿·클릭·줄 나눔)는 그대로, 보이는 것만 번호. 찾았으면 true
-    fn show_auto_number_at(
-        composed: &mut ComposedParagraph,
-        char_pos: usize,
-        num_str: &str,
-    ) -> bool {
-        for line in &mut composed.lines {
-            let mut run_start = line.char_start;
-            let mut target = None;
-            for (run_index, run) in line.runs.iter().enumerate() {
-                let len = run.text.chars().count();
-                if (run_start..run_start + len).contains(&char_pos)
-                    && run.display_text.is_none()
-                    && run.text.chars().nth(char_pos - run_start) == Some(' ')
-                {
-                    target = Some((run_index, char_pos - run_start));
-                    break;
-                }
-                run_start += len;
-            }
-            let Some((run_index, local)) = target else {
-                continue;
-            };
-            let run = line.runs.remove(run_index);
-            let chars: Vec<char> = run.text.chars().collect();
-            let mut pieces = Vec::with_capacity(3);
-            if local > 0 {
-                let mut before = run.clone();
-                before.text = chars[..local].iter().collect();
-                pieces.push(before);
-            }
-            let mut number = run.clone();
-            number.text = " ".to_string();
-            number.display_text = Some(num_str.to_string());
-            pieces.push(number);
-            if local + 1 < chars.len() {
-                let mut after = run;
-                after.text = chars[local + 1..].iter().collect();
-                pieces.push(after);
-            }
-            for (offset, piece) in pieces.into_iter().enumerate() {
-                line.runs.insert(run_index + offset, piece);
-            }
-            return true;
-        }
-        false
-    }
-
-    /// 조합된 문단의 텍스트에 AutoNumber를 적용한다.
-    pub(crate) fn apply_auto_numbers_to_composed(
-        &self,
-        composed: &mut ComposedParagraph,
-        para: &Paragraph,
-        _counter: &mut super::AutoNumberCounter, // 더 이상 사용하지 않음 (파싱 시 할당됨)
-    ) {
-        // AutoNumber 컨트롤이 있는지 확인
-        for ctrl in &para.controls {
-            if let Control::AutoNumber(an) = ctrl {
-                // 파싱 시점에 할당된 번호를 번호 형식에 맞게 변환 + 장식 문자 적용
-                let num_fmt = NumFmt::from_hwp_format(an.format);
-                let num_str = format_number(an.assigned_number, num_fmt);
-                let num_str = if an.prefix_char != '\0' || an.suffix_char != '\0' {
-                    format!(
-                        "{}{}{}",
-                        if an.prefix_char != '\0' {
-                            an.prefix_char.to_string()
-                        } else {
-                            String::new()
-                        },
-                        num_str,
-                        if an.suffix_char != '\0' {
-                            an.suffix_char.to_string()
-                        } else {
-                            String::new()
-                        },
-                    )
-                } else {
-                    num_str
-                };
-
-                // [hwpx-cowork] 자동 번호 자리표 글자(공백 한 칸)를 찾아 그 글자만 번호로 보이게 한다 — 모델 글자는 그대로 두고
-                // display_text 만 번호로(각주 번호·머리말 쪽 번호와 같은 방식 — footnote_composed_with_number). 종전에는 연속
-                // 공백("  ") 사이에 번호를 *끼워* 넣어 자리표 공백이 그대로 남았다: 캡션이 '[표 1 ]' 로 보이고, 글자가 하나 늘어
-                // 캐럿·클릭 자리가 한 칸씩 밀려 ']' 앞에서 Backspace 를 누르면 ']' 가 지워졌다. 앞 공백을 지운 '[표1]' 꼴은
-                // 연속 공백이 없어 번호가 아예 그려지지 않았다.
-                if let Some(slot) = para
-                    .code_slots()
-                    .into_iter()
-                    .find(|s| s.placeholder && std::ptr::eq(&para.controls[s.control_idx], ctrl))
-                {
-                    if Self::show_auto_number_at(composed, slot.char_pos, &num_str) {
-                        continue;
-                    }
-                }
-                // (자리표가 없는 옛 꼴) HWP5/HWPX/HWP3 공통: 공백 두 개("  ") 패턴 탐색
-                for line in &mut composed.lines {
-                    for run in &mut line.runs {
-                        if let Some(pos) = run.text.find("  ") {
-                            run.text = format!(
-                                "{}{}{}",
-                                &run.text[..pos + 1],
-                                num_str,
-                                &run.text[pos + 1..]
-                            );
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// [Task #1151 v7 항목 7] paragraph_layout 의 3 곳에서 반복되던 ImageNode 생성
@@ -13343,29 +12641,6 @@ fn make_picture_image_node(
     );
     node.source_inline_picture = pic.common.treat_as_char;
     node
-}
-
-/// [Task #1151 v9 결함 D] paragraph 의 sibling TAC picture 들의 (control_idx, width_px)
-/// 시퀀스 수집 (시점순). layout_shape_item 의 가로 분배 cursor / alignment 계산용.
-///
-/// 한컴 native 정합: 동일 paragraph 안 sibling tac=true picture 들이 가로로 inline
-/// 분배 (inline glyph 처럼). 첫 picture 시점에 전체 시퀀스 폭을 알아야 alignment
-/// (center / right) 의 시작 x 가 정확히 계산되므로 pre-scan helper 가 필요.
-pub(crate) fn collect_sibling_tac_picture_widths_px(
-    controls: &[crate::model::control::Control],
-    dpi: f64,
-) -> Vec<(usize, f64)> {
-    use crate::model::control::Control;
-    controls
-        .iter()
-        .enumerate()
-        .filter_map(|(ci, c)| match c {
-            Control::Picture(p) if p.common.treat_as_char => {
-                Some((ci, hwpunit_to_px(p.common.width as i32, dpi)))
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -13996,96 +13271,6 @@ mod trailing_tac_width_tests {
 #[cfg(test)]
 mod issue_2439_lineseg_indent_tests;
 
-#[cfg(test)]
-mod issue_1151_v9_helper_tests {
-    //! [Task #1151 v9 결함 D] collect_sibling_tac_picture_widths_px helper 단위 검증.
-
-    use super::collect_sibling_tac_picture_widths_px;
-    use crate::model::control::Control;
-    use crate::model::image::Picture;
-    use crate::model::shape::CommonObjAttr;
-    use crate::model::table::Table;
-
-    fn make_pic(width: u32, height: u32, tac: bool) -> Picture {
-        Picture {
-            common: CommonObjAttr {
-                width,
-                height,
-                treat_as_char: tac,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn empty_controls_returns_empty() {
-        assert!(collect_sibling_tac_picture_widths_px(&[], 96.0).is_empty());
-    }
-
-    #[test]
-    fn collects_single_tac_picture() {
-        // 5670 HU @ 96 dpi = 5670 * 96 / 7200 = 75.6 px
-        let controls = vec![Control::Picture(Box::new(make_pic(5670, 5670, true)))];
-        let result = collect_sibling_tac_picture_widths_px(&controls, 96.0);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].0, 0);
-        assert!((result[0].1 - 75.6).abs() < 0.01);
-    }
-
-    #[test]
-    fn collects_multiple_tac_pictures_in_order() {
-        let controls = vec![
-            Control::Picture(Box::new(make_pic(3000, 3000, true))),
-            Control::Picture(Box::new(make_pic(4500, 4500, true))),
-        ];
-        let result = collect_sibling_tac_picture_widths_px(&controls, 96.0);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].0, 0);
-        assert_eq!(result[1].0, 1);
-    }
-
-    #[test]
-    fn skips_non_tac_picture() {
-        // tac=false 인 picture (floating) 는 가로 분배 대상 아님 — 제외.
-        let controls = vec![
-            Control::Picture(Box::new(make_pic(3000, 3000, false))),
-            Control::Picture(Box::new(make_pic(4500, 4500, true))),
-        ];
-        let result = collect_sibling_tac_picture_widths_px(&controls, 96.0);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].0, 1); // 두 번째 (tac=true) 만
-    }
-
-    #[test]
-    fn skips_table_and_other_controls() {
-        // Table / Shape 는 가로 분배 대상 아님 (Picture 만).
-        let controls = vec![
-            Control::Table(Box::default()),
-            Control::Picture(Box::new(make_pic(5670, 5670, true))),
-            Control::Picture(Box::new(make_pic(5670, 5670, true))),
-        ];
-        let result = collect_sibling_tac_picture_widths_px(&controls, 96.0);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].0, 1);
-        assert_eq!(result[1].0, 2);
-    }
-
-    #[test]
-    fn realistic_v1_scenario_1x1_table_two_tac_pictures() {
-        // 사용자 시연 정확 재현: [Table(tac=false), Pic1(tac=true), Pic2(tac=true)]
-        let controls = vec![
-            Control::Table(Box::default()),
-            Control::Picture(Box::new(make_pic(5670, 5670, true))),
-            Control::Picture(Box::new(make_pic(5670, 5670, true))),
-        ];
-        let result = collect_sibling_tac_picture_widths_px(&controls, 96.0);
-        assert_eq!(result.len(), 2);
-        let total_width: f64 = result.iter().map(|(_, w)| w).sum();
-        assert!((total_width - 151.2).abs() < 0.01); // 75.6 + 75.6
-    }
-}
-
 /// HWP PUA 문자를 표준 Unicode 로 매핑.
 ///
 /// 두 영역 분기 — Task #509 정답지 매핑 표 정합:
@@ -14240,53 +13425,6 @@ pub fn map_pua_bullet_char(ch: char) -> char {
     }
 }
 
-/// HWP COLORREF (0x00BBGGRR) → CSS 색상 문자열 변환
-/// [#6111] 누름틀 안내문을 가용 폭에 맞춰 조각낸다.
-///
-/// 안내문은 흐름에 영향이 없는 편집 전용 표시라 조판 줄바꿈 경로를 타지 않는다.
-/// 그래서 한 줄로 그리면 본문·용지 밖까지 나간다 — 한글 편집기가 누름틀 줄 상자
-/// 안에서 접는 것과 같도록 여기서 폭 기준으로만 자른다. `limit` 이 0 이하면(폭을
-/// 알 수 없는 셀 등) 자르지 않는다.
-fn split_guide_text_to_width<'a>(guide: &'a str, style: &TextStyle, limit: f64) -> Vec<&'a str> {
-    if limit <= 0.0 || estimate_text_width(guide, style) <= limit {
-        return vec![guide];
-    }
-    let mut chunks = Vec::new();
-    let mut rest = guide;
-    while !rest.is_empty() {
-        let mut end = rest.len();
-        let mut cut = None;
-        for (idx, _) in rest.char_indices().skip(1) {
-            if estimate_text_width(&rest[..idx], style) > limit {
-                end = idx;
-                break;
-            }
-            cut = Some(idx);
-        }
-        // 폭 안에 들어가는 마지막 경계까지 자른다. 한 글자도 안 들어가면 한 글자.
-        let take = match cut {
-            Some(idx) if idx < rest.len() => idx,
-            _ => end,
-        };
-        let take = if take == 0 {
-            rest.char_indices()
-                .nth(1)
-                .map(|(i, _)| i)
-                .unwrap_or(rest.len())
-        } else {
-            take
-        };
-        let (head, tail) = rest.split_at(take);
-        chunks.push(head);
-        rest = tail;
-        if chunks.len() > 64 {
-            chunks.push(rest);
-            break;
-        }
-    }
-    chunks
-}
-
 pub(crate) fn form_color_to_css(color: u32) -> String {
     let b = (color >> 16) & 0xFF;
     let g = (color >> 8) & 0xFF;
@@ -14358,11 +13496,3 @@ mod pua_mapping_tests {
     }
 }
 
-/// [hwpx-cowork] 문단에 쪽 번호·총 쪽수 자동 번호가 있는가(본문 문단도 그릴 때 그 쪽 번호로 바꾼다).
-fn para_has_page_auto_number(para: &Paragraph) -> bool {
-    para.controls.iter().any(|ctrl| {
-        matches!(ctrl, Control::AutoNumber(an)
-            if matches!(an.number_type,
-                crate::model::control::AutoNumberType::Page | crate::model::control::AutoNumberType::TotalPage))
-    })
-}

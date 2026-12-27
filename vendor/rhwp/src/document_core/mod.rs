@@ -377,12 +377,8 @@ pub struct DocumentCore {
     /// 끝낸 멈춘 작업의 결과 — 다음 쪽 나눔이 조판 대신 받아 후처리한다.
     pub(crate) typeset_tail_completed: Option<(usize, PaginationResult)>,
     // [hwpx-cowork] 조판 중간 결과 기억(`renderer::layout_memo`) — 문단 내용 지문이 열쇠다.
-    // 문단 구성(`typeset::paragraph::format_memo`)과 저장 줄 투영(`render_normalization::stored_word_tail`).
     // 구조 편집 뒤에도 남기고, 스타일 값·글꼴 측정 환경이 바뀔 때만 비운다
     // (`invalidate_layout_memos`·`layout_environment_stamp`·`ResolvedStyleSet::keeps_layout_of`).
-    pub(crate) paragraph_format_memo: std::sync::Arc<crate::renderer::typeset::ParagraphFormatMemo>,
-    pub(crate) stored_rows_memo:
-        std::sync::Arc<crate::renderer::render_normalization::stored_word_tail::StoredRowsMemo>,
     // 측정의 문단 프레임 재구성(`height_measurer::MeasureFrameMemo`) — 구역을 통째로 다시 재는 쪽 나눔(서식·쪽 나누기)용.
     pub(crate) measure_frame_memo:
         std::sync::Arc<crate::renderer::height_measurer::MeasureFrameMemo>,
@@ -696,8 +692,6 @@ impl DocumentCore {
         self.typeset_resume
             .layout_generation
             .set(self.typeset_resume.layout_generation.get().wrapping_add(1));
-        self.paragraph_format_memo.invalidate();
-        self.stored_rows_memo.invalidate();
         self.measure_frame_memo.invalidate();
         self.list_memo.invalidate();
     }
@@ -883,10 +877,6 @@ impl DocumentCore {
             recent_pages: Vec::new(),
             typeset_tail_job: None,
             typeset_tail_completed: None,
-            paragraph_format_memo: Default::default(),
-            stored_rows_memo: std::sync::Arc::new(
-                crate::renderer::render_normalization::stored_word_tail::new_stored_rows_memo(),
-            ),
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
             list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),

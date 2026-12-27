@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-27T09:44:09.648Z",
-  "enginePackage": "artifacts\\public-build-095\\engine-pkg",
+  "builtAt": "2026-12-27T17:59:30.819Z",
+  "enginePackage": "artifacts\\public-build-097\\engine-pkg",
   "source": "vendor\\rhwp",
   "upstream": {
     "repo": "edwardkim/rhwp",
@@ -622,6 +622,11 @@
       "id": "ai-assistant-hidden-on-public-page",
       "file": "src/main.ts",
       "why": "공개 체험 페이지(meta hwpx-ai-assistant=off)에서는 AI 도우미를 올리지 않는다"
+    },
+    {
+      "id": "engine-reload-broken-cache-once",
+      "file": "src/core/wasm-bridge.ts",
+      "why": "브라우저 캐시에 깨진 엔진이 남은 기기가 캐시를 지우지 않아도 스스로 풀린다"
     },
     {
       "id": "ime-composition-plain-caret",

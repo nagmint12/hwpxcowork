@@ -50,7 +50,10 @@ fn flowing_paragraph(note: &Endnote, index: usize) -> Option<Paragraph> {
     let mut paragraph = note.paragraphs.get(index)?.clone();
     (paragraph.column_type, paragraph.raw_break_type) = (ColumnBreakType::None, 0);
     if index == 0 {
+        // [hwpx-cowork] 2026-12-27 번호 글자를 붙이는 것은 편집이 아니다 — 저장 줄은 그대로 받는다(공개 문서 `SO-SUEOP` 의 미주 223개).
+        let (edited, rows) = (paragraph.stored_text_partition_dirty, paragraph.file_rows);
         content::prepend_endnote_marker_text(&mut paragraph, note);
+        (paragraph.stored_text_partition_dirty, paragraph.file_rows) = (edited, rows);
     }
     if !paragraph.line_segs.iter().any(LineSeg::is_built) {
         paragraph.layout_source_text_partition = !paragraph.line_segs.is_empty() && !paragraph.stored_text_partition_is_dirty();

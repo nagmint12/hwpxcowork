@@ -146,8 +146,15 @@ test('두 서버의 동시 요청: 모두 온전하고 사본은 하나', async 
   assert.equal(x.copies().length, 1);
 });
 
-// 정상 사본의 응답 — 바이트·머리가 고치기 전과 같다(지문은 응답에 실리지 않는다)
-test('정상 사본: 바이트·ETag·캐시 머리·HEAD·304·Range 가 전과 같다', async (t) => {
+// 0.9.5 까지의 서버에서 빈 본문을 캐시한 브라우저는 그때의 ETag('-br')로 되묻는다 — 304 를 받으면 빈 채로 남으므로 온전한 본문을 새로 보낸다
+test('옛 ETag 로 되물으면 304 가 아니라 온전한 본문을 보낸다', async (t) => {
+  const x = await rig(t);
+  const port = await x.boot();
+  for (const enc of ENCODINGS) whole(await get(port, { 'accept-encoding': enc, 'if-none-match': `"${x.key.slice(0, 20)}-${enc}"` }), enc, x.text, enc);
+});
+
+// 정상 사본의 응답 — ETag 꼬리 말고는 바이트·머리가 처음(12-18)과 같다(지문은 응답에 실리지 않는다)
+test('정상 사본: 바이트·ETag·캐시 머리·HEAD·304·Range', async (t) => {
   const x = await rig(t);
   const c = zlib.constants;
   const want = {
@@ -155,7 +162,7 @@ test('정상 사본: 바이트·ETag·캐시 머리·HEAD·304·Range 가 전과
     gzip: zlib.gzipSync(x.text, { level: 9 }),
   };
   for (const port of [await x.boot(), await x.boot()]) for (const enc of ENCODINGS) {
-    const etag = `"${x.key.slice(0, 20)}-${enc}"`;
+    const etag = `"${x.key.slice(0, 20)}-${enc}2"`;
     const headers = {
       'content-encoding': enc, 'content-length': String(want[enc].length), 'content-type': 'application/wasm', 'cache-control': YEAR,
       etag, 'last-modified': fs.statSync(x.file).mtime.toUTCString(), vary: 'Accept-Encoding',

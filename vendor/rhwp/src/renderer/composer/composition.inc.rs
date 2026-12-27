@@ -518,34 +518,3 @@ fn try_compose_paragraph_with_horizontal_shaping<S: crate::storage::Storage>(
     Ok(composed)
 }
 
-/// Height of the physical LineSeg that owns a splittable TAC table.
-///
-/// A stored one-row table keeps the ordinary saved-ladder cap because its box
-/// may overlap the following saved row. A current reflow row, or a multi-row
-/// RowBreak table, uses the owning LineSeg as its vertical frame when that row
-/// covers the declared object.
-pub(crate) fn owned_rowbreak_tac_height(para: &Paragraph, control_index: usize) -> Option<i32> {
-    let Control::Table(table) = para.controls.get(control_index)? else {
-        return None;
-    };
-    if !table.common.treat_as_char
-        || !matches!(
-            table.page_break,
-            crate::model::table::TablePageBreak::RowBreak
-        )
-    {
-        return None;
-    }
-    let seg = para
-        .line_segs
-        .get(control_line_seg_index(para, control_index)?)?;
-    let is_current_row = seg.is_built();
-    if table.row_count <= 1 && !is_current_row {
-        return None;
-    }
-    // 현재 재조판 줄은 그리는 표로 줄 높이를 정한다(#8507). 행 합이 선언보다 작으면 줄도
-    // 선언보다 작지만 그 줄이 표 프레임을 소유한다. 저장 줄은 선언 개체를 덮을 때만 소유한다.
-    (is_current_row || i64::from(seg.line_height) >= i64::from(table.seat_height()))
-        .then_some(seg.line_height)
-}
-

@@ -146,8 +146,7 @@ impl DocumentCore {
             Err(never) => match never {},
         };
         let engine = TypesetEngine::new_with_render_normalization(self.dpi, self.render_normalization.overlay.clone())
-            .with_section_column_spacing_hu(spacing)
-            .with_paragraph_format_memo(Some(self.paragraph_format_memo.clone()));
+            .with_section_column_spacing_hu(spacing);
         let breaks = Default::default();
         let input = SectionTypesetInput {
             paragraphs,

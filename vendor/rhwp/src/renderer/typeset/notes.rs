@@ -10,26 +10,4 @@ pub(super) mod queue; // [hwpx-cowork] 2026-11-28 N7 K5o — 다음 쪽·단 각
 pub(super) mod record_cells; // [hwpx-cowork] 2026-12-24 새 길 표의 칸 안 각주(9b)
 pub(super) mod area; // [hwpx-cowork] 2026-11-28 N7 K13a — 각주 영역 기록 NoteArea(P61·P62·P63, 아무도 안 읽음)
 
-use super::TypesetState;
-use crate::model::footnote::Footnote;
-use crate::model::table::Table;
-use crate::renderer::pagination::FootnoteSource;
 
-pub(super) fn register_unqueued_table_cells(
-    st: &mut TypesetState,
-    table: &Table,
-    para_idx: usize,
-    ctrl_idx: usize,
-    mut register: impl FnMut(&mut TypesetState, &Footnote, FootnoteSource),
-) {
-    // 진입 때 한 번만 판단한다. 개별 등록이 쪽 상태를 바꾸어도 재판단하지 않는다.
-    if !st.has_fragment_queued_table_footnotes(para_idx, ctrl_idx) {
-        for (cell_path, fn_ctrl) in crate::renderer::pagination::table_cell_footnotes(table) {
-            register(
-                st,
-                fn_ctrl,
-                FootnoteSource::table_cell_path(para_idx, ctrl_idx, &cell_path),
-            );
-        }
-    }
-}

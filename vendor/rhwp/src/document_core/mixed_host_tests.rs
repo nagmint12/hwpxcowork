@@ -1,9 +1,7 @@
-//! [hwpx-cowork] 2026-12-26 글·글자처럼 표·문단 기준 '자리 차지' 표가 한 문단에 든 꼴(`inline_flow::mixed_table_float_host`).
+//! [hwpx-cowork] 2026-12-26 글·글자처럼 표·문단 기준 '자리 차지' 표가 한 문단에 든 꼴.
 //! 기대값은 한/글 2022(12.0.0.3146)가 연 시험지 p1_plan 의 PDF 다.
 //! 문단마다 표지 `QNNNNZ` 를 글에 넣어 두었고, 표의 칸에도 하나씩 있다.
 use crate::document_core::DocumentCore;
-use crate::model::control::Control;
-use crate::renderer::inline_flow::mixed_table_float_host;
 use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 use std::collections::BTreeMap;
 
@@ -41,10 +39,8 @@ fn marks(core: &DocumentCore) -> BTreeMap<u32, (u32, f64)> {
     out
 }
 
-fn assert_places(name: &str, bytes: &[u8], hangul: &str, hosts: usize, count: usize) {
+fn assert_places(name: &str, bytes: &[u8], hangul: &str, count: usize) {
     let core = DocumentCore::from_bytes(bytes).unwrap();
-    let mixed = core.document.sections[0].paragraphs.iter().filter(|para| mixed_table_float_host(para)).count();
-    assert_eq!(mixed, hosts, "{name}");
     let found = marks(&core);
     let mut wrong = Vec::new();
     let mut seen = 0;
@@ -64,16 +60,15 @@ fn assert_places(name: &str, bytes: &[u8], hangul: &str, hosts: usize, count: us
 /// 종전에는 저장 줄 없는 문단은 `앞 글`이, 한/글이 저장한 문단은 `표 옆 글`이 그려지지 않았고 뒤 문단이 표에 겹쳤다.
 #[test]
 fn text_beside_an_inline_table_survives_a_float_in_the_same_paragraph() {
-    assert_places("저장 줄 없음", FRESH, HANGUL, 8, 154);
-    // 파일에 줄이 있으면 글 없는 문단 둘도 같은 고리다.
-    assert_places("한/글이 저장", SAVED, HANGUL, 10, 154);
+    assert_places("저장 줄 없음", FRESH, HANGUL, 154);
+    assert_places("한/글이 저장", SAVED, HANGUL, 154);
 }
 
 /// 떠 있는 표의 앵커 글자가 글보다 크면 그 글자의 높이와 간격이 줄에 든다(한/글: 21pt 앵커 옆 11pt 글줄 2100 + 1680, 글자처럼 표가 든 줄 2300 + 1680).
 #[test]
 fn the_letter_that_anchors_the_float_counts_in_its_line() {
-    assert_places("저장 줄 없음", TALL_FRESH, TALL_HANGUL, 2, 22);
-    assert_places("한/글이 저장", TALL_SAVED, TALL_HANGUL, 2, 22);
+    assert_places("저장 줄 없음", TALL_FRESH, TALL_HANGUL, 22);
+    assert_places("한/글이 저장", TALL_SAVED, TALL_HANGUL, 22);
 }
 
 /// 글자처럼 표 뒤에서 넘친 공백은 둘까지 앞 줄 끝에 걸고 셋째부터 다음 줄에 둔다. 자료는 upstream 표본 `issue10183/anchor_line_inline_float.hwpx` 문단 7
@@ -81,7 +76,6 @@ fn the_letter_that_anchors_the_float_counts_in_its_line() {
 #[test]
 fn the_third_space_after_an_inline_table_opens_the_next_line() {
     let core = DocumentCore::from_bytes(include_bytes!("../../tests/fixtures/mixed-host/spaces-after-table.hwpx")).unwrap();
-    assert!(mixed_table_float_host(&core.document.sections[0].paragraphs[7]));
     fn walk(node: &RenderNode, lines: &mut Vec<(f64, String)>, tables: &mut Vec<f64>) {
         match &node.node_type {
             RenderNodeType::TextRun(run) if run.para_index == Some(7) && run.cell_context.is_none() => match lines.last_mut() {
@@ -101,21 +95,23 @@ fn the_third_space_after_an_inline_table_opens_the_next_line() {
     assert!(tables.iter().any(|top| (top - 491.907).abs() < 0.2), "{tables:?}");
 }
 
-/// 이 길로 보내지 않는 꼴: 보이는 글이 없음, 떠 있는 표가 없음, 글자처럼 표의 칸에 표가 있음.
+
+/// 두 단에서 글·표가 섞인 문단이 단을 넘어 이어지고 각주 부호가 넘어간 줄에 있으면, 각주는 그 줄이 놓인 둘째 단 아래에 선다. 아직 짓지 않은 줄의 각주를
+/// 지은 끝 줄의 것으로 세면 첫 단에 실린다(한/글 2022: 각주 글 `Q0744Z` 가 둘째 쪽 x 404.7, 틀리면 113.4).
 #[test]
-fn only_paragraphs_with_text_and_both_tables_are_planned_together() {
-    let core = DocumentCore::from_bytes(FRESH).unwrap();
-    let host = core.document.sections[0].paragraphs.iter().find(|para| mixed_table_float_host(para)).unwrap();
-    let inline = |c: &Control| matches!(c, Control::Table(table) if table.common.treat_as_char);
-    let mut silent = host.clone();
-    silent.text = silent.text.chars().map(|c| if c == '\u{FFFC}' { c } else { ' ' }).collect();
-    assert!(!mixed_table_float_host(&silent), "빈칸만 있는 문단");
-    let mut alone = host.clone();
-    alone.controls.retain(inline);
-    assert!(!mixed_table_float_host(&alone));
-    let mut nested = host.clone();
-    let inner = host.controls.iter().find(|c| inline(c)).unwrap().clone();
-    let Some(Control::Table(table)) = nested.controls.iter_mut().find(|c| inline(c)) else { panic!() };
-    table.cells[0].paragraphs[0].controls.push(inner);
-    assert!(!mixed_table_float_host(&nested));
+fn a_note_goes_to_the_column_its_line_moves_to() {
+    let core = DocumentCore::from_bytes(include_bytes!("../../tests/fixtures/mixed-host/note-next-column.hwpx")).unwrap();
+    fn walk(node: &RenderNode, found: &mut Vec<(String, f64)>) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            found.push((run.text.clone(), node.bbox.x));
+        }
+        node.children.iter().for_each(|child| walk(child, found));
+    }
+    let mut found = Vec::new();
+    walk(&core.build_page_render_tree(1).unwrap().root, &mut found);
+    let x = |mark: &str| found.iter().filter(|(text, _)| text.contains(mark)).map(|(_, x)| *x).collect::<Vec<_>>();
+    assert_eq!(core.page_count(), 3);
+    for (mark, hangul) in [("0744", 404.7), ("0745", 404.7), ("0730", 113.4)] {
+        assert!(matches!(x(mark)[..], [x] if (x - hangul).abs() < 1.0), "Q{mark}: {:?} ↔ {hangul}", x(mark));
+    }
 }

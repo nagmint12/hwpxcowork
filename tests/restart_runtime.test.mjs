@@ -311,3 +311,37 @@ test('actual admin restart closes MCP/agent streams, changes port, and finishes 
   assert.equal(JSON.stringify(after.body).includes(users[0].token), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).users, users);
 });
+
+// ── 2026-12-27 종료 알림(exit)이 자식의 마지막 신호(stopping·drained)보다 먼저 오는 차례 ──
+// 목적: 두 알림은 서로 다른 통로로 와서 드물게(잰 것: 2ms) 뒤집힌다 — 뒤집혀도 정상 재시작·정상 종료를 장애로 보지 않아야 한다(T06971 이 가끔 실패하던 까닭)
+/** fn 동안 띄우는 자식은 stopping·drained 와 disconnect 가 exit 보다 20ms 늦게 온다 */
+async function lateSignals(t) {
+  const { default: cp } = await import('node:child_process'); const { syncBuiltinESMExports } = await import('node:module'); const real = cp.fork; let turned = 0;
+  cp.fork = (...a) => {
+    const child = real(...a); const emit = child.emit; let held = []; let late = false; let open = true;
+    Object.defineProperty(child, 'connected', { configurable: true, get: () => open, set() { /* disconnect 를 내보낼 때 닫는다 */ } });
+    child.emit = function (name, ...args) {
+      if (!late && (name === 'disconnect' || (name === 'message' && /^hwpx:(stopping|drained)$/.test(args[0]?.type)))) { held.push([name, args]); return true; }
+      if (name === 'exit') setTimeout(() => { late = true; turned++; const list = held; held = []; list.sort((x, y) => (x[0] === 'disconnect') - (y[0] === 'disconnect')); for (const [n, x] of list) { if (n === 'disconnect') open = false; emit.call(child, n, ...x); } }, 20);
+      return emit.call(this, name, ...args);
+    };
+    return child;
+  };
+  syncBuiltinESMExports(); t.after(() => { cp.fork = real; syncBuiltinESMExports(); });
+  return () => turned;
+}
+const journalOf = (f) => fs.readFileSync(f.launcher.journal, 'utf8');
+
+test('신호가 종료 알림보다 늦어도: 새 설정으로 못 뜨면 이전 연결 설정으로 되돌린다', async (t) => {
+  const turned = await lateSignals(t); const f = await fixture(t);
+  const original = JSON.parse(fs.readFileSync(f.configFile, 'utf8')); fs.writeFileSync(f.configFile, JSON.stringify({ ...original, publicUrl: 'http://new.invalid', failOnce: true }));
+  assert.equal((await fetch(`${f.base()}/restart`, { method: 'POST' })).status, 202); await until(() => f.history.length === 2);
+  assert.ok(turned() >= 1, '뒤집힌 차례를 만들었다'); const now = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  assert.equal(now.publicUrl, undefined); assert.equal(now.unrelated, 'preserved'); assert.doesNotMatch(journalOf(f), /unexpected-exit|recovery-scheduled/, '장애 복구 길로 가지 않는다');
+});
+
+test('신호가 종료 알림보다 늦어도: 보통 재시작은 기다림 없이, 앱이 스스로 끝낸 것은 다시 켜지 않는다', async (t) => {
+  const turned = await lateSignals(t); const f = await fixture(t);
+  assert.equal((await fetch(`${f.base()}/restart`, { method: 'POST' })).status, 202); await until(() => f.history.length === 2); assert.ok(turned() >= 1); assert.doesNotMatch(journalOf(f), /recovery-scheduled/);
+  f.launcher.child.send({ type: 'hwpx:stop' }); await until(() => f.launcher.stopped, 3000); assert.equal(f.history.length, 2, '다시 켜지지 않았다');
+});

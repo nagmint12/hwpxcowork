@@ -1513,7 +1513,7 @@ mod fill_rows_tests {
         let para_styles = [
             ResolvedParaStyle::default(),
             ResolvedParaStyle { indent: 20.0, ..Default::default() },
-            ResolvedParaStyle { indent: -20.0, alignment: Alignment::Justify, ..Default::default() },
+            ResolvedParaStyle { indent: -20.0, alignment: crate::model::style::Alignment::Justify, ..Default::default() },
             ResolvedParaStyle { condense_min_space: 25, korean_break_unit: 1, ..Default::default() },
         ];
         for style in para_styles {
@@ -1721,6 +1721,56 @@ mod fill_rows_tests {
         // 강제 줄바꿈 뒤의 공백은 제 줄을 갖는다.
         assert_eq!(lines(&format!("{full}\n  ")), 2);
         assert_eq!(lines("가나\n"), 2);
+    }
+
+    // 폭 12,000 에 900 글자 열셋(11,700) 뒤의 마침표, 글자 단위 나눔. '끝 마침표 정렬 안 함'(doNotAlignLastPeriod)이면 넘친 채 그 줄에 걸고, 꺼지면
+    // 마침표는 줄 머리에 못 오므로 앞 글자를 데리고 내려간다. 걸 수 있는 것은 `. , ? !` 뿐이다.
+    #[test]
+    fn a_closing_period_hangs_only_when_the_document_lets_it() {
+        let lines = |tail: &str, lets: bool| {
+            let mut styles = styles(ResolvedParaStyle { korean_break_unit: 1, ..Default::default() });
+            styles.flow_options.do_not_align_last_period = lets;
+            starts(&fill_all(&paragraph(&format!("{}{tail}", "가".repeat(13))), &styles, FillOptions::default()))
+        };
+        // 폭이 좁은 `.`·`,` 는 둘째가 넘친다.
+        for tail in ["..", ",,", "?", "!"] {
+            assert_eq!((lines(tail, true), lines(tail, false)), (vec![0], vec![0, 12]), "{tail}");
+        }
+        assert_eq!((lines("。", true), lines("=", true)), (vec![0, 12], vec![0, 13]));
+    }
+
+    // 간격은 글자와 줄 간격에 들게 한 개체 가운데 가장 큰 높이 하나로 정한다 — 차례에 상관없고, 100% 미만은 음수 간격이 높이만큼 커진다.
+    #[test]
+    fn the_tallest_member_of_a_line_sets_its_spacing() {
+        let spacing = |percent: f64, heights: &[i32]| {
+            let styles = styles(ResolvedParaStyle { line_spacing: percent, ..Default::default() });
+            let mut para = paragraph("가");
+            for height in heights {
+                let mut object = table(true);
+                if let Control::Table(table) = &mut object {
+                    table.common.affect_line_spacing = true;
+                    table.common.height = *height as u32;
+                }
+                insert_control(&mut para, 0, object);
+            }
+            let inline: Vec<_> = heights.iter().enumerate().map(|(index, height)| (index as u16, 3_000, *height)).collect();
+            let rows = fill_all(&para, &styles, FillOptions { inline: &inline, ..Default::default() });
+            assert_eq!(rows.len(), 1);
+            rows[0].metrics().line_spacing
+        };
+        assert_eq!(spacing(160.0, &[500]), spacing(160.0, &[]));
+        for heights in [&[10_000][..], &[10_000, 1_000], &[1_000, 10_000]] {
+            assert_eq!((spacing(160.0, heights), spacing(80.0, heights)), (6_000, -2_000), "{heights:?}");
+        }
+    }
+
+    // 줄 꼬리에 못 오는 글자. ASCII 큰따옴표는 한글 앞에서 갈릴 수 있고, 방향이 있는 여는 따옴표는 못 갈린다.
+    #[test]
+    fn an_opening_mark_never_ends_a_line() {
+        let styles = styles(ResolvedParaStyle::default());
+        let stays = |ch: char| tail_forbidden(&styles, u32::from(ch));
+        assert!(['(', '[', '$', '\u{20A9}', '\u{201C}', '\u{300C}'].into_iter().all(stays));
+        assert!(!['가', 'A', '"'].into_iter().any(stays));
     }
 
     fn starts(rows: &[PhysicalRow]) -> Vec<u32> {

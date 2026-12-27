@@ -4,16 +4,6 @@ use crate::model::paragraph::Paragraph;
 use crate::model::style::LineSpacingType;
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit, DEFAULT_DPI};
 
-pub(super) fn refresh(
-    composed: &mut ComposedParagraph,
-    source: &Paragraph,
-    styles: &ResolvedStyleSet,
-) {
-    match refresh_with_storage(composed, source, styles, &crate::storage::Unbounded) {
-        Ok(()) => (),
-        Err(never) => match never {},
-    }
-}
 pub(super) fn refresh_with_storage<S: crate::storage::Storage>(
     composed: &mut ComposedParagraph,
     source: &Paragraph,

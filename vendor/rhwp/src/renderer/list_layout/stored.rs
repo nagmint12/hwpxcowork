@@ -22,7 +22,7 @@ pub(crate) fn same_spans(carved: &[(Hu, Hu)], line: &[Span]) -> bool {
     carved.len() == line.len() && carved.iter().zip(line).all(|(a, b)| *a == (b.x, b.w))
 }
 
-/// 글을 고친 문단의 `Paragraph::file_rows` 를 한/글이 새로 짓기 시작하는 줄까지 더 줄인다(598B60 의 뒷부분). 편집이 적은 값은 고친 줄의 앞 줄
+/// 글을 고친 문단의 `Paragraph::file_rows` 를 한/글이 새로 짓기 시작하는 줄까지 더 줄인다. 편집이 적은 값은 고친 줄의 앞 줄
 /// 까지인데, 그 줄이 세 글자 자리 이하이고 첫 글자가 줄 꼬리에 못 오거나 둘째 글자가 줄 머리에 못 오면 앞 줄에 붙을 수 있어 한 줄씩 더 앞에서
 /// 시작한다(한/글 2022 실측 `v7_short`, 본문·칸 20번). 줄을 새로 짓기 **전에** 부른다.
 pub(crate) fn settle_file_rows(p: &mut Paragraph, styles: &ResolvedStyleSet) {

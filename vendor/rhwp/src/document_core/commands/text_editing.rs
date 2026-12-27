@@ -554,23 +554,6 @@ fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<i64> {
     )
 }
 
-/// focused page-tree patch가 사용하는 LineSeg identity가 동일한지 확인한다.
-///
-/// HWPX suffix edit은 저장 prefix를 보존할 수 있어도 마지막 줄의 `text_start`만 이동할
-/// 수 있다. 줄 수·높이는 그대로라 `cellFlowChanged=false`가 맞지만 cache patch에는 같은
-/// line signature가 필요하다 (#3137). 첫 HWPX edit의 metric/tag 정규화는 full reflow
-/// fallback이므로 이 helper에서는 start 외의 identity만 비교한다.
-fn line_seg_metrics_match_ignoring_text_start(left: &LineSeg, right: &LineSeg) -> bool {
-    left.vertical_pos == right.vertical_pos
-        && left.line_height == right.line_height
-        && left.text_height == right.text_height
-        && left.baseline_distance == right.baseline_distance
-        && left.line_spacing == right.line_spacing
-        && left.column_start == right.column_start
-        && left.segment_width == right.segment_width
-        && left.tag == right.tag
-}
-
 /// [#3137] focused geometry/page patch가 허용되는 실제 flat table cell인지 확인한다.
 ///
 /// 공용 cell edit API는 표 캡션, 글상자, 그림 캡션도 다루지만 Stage 3/4 fast path의
@@ -3417,82 +3400,10 @@ impl DocumentCore {
                 if let Some(cell_para) = cell_para {
                     // [hwpx-cowork] 2026-12-23 편집 뒤에도 저장 줄로 남는 앞줄 수(새 표 조판만 읽는다). 줄을 새로 짓기 전에 정한다.
                     crate::renderer::list_layout::settle_file_rows(cell_para, styles);
-                    let file_rows = cell_para.file_rows;
-                    if let Some(edit_char_offset) = edit_char_offset {
-                        // 저장 LINE_SEG와 token boundary가 맞는 HWP/HWPX 문단은 한컴의
-                        // 증분 편집처럼 앞선 줄을 그대로 둔다. helper가 prefix가 유효하지
-                        // 않으면 전체 reflow로 폴백하므로 source format만으로 HWPX의
-                        // 권위 LineSeg를 버리면 안 된다 (#2185, #2214).
-                        let stored_line_count = cell_para.line_segs.len();
-                        let stored_line_segs = cell_para.line_segs.clone();
-                        // 실제 paragraph를 먼저 full reflow하면 flow가 그대로인 tail edit도
-                        // line-start/signature가 바뀌어 focused page-tree patch가 불가능해진다
-                        // (#3137). 편집된 text와 기존 LineSeg를 함께 복제해 후보만 계산한다.
-                        let mut hwpx_full_reflow_candidate =
-                            matches!(self.source_format, crate::parser::FileFormat::Hwpx)
-                                .then(|| cell_para.clone());
-                        // 셀 내용 상자 — 열이 없으므로 미스냅 (아래 셀 경로 모두 동일).
-                        let preserved_prefix =
-                            crate::renderer::composer::reflow_line_segs_after_cell_text_edit(
-                                cell_para,
-                                paragraph_box.clone(),
-                                &styles,
-                                self.dpi,
-                                edit_char_offset,
-                            );
-                        // HWPX adapter 문서는 유효한 저장 prefix를 유지한다. 다만 suffix
-                        // helper가 줄 수를 바꾸지 않고 *마지막 focused line*의 start만
-                        // 이동시킬 수 있다. metric/tag도 달라진 첫 edit는 helper 결과를
-                        // 유지해 cache patch가 exact fallback하도록 둔다 (#2185/#3137).
-                        // 마지막 start만 달라지거나 helper의 줄 수가 달라진 경우에만
-                        // full-reflow 후보로 한컴 boundary를 판정한다. 후보 줄 수가
-                        // 불변이면 저장 LineSeg를 복원하고, 줄 수가 달라질 때만 후보
-                        // 전체를 적용한다 (#3137/#2214/#2424).
-                        let hwpx_line_count_changed =
-                            cell_para.line_segs.len() != stored_line_count;
-                        let hwpx_tail_text_start_only_changed =
-                            matches!(self.source_format, crate::parser::FileFormat::Hwpx)
-                                && preserved_prefix
-                                && stored_line_segs
-                                    .last()
-                                    .as_ref()
-                                    .zip(cell_para.line_segs.last())
-                                    .is_some_and(|(stored, current)| {
-                                        stored.text_start != current.text_start
-                                            && line_seg_metrics_match_ignoring_text_start(
-                                                stored, current,
-                                            )
-                                    });
-                        if matches!(self.source_format, crate::parser::FileFormat::Hwpx)
-                            && preserved_prefix
-                            && (hwpx_line_count_changed || hwpx_tail_text_start_only_changed)
-                        {
-                            if let Some(mut candidate) = hwpx_full_reflow_candidate.take() {
-                                reflow_line_segs(
-                                    &mut candidate,
-                                    paragraph_box.clone(),
-                                    &styles,
-                                    self.dpi,
-                                );
-                                if candidate.line_segs.len() != stored_line_count {
-                                    cell_para.line_segs = candidate.line_segs;
-                                    cell_para.file_rows = candidate.file_rows;
-                                } else {
-                                    // 고치기 전 줄을 그대로 되돌려 놓는다 — 모두 파일의 줄이지만 고친 자리 뒤의 시작 글자는 낡았다.
-                                    cell_para.line_segs = stored_line_segs;
-                                    cell_para.file_rows = file_rows;
-                                }
-                            }
-                        }
+                    if edit_char_offset.is_some() {
+                        crate::renderer::composer::reflow_line_segs_after_text_edit(cell_para, paragraph_box.clone(), &styles, self.dpi);
                     } else {
-                        if split_stale_cell_reflow {
-                            crate::renderer::composer::reflow_line_segs_after_cell_split(
-                                cell_para,
-                                paragraph_box.clone(),
-                                &styles,
-                                self.dpi,
-                            );
-                        } else if let Some(memo) = memo {
+                        if let Some(memo) = memo.filter(|_| !split_stale_cell_reflow) {
                             memo.reflow(cell_para, (cell_width, pad_left, pad_right), paragraph_box, styles, self.dpi);
                         } else {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
@@ -8902,9 +8813,8 @@ mod tests {
             assert_eq!(para.file_rows, Some(2), "{format:?}");
             let height = |i: usize| (para.line_segs[i].text_start, para.line_segs[i].line_height);
             assert_eq!([0, 1].map(height), [0, 1].map(|i| (stored[i].text_start, stored[i].line_height)));
-            // 되돌려 놓은 줄이면 뒤 줄의 시작이 넣은 글자만큼 밀린 채다.
-            let stale = para.line_segs[4].text_start == stored[4].text_start + 1;
-            assert_eq!(stale, format == crate::parser::FileFormat::Hwpx, "{format:?}");
+            // 뒤 줄은 어느 꼴이든 새로 나눈다 — 넣은 글자만큼 시작만 민 저장 줄이 남지 않는다.
+            assert_eq!(para.line_segs[4].text_start, stored[4].text_start, "{format:?}");
 
             core.split_paragraph_in_cell_native(0, p, c, 0, 0, at, None).unwrap();
             for cell_para in [0, 1] {

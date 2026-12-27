@@ -312,6 +312,32 @@ pub(crate) fn expand_numbering_format(
     result
 }
 
+/// [hwpx-cowork] 2026-12-27 번호 꼴의 예약 칸(반각 수). 번호는 그 값의 자릿수와 상관없이 한 글자로 세고(아라비아 숫자·영문자는 반각,
+/// 로마 숫자·가나다·원 숫자 등은 전각), 나머지 글자는 라틴이면 반각, 아니면 전각이다. 한/글 2022 시험지 `numf` 68사례(번호 모양 17 × 값 1·2·12, 글자 17꼴)와
+/// `numw`(`10.` = `1.` = 1em, `III` = 1em)가 모두 이 셈이다.
+pub(crate) fn numbering_reference_half_ems(format_str: &str, numbering: &Numbering, current_level: usize) -> u16 {
+    let levels = current_level.min(NUMBERING_LEVELS - 1) as u16 + 1;
+    let mut halves = 0u16;
+    let mut chars = format_str.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let code = (ch == '^').then(|| chars.next_if(|next| matches!(next, '0'..=':' | 'n' | 'N')));
+        halves = halves.saturating_add(match code {
+            Some(Some('n')) => levels * 2 - 1,
+            Some(Some('N')) => levels * 2,
+            Some(Some(digit)) => {
+                let number = (digit as usize - '0' as usize).checked_sub(1).and_then(|level| numbering.heads.get(level));
+                match number.map_or(NumFmt::Digit, |head| numbering_format_to_number_format(head.number_format)) {
+                    NumFmt::Digit | NumFmt::LatinUpper | NumFmt::LatinLower => 1,
+                    _ => 2,
+                }
+            }
+            Some(None) => 0,
+            None => 1 + u16::from(u32::from(ch) >= 0x100),
+        });
+    }
+    halves
+}
+
 /// HWP 표 41 번호 형식 코드 → NumberFormat 변환
 pub(crate) fn numbering_format_to_number_format(code: u8) -> NumFmt {
     // [hwpx-cowork] 표 41 전부(원 영문·원 가나다·원 자모·원 한자·갑을병 …) — 종전에는 1~5·8·10·12·13 밖을
@@ -623,6 +649,28 @@ mod tests {
             data: vec![].into(),
             extension: ext.to_string(),
         }
+    }
+
+    /// 번호 머리의 예약 칸(반각 수) — 한/글 2022 시험지 `numf`·`numw` 의 PDF 에서 잰 본문 첫 글자 자리(20pt: 999 = 1, 2006 = 2, 3002 = 3, 3997 = 4, 5005 = 5).
+    #[test]
+    fn a_number_reserves_one_letter_whatever_its_digits() {
+        let halves = |format: &str, code: u8| {
+            let mut numbering = crate::model::style::Numbering::default();
+            numbering.heads[0].number_format = code;
+            super::numbering_reference_half_ems(format, &numbering, 0)
+        };
+        // 아라비아 숫자와 영문자는 반각, 원 숫자부터 갑을병(甲乙丙)까지는 전각.
+        assert_eq!([0, 4, 5].map(|code| halves("^1", code)), [1; 3]);
+        for code in [1, 2, 3].into_iter().chain(6..=16) {
+            assert_eq!(halves("^1", code), 2, "번호 모양 {code}");
+        }
+        for (format, want) in [
+            ("", 0), ("^1.", 2), ("^1)", 2), ("^1 ", 2), ("^1·", 2), ("A^1", 2), ("^1:", 2), ("§^1", 2), ("^1~", 2), ("^1^1", 2),
+            ("-^1-", 3), ("[^1]", 3), ("○^1", 3), ("α^1", 3), ("^1、", 3), ("－^1", 3), ("IV^1", 3), ("가 ^1", 4), ("제^1장", 5),
+        ] {
+            assert_eq!(halves(format, 0), want, "{format:?}");
+        }
+        assert_eq!((halves("(^1)", 8), halves("^1.", 8), halves("^1.", 2)), (4, 3, 3));
     }
 
     /// bin_data_id=0 은 항상 None

@@ -8,7 +8,7 @@ use crate::model::paragraph::LineSeg;
 use crate::model::table::Table;
 use crate::renderer::composer::build_line::control_marks;
 use crate::renderer::composer::inline_picture_ascent_ratio;
-use crate::renderer::inline_flow::object_rows::{table_boxes, TableBox};
+use crate::renderer::inline_flow::object_rows::{relative_boxes, table_boxes, TableBox};
 
 /// 그리는 동안만 줄 그리기에 보인다.
 pub(in crate::renderer::layout) struct BodySeatsScope<'a>(&'a LayoutEngine);
@@ -19,8 +19,13 @@ impl Drop for BodySeatsScope<'_> {
 }
 
 impl LayoutEngine {
-    pub(in crate::renderer::layout) fn body_table_boxes(&self, para_index: usize, para: &Paragraph, styles: &ResolvedStyleSet, measured: &[MeasuredTable]) -> Vec<TableBox> {
-        table_boxes((para_index, para), styles, measured, self.dpi)
+    pub(in crate::renderer::layout) fn body_table_boxes(&self, para_index: usize, para: &Paragraph, styles: &ResolvedStyleSet, measured: &[MeasuredTable], column: &LayoutRect) -> Vec<TableBox> {
+        let mut boxes = table_boxes((para_index, para), styles, measured, self.dpi);
+        let (_, _, width, height) = self.current_body_area.get();
+        let body = if width > 0.0 && height > 0.0 { (width, height) } else { (column.width, column.height) };
+        let paper = (self.current_paper_width.get().max(column.width), self.current_page_height.get().max(column.height));
+        boxes.extend(relative_boxes(para, styles, (column.width, body, paper), self.dpi));
+        boxes
     }
 
     /// `own`(그릴 사본, 줄은 이미 `rows`)의 글자처럼 표를 껍데기로 바꾸고, 개체마다 든 줄과 표의 차지 폭을 낸다. 구성은 폭과 높이로 '제 줄을 갖는 표'를 가려 줄을 더 나누므로 껍데기의 크기는 1 이다.

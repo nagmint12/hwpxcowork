@@ -1397,14 +1397,14 @@ impl DocumentCore {
                                 start_line,
                                 ..
                             } => {
-                                let ts = self
-                                    .document
-                                    .sections
-                                    .get(sec_idx)
-                                    .and_then(|s| s.paragraphs.get(*para_index))
-                                    .and_then(|p| p.line_segs.get(*start_line))
-                                    .map(|seg| seg.text_start as usize)
-                                    .unwrap_or(0);
+                                // [hwpx-cowork] 2026-12-28 줄 번호는 그 단의 줄 계획이 센 것이다.
+                                let plan = col.inline_flow_plans.get(para_index).and_then(|plan| plan.text_rows.as_deref());
+                                let stored = || {
+                                    let para = self.document.sections.get(sec_idx).and_then(|s| s.paragraphs.get(*para_index));
+                                    para.map(|para| para.line_segs.as_slice())
+                                };
+                                let rows = plan.or_else(stored).unwrap_or_default();
+                                let ts = rows.get(*start_line).map_or(0, |row| row.text_start as usize);
                                 found = Some((*para_index, ts));
                                 break 'items;
                             }

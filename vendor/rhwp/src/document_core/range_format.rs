@@ -1009,8 +1009,7 @@ impl DocumentCore {
             self.dpi,
             self.render_normalization.overlay.clone(),
         )
-        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-        .with_paragraph_format_memo(Some(self.paragraph_format_memo.clone()));
+        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
         let breaks = Default::default();
         let input = SectionTypesetInput {
             paragraphs,
@@ -1180,35 +1179,6 @@ impl DocumentCore {
             })
         });
         if let Some(local) = page {
-            // [hwpx-cowork] 명시적 쪽나눔이 없어도 이 문단은 당시 단 너비·제외 영역을
-            // 가진다. 현재 글과 개체로 다시 짜 오래된 문자열 범위가 새 글을 자르지 않게 한다.
-            let source = &self.document.sections[section];
-            let _tabs = self
-                .styles
-                .section_tab_scope(source.section_def.default_tab_spacing, self.dpi);
-            let _split = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
-            let tables = self
-                .measured_tables
-                .get(section)
-                .map_or(&[][..], |tables| tables.as_slice());
-            for col in &mut self.pagination[section].pages[local].column_contents {
-                if let Some(plan) = col.inline_flow_plans.get_mut(&paragraph) {
-                    if let Some(current) = crate::renderer::typeset::replay_inline_owner(
-                        plan,
-                        &source.paragraphs[paragraph],
-                        paragraph,
-                        &self.styles,
-                        tables,
-                        self.dpi,
-                    ) {
-                        for item in &current.floating_shapes {
-                            col.paragraph_float_placements
-                                .insert((paragraph, item.control), item.placement);
-                        }
-                        *plan = current;
-                    }
-                }
-            }
             let base: usize = self.pagination[..section]
                 .iter()
                 .map(|r| r.pages.len())

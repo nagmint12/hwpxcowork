@@ -29,21 +29,6 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
 
 impl DocumentCore {
-    /// [hwpx-cowork] 2026-11-04 글상자 안 문단의 저장 줄(lineseg)을 버린다 — 한/글 2022 는 HWPX 를 열 때
-    /// 글상자(drawText) 안 저장 줄을 믿지 않고 다시 조판한다(변수 검정 글상자 b156~b161·b164·c186·c187·h201:
-    /// 줄 1개만·6줄·vertpos 5000·줄 높이 4000·폭 40000 으로 바꿔도 한/글은 같은 2줄로 그리고 재저장 때 고쳐 적음).
-    /// 엔진은 그 값을 그대로 써서 글이 잘리거나 늘어났다. 저장 줄 없는 글상자(생성 문서)와 같은 경로(그릴 때
-    /// 조판)로 보낸다. 세로쓰기 글상자는 규칙을 재지 않았으므로 그대로 둔다.
-    #[allow(dead_code)] // 아직 켜지 않음 — document.rs 의 주석(실문서A 표지 글상자) 참고
-    pub(crate) fn drop_textbox_stored_linesegs(document: &mut Document) {
-        for section in &mut document.sections {
-            drop_tb_segs_in_paragraphs(&mut section.paragraphs, false);
-            for master in &mut section.section_def.master_pages {
-                drop_tb_segs_in_paragraphs(&mut master.paragraphs, false);
-            }
-        }
-    }
-
     /// 문서의 모든 글상자(본문·표 칸·머리말·꼬리말·각주·미주·바탕쪽·글상자 안)에 자동 늘림을 적용한다.
     ///
     /// [hwpx-cowork] 2026-12-26 표가 든 글상자의 높이는 새 고리로 짠 목록의 사용 높이에서 낸다 — 적힌 높이보다 자란 표를 세고, 그리기와
@@ -142,43 +127,6 @@ fn grow_in_paragraphs(paragraphs: &mut [Paragraph], styles: &ResolvedStyleSet, d
                 _ => {}
             }
         }
-    }
-}
-
-/// `inside_tb` = 이 문단들이 글상자 안 문단인가(그러면 저장 줄을 비운다).
-fn drop_tb_segs_in_paragraphs(paragraphs: &mut [Paragraph], inside_tb: bool) {
-    for para in paragraphs {
-        if inside_tb {
-            para.line_segs.clear();
-        }
-        for ctrl in &mut para.controls {
-            match ctrl {
-                Control::Shape(shape) => drop_tb_segs_in_shape(shape.as_mut()),
-                Control::Table(table) => {
-                    for cell in &mut table.cells {
-                        drop_tb_segs_in_paragraphs(&mut cell.paragraphs, false);
-                    }
-                }
-                Control::Header(h) => drop_tb_segs_in_paragraphs(&mut h.paragraphs, false),
-                Control::Footer(f) => drop_tb_segs_in_paragraphs(&mut f.paragraphs, false),
-                Control::Footnote(n) => drop_tb_segs_in_paragraphs(&mut n.paragraphs, false),
-                Control::Endnote(n) => drop_tb_segs_in_paragraphs(&mut n.paragraphs, false),
-                _ => {}
-            }
-        }
-    }
-}
-
-fn drop_tb_segs_in_shape(shape: &mut ShapeObject) {
-    if let ShapeObject::Group(g) = shape {
-        for child in &mut g.children {
-            drop_tb_segs_in_shape(child);
-        }
-        return;
-    }
-    if let Some(tb) = shape.drawing_mut().and_then(|d| d.text_box.as_mut()) {
-        let vertical = tb.list_attr & 0x07 != 0 || tb.vertical_all;
-        drop_tb_segs_in_paragraphs(&mut tb.paragraphs, !vertical);
     }
 }
 
@@ -456,6 +404,32 @@ mod tests {
             }
         }
         panic!("글상자 없음");
+    }
+
+    /// 한/글은 글상자의 저장 줄을 버리고 다시 짓는다(공개 편람: 두 줄로 저장된 `검토 의견` 이 한 줄에 들어 4,066 으로 자랐던 상자가 적힌 2,400 으로 돌아온다).
+    #[test]
+    fn stored_rows_do_not_grow_a_textbox_whose_text_fits() {
+        let mut doc =
+            DocumentCore::from_bytes(include_bytes!("../../../samples/hwpx/textbox_autogrow_overflow.hwpx")).unwrap();
+        let (pi, ci, ..) = textbox(&doc);
+        let (styles, dpi) = (doc.styles.clone(), doc.dpi);
+        let mut document = doc.document().clone();
+        let Control::Shape(shape) = &mut document.sections[0].paragraphs[pi].controls[ci] else { panic!() };
+        let ShapeObject::Rectangle(rect) = shape.as_mut() else { panic!() };
+        let own = &mut rect.drawing.text_box.as_mut().unwrap().paragraphs;
+        own.truncate(1);
+        own[0].text = own[0].text.chars().take(5).collect();
+        own[0].char_offsets.truncate(5);
+        own[0].char_count = 6;
+        let row = |at: u32| crate::model::paragraph::LineSeg {
+            text_start: at.min(4), vertical_pos: at as i32 * 2_250, line_height: 1_250, text_height: 1_250, baseline_distance: 1_063, line_spacing: 1_000,
+            segment_width: 9_532, tag: 0x0006_0000, ..Default::default()
+        };
+        own[0].line_segs = (0..9).map(row).collect();
+        DocumentCore::grow_overflowing_textboxes(&mut document, &styles, dpi, None);
+        doc.document = document;
+        let (_, _, h, base) = textbox(&doc);
+        assert_eq!((h, base), (6000, None));
     }
 
     #[test]

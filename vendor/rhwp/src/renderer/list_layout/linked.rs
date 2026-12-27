@@ -126,9 +126,7 @@ fn lay_chain(cx: &ListCx<'_>, chain: &[(Spot, &RectangleShape)]) -> Option<Vec<(
     Some(shares)
 }
 
-/// 글상자 목록 한 조각. 한/글은 글상자의 저장 줄을 늘 버리고 다시 짓지만, 고치지 않은 파일의 줄은 한/글이 이 폭으로 지은 그 줄이다. 표가 없는 글이면 우리가 잰 글자 폭보다 그것을
-/// 믿는다(폭이 다른 줄 — 다른 상자에 있던 줄 — 부터는 새로 짓는다). 표가 든 목록은 글상자의 다른 표와 같이 늘 새로 짓는다.
+/// 글상자 목록 한 조각. 한/글은 글상자의 저장 줄을 늘 버리고 다시 짓는다(공개 편람 구역 10 문단 26: 두 줄로 저장된 글이 한 줄에 들어, 4,066 으로 자랐던 상자가 적힌 높이 2,400 으로 돌아온다).
 pub(super) fn lay_box_lines(cx: &ListCx<'_>, paragraphs: &[Paragraph], host: ListHost, carry: Option<&ListCarry>) -> Result<ListOut, Halt> {
-    let tables = paragraphs.iter().flat_map(|p| &p.controls).any(|control| matches!(control, Control::Table(_)));
-    layout_paragraphs_from(cx, paragraphs, host, !tables, carry)
+    layout_paragraphs_from(cx, paragraphs, host, false, carry)
 }

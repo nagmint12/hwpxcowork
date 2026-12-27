@@ -52,17 +52,12 @@ pub(crate) fn char_at(para: &Paragraph, utf16: u32) -> usize {
     para.char_offsets.partition_point(|offset| *offset < utf16)
 }
 
-/// 글자 번호 → 원시 글자 자리.
-pub(crate) fn utf16_at(para: &Paragraph, index: usize) -> u32 {
-    let end = || para.char_count.saturating_sub(1);
-    para.char_offsets.get(index).copied().unwrap_or_else(|| if para.char_offsets.is_empty() { index as u32 } else { end() })
-}
-
-/// 저장 줄이 한/글 자신의 줄이고, 이 문단이 저장 줄을 문단째 버리는 꼴(번호·개요 머리 7.1 의 4, 부호 한가운데에서 시작하는 줄 7.1 의 2)이 아닌가.
+/// 저장 줄이 한/글 자신의 줄이고(2024 방식에서 폭이 달라지는 글자가 든 줄은 아니다), 이 문단이 저장 줄을 문단째 버리는 꼴(번호·개요 머리 7.1 의 4, 부호 한가운데에서 시작하는 줄 7.1 의 2)이 아닌가.
 pub(crate) fn takes_stored_rows(para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
     use crate::model::style::HeadType;
     let head = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(HeadType::None, |style| style.head_type);
     stored_float_host_lines_valid(para)
+        && !crate::renderer::missing_glyph_policy::body_partition_needs_reflow(para, styles)
         && !matches!(head, HeadType::Number | HeadType::Outline)
         && !crate::renderer::list_layout::broken_starts(para, para.file_segment_count().min(para.line_segs.len()))
 }
@@ -93,7 +88,7 @@ pub(super) fn fill<S: crate::storage::Storage>(
             Admitted::Until(taken, next) => (rows, start) = (taken, next),
         }
     }
-    let made = if object_rows::holds_objects(para) {
+    let made = {
         // [hwpx-cowork] 2026-12-26 글자처럼 개체가 든 줄은 목록 채움 하나로 짓는다 — 본문 채움은 표를 앞뒤 빈칸과 한 덩이로 끊는다. 이 채움이 공개 문서의 그런 문단에서 한/글과 같은 줄을 짓는다
         // (저장 줄 있음 491/493 · 지움 357/357). 11단계의 섞인 문단도, 6종 표 옆의 문단도 같다.
         object_rows::fill(para, frame, styles, dpi, (start, start == 0 && rows.is_empty()), tables).map(|mut made| {
@@ -104,10 +99,6 @@ pub(super) fn fill<S: crate::storage::Storage>(
             }
             made
         })
-    } else {
-        let made = build_line::fill_record_rows(para, frame, styles, dpi, char_at(para, start), storage)?;
-        frame.stopped_at = frame.stopped_at.map(|at| utf16_at(para, at) as usize);
-        made
     };
     let Some(made) = made else { return Ok(None) };
     storage.extend(&mut rows, made)?;
@@ -211,7 +202,7 @@ pub(crate) fn rebuild_from<S: crate::storage::Storage>(
     from: RowsFrom,
     storage: &S,
 ) -> Result<bool, S::Error> {
-    let Some(style) = styles.para_styles.get(usize::from(para.para_shape_id)) else { return Ok(false) };
+    let style = styles.para_style(para);
     let dpi = site.dpi;
     let before = plan.text_spacing_before.unwrap_or(style.spacing_before);
     let rule = LineGridRule::for_paragraph(site.line_grid, styles.flow_options, Some(style));
@@ -231,25 +222,51 @@ pub(crate) fn rebuild_from<S: crate::storage::Storage>(
                 let last = &kept[last];
                 last.vertical_pos.saturating_add(last.standing_height()).saturating_add(last.line_spacing)
             });
-            (plan.start, end)
+            // [hwpx-cowork] 2026-12-27 개체를 놓은 뒤 같은 줄을 다시 깎는 것이라 앞 개체에 이미 밀린 그 줄의 자리에서 시작한다. 앞 줄 끝으로 돌아가면 빈 앵커 줄이
+            // 제 표만 보고 앞 그림 위에 남았다(공개 문서 `issue10204` 문단 162: 한/글 2,678 ↔ 1,998).
+            (plan.start, kept.get(row).map_or(end, |now| now.vertical_pos.max(end)))
         }
     };
     let dx = px_to_hwpunit(site.column.x, dpi);
-    let dy = px_to_hwpunit(site.column.y + start + before + HAIR_PX, dpi);
-    let mut shifted = storage.collect(site.exclusions.iter().cloned())?;
-    for e in &mut shifted {
-        e.horizontal = e.horizontal.start.saturating_sub(dx)..e.horizontal.end.saturating_sub(dx);
-        e.vertical = e.vertical.start.saturating_sub(dy)..e.vertical.end.saturating_sub(dy);
+    // `clear` = 첫 줄이 이미 피하기를 마친 높이(HU). 그만큼 배제의 윗부분을 걷는다.
+    let build = |before: f64, clear: Option<i32>| -> Result<Option<(Vec<LineSeg>, LayoutFrame)>, S::Error> {
+        let dy = px_to_hwpunit(site.column.y + start + before + HAIR_PX, dpi);
+        let mut shifted = storage.collect(site.exclusions.iter().cloned())?;
+        for e in &mut shifted {
+            e.horizontal = e.horizontal.start.saturating_sub(dx)..e.horizontal.end.saturating_sub(dx);
+            e.vertical = e.vertical.start.saturating_sub(dy)..e.vertical.end.saturating_sub(dy);
+            if let Some(clear) = clear.filter(|clear| e.vertical.start < *clear) {
+                e.vertical.start = clear.min(e.vertical.end);
+            }
+        }
+        let mut frame = paragraph_box.frame_with(top, shifted);
+        frame.empty_anchor_exclusion = site.anchor.filter(|_| row == 0);
+        frame.counts_float_codes = true;
+        frame.line_grid = grid;
+        frame.next_y_grid = if rule.base_on_grid { 0 } else { rule.grid.max(0) };
+        if styles.flow_options.min_column_1mm {
+            frame.minimum_width = 283;
+        }
+        Ok(fill(para, &mut frame, styles, dpi, from.utf16, (site.stored, site.tables), storage)?.map(|made| (made, frame)))
+    };
+    // [hwpx-cowork] 2026-12-27 앞 간격을 개체 아래에 더하는 호환 문단은 다시 지을 때도 앞 간격 없는 자리로 한 번만 피한다 — [`plan`] 의 첫 짓기와 같은 규칙이다
+    // (한/글 2022 시험지 `compatanwh` anchor-0-700-*: 앵커 줄 2,203 은 2,902 에서 시작하는 그림 위에 선다. 700 을 먼저 더하면 1HU 걸려 그림 아래로 갔다).
+    let beneath = row == 0
+        && from.utf16 == 0
+        && styles.flow_options.prev_spacing_beneath
+        && style.spacing_before > 0.0
+        && (rule.grid <= 0 || rule.base_on_grid)
+        && !site.exclusions.is_empty();
+    let probe = if beneath { build(0.0, None)? } else { None };
+    let (before, clear) = match probe.as_ref().and_then(|(rows, _)| rows.first()) {
+        Some(first) if first.vertical_pos > 0 => (hwpunit_to_px(first.vertical_pos, dpi) + style.spacing_before, None),
+        Some(first) => (style.spacing_before, Some(first.line_height.max(0))),
+        None => (before, None),
+    };
+    let Some((made, frame)) = build(before, clear)? else { return Ok(false) };
+    if beneath {
+        plan.text_spacing_before = Some(before);
     }
-    let mut frame = paragraph_box.frame_with(top, shifted);
-    frame.empty_anchor_exclusion = site.anchor.filter(|_| row == 0);
-    frame.counts_float_codes = true;
-    frame.line_grid = grid;
-    frame.next_y_grid = if rule.base_on_grid { 0 } else { rule.grid.max(0) };
-    if styles.flow_options.min_column_1mm {
-        frame.minimum_width = 283;
-    }
-    let Some(made) = fill(para, &mut frame, styles, dpi, from.utf16, (site.stored, site.tables), storage)? else { return Ok(false) };
     let (extras, bodies) = match grid {
         Some(_) => (frame.project_top_extras(), frame.project_bodies()),
         None => (Vec::new(), Vec::new()),
@@ -274,7 +291,6 @@ pub(crate) fn rebuild_from<S: crate::storage::Storage>(
     };
     plan.start = start;
     plan.end = start + before + hwpunit_to_px(frame.top, dpi) + spacing_after;
-    plan.next_row_top = plan.end;
     plan.text_rows = Some(rows);
     plan.stopped_at = frame.stopped_at;
     plan.seats_objects = object_rows::holds_objects(para);

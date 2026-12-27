@@ -39,18 +39,9 @@ pub(crate) struct InteractiveLayout {
     pub(crate) reshaped: std::collections::HashSet<usize>,
     /// 그 가운데 화면이 요청해 임시로 짠 쪽.
     pub(super) reshaped_pages: std::collections::HashSet<u32>,
-    pub(super) stored_rows:
-        Option<crate::renderer::render_normalization::stored_word_tail::StoredBodyRowsJob>,
-    pub(super) ready_rows: Option<(usize, Option<Vec<crate::model::paragraph::Paragraph>>)>,
 }
 
 impl InteractiveLayout {
-    /// 구역 전체를 다시 재거나 저장 줄을 다시 투영하는 일을 한 걸음에 끝내지 않고 나눠 한다. 종전에는 글자 크기처럼 줄이 바뀐
-    /// 서식만 나눴다 — 정렬 뒤의 마무리가 4만 7천 문단 구역에서 한 번에 3~4초를 썼다.
-    pub(crate) fn slices_whole_section(&self, paragraphs: usize) -> bool {
-        self.advancing && (!self.formatted_rows.is_empty() || paragraphs > 256)
-    }
-
     /// 원문에 다 적용된 작업이면 하던 조판을 버리고 `true`. 아직 원문에 펼치지 않은 범위 서식이 있으면 버릴 수 없다.
     pub(super) fn abandon_for_structure(&mut self) -> bool {
         if !self.ranges.is_empty() || self.format_cursor.is_some() || self.range_numbering_dirty {
@@ -91,12 +82,20 @@ impl DocumentCore {
         self.interactive_layout.pending
     }
 
-    // [hwpx-cowork] 표 범위 서식·행 창은 본문 재조판 플래그와 독립적으로 남는다.
-    // 내보내기 직전에 같은 유휴 조판을 완주해 미방문 칸도 현재 서식과 줄 정보로 저장한다.
+    /// [hwpx-cowork] 2026-12-27 저장 사본을 만들기 전의 준비. 저장에는 조판이 필요 없다 — 미뤄 둔 범위 서식(본문·표 칸)만 원문에 적는다.
+    ///
+    /// 종전에는 남은 조판을 모두 끝냈다(`flush_typeset_tail`): 1,002쪽 문서 앞쪽에 글을 치면 저장이 뒤 1,000쪽의 쪽 나눔(약 5초)을 기다렸다.
+    /// 그 대기는 엔진이 파일의 줄 세로 자리를 읽어 쪽을 정하던 때(2026-11-20)의 것이다. 지금은 엔진도 한/글 2022 도 그 값을 읽지 않고 앞에서부터
+    /// 다시 센다(`file_seats.rs`). 표·그림·각주 번호도 한/글이 열 때 다시 매긴다(2026-12-27 실측: 번호를 77 로 적은 파일 → 1, 2 로 열림), 글상자의
+    /// 늘어난 높이는 지정 높이로 되살려 적는다. 저장기는 쪽 나눔이 밀린 구역의 줄을 앞 줄에 이어 적는다(`placed_lines.rs`).
+    /// 범위 서식은 보이는 쪽부터 적고 나머지를 미뤄 두므로(`ranges`) 저장 전에 원문에 다 적어야 한다 — 그것은 조판 없이 된다(`finish_range_source`).
     pub(crate) fn finish_interactive_layout_for_export(&mut self) {
-        if self.typeset_tail_pending() {
-            self.flush_typeset_tail();
-        }
+        self.finish_range_source();
+        // 문단 번호 글은 글·서식에서 정해지는 내용이다 — 문서 순서로 세므로 쪽 나눔이 필요 없다. 범위 서식이 번호 모양을 바꿨거나(`range_numbering_dirty`)
+        // 쪽 나눔을 통째로 미룬 편집 뒤에는 쪽 나눔 머리가 아직 다시 세지 않았다. 확장 수준(개요·번호 8~10) 문단은 이 글이 파일에 실리므로
+        // (`serializer/hwpx/section.rs`) 저장 전에 맞춘다. 글이 달라진 문단은 다시 재도록 표시되고 남은 조판이 이어받는다.
+        self.interactive_layout.range_numbering_dirty = false;
+        self.refresh_numbering_markers();
     }
 
     pub(crate) fn request_interactive_layout(&mut self) {
@@ -138,23 +137,6 @@ impl DocumentCore {
             self.interactive_layout.revision = self.interactive_layout.revision.wrapping_add(1);
             self.interactive_layout.projected_pages.clear();
             self.interactive_layout.reshaped_pages.clear();
-            // [hwpx-cowork] 오래된 원본에서 유도한 줄 투영은 새 편집 세대에 발행하지 않는다.
-            if self
-                .interactive_layout
-                .stored_rows
-                .as_ref()
-                .is_some_and(|job| section <= job.section)
-            {
-                self.interactive_layout.stored_rows = None;
-            }
-            if self
-                .interactive_layout
-                .ready_rows
-                .as_ref()
-                .is_some_and(|(idx, _)| section <= *idx)
-            {
-                self.interactive_layout.ready_rows = None;
-            }
             if self
                 .interactive_layout
                 .section
@@ -172,33 +154,6 @@ impl DocumentCore {
         if self.interactive_layout.format_cursor.is_some()
             && !self.step_format_rows(started, budget_ms)
         {
-            self.interactive_layout.advancing = false;
-            return TypesetTailState::Pending;
-        }
-        if let Some(mut work) = self.interactive_layout.stored_rows.take() {
-            let idx = work.section;
-            let source = &self.document.sections[idx];
-            loop {
-                match work.advance(
-                    &source.paragraphs,
-                    &self.styles,
-                    &source.section_def.page_def,
-                    self.dpi,
-                    &self.stored_rows_memo,
-                ) {
-                    std::task::Poll::Ready(rows) => {
-                        self.interactive_layout.ready_rows = Some((idx, rows));
-                        break;
-                    }
-                    std::task::Poll::Pending
-                        if super::typeset_tail::now_ms() - started >= budget_ms =>
-                    {
-                        self.interactive_layout.stored_rows = Some(work);
-                        break;
-                    }
-                    std::task::Poll::Pending => {}
-                }
-            }
             self.interactive_layout.advancing = false;
             return TypesetTailState::Pending;
         }
@@ -246,9 +201,7 @@ impl DocumentCore {
         }
         self.paginate();
         self.interactive_layout.advancing = false;
-        if self.interactive_layout.section.is_some()
-            || self.interactive_layout.stored_rows.is_some()
-        {
+        if self.interactive_layout.section.is_some() {
             TypesetTailState::Pending
         } else {
             self.interactive_layout.pending = false;

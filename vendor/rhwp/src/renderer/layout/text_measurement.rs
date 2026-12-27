@@ -1280,20 +1280,6 @@ pub(crate) fn verified_source_projection_face(face: &str, bold: bool, italic: bo
             || super::super::installed_font_program_aliases("KoPub돋움체 Light").contains(&face))
 }
 
-pub(crate) fn verified_source_projection_text(
-    face: &str,
-    bold: bool,
-    italic: bool,
-    text: &str,
-) -> bool {
-    verified_source_projection_face(face, bold, italic)
-        && text.chars().all(|ch| {
-            (' '..='~').contains(&ch)
-                || ('가'..='힣').contains(&ch)
-                || super::kopub_symbol_metrics::advance_em(true, false, ch).is_some()
-        })
-}
-
 /// [#7390] `KoPubBatang` 기본 라틴 문자 전진폭. 위와 같은 출처·같은 규약이다.
 static KOPUB_BATANG_LATIN_0: [u16; 95] = [
     312, 312, 312, 573, 573, 745, 789, 312, 312, 312, 419, 648, 312, 503, 312, 468, 573, 573, 573,

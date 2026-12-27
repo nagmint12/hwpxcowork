@@ -232,13 +232,6 @@ fn split_run(run: ComposedTextRun, allowed: &[bool], output: &mut Vec<ComposedTe
     }
 }
 
-/// 원문 리터럴 공백의 출처를 표시 변환 전에 런에 전달한다.
-pub(super) fn preserve_literal_spaces(composed: &mut ComposedParagraph, indices: &[usize]) {
-    match preserve_literal_spaces_with_storage(composed, indices, &crate::storage::Unbounded) {
-        Ok(()) => (),
-        Err(never) => match never {},
-    }
-}
 pub(super) fn preserve_literal_spaces_with_storage<S: crate::storage::Storage>(
     composed: &mut ComposedParagraph,
     indices: &[usize],

@@ -17,11 +17,13 @@ use crate::renderer::page_placement_list::PlacedWrap;
 use crate::renderer::typeset::inline_flow::{ row_top};
 use crate::renderer::typeset::PageBandRecord;
 use super::shared::shown_by_an_item;
-use crate::renderer::list_layout::{layer_table, stacked_object};
+use crate::renderer::list_layout::stacked_object;
 use crate::renderer::typeset::state::record_queue::{KeptPiece, QueuedRecordTable, RecordMark, SeatedPiece};
 
 /// 줄이 하나도 들지 않고 놓을 조각도 없이 단만 넘어가면 멈추는 수.
 const MAX_IDLE_COLUMNS: usize = 8;
+/// 앞 쪽에서 이어진 각주가 채운 단을 잇따라 지나는 수.
+const MAX_COLUMNS_OF_NOTES: usize = 1_024;
 
 /// 본문 흐름과 떨어져 제자리에 서는 표인가 — 제한을 끈 문단 기준, 쪽·종이 기준(글자처럼·글 앞·글 뒤는 아니다).
 pub(in crate::renderer::typeset) fn stays_on_page(control: &Control) -> bool {
@@ -49,9 +51,8 @@ pub(super) fn is_free_kind(measured: &MeasuredTable) -> bool {
 
 /// 대기열에서 한 단에 한 조각만 놓는 표인가. 다단의 자리차지 제한 표는 2·3종처럼 마지막 조각까지 이어 놓는다 — 단 맨 위에서 이어지는 조각 옆에는 줄이 설 수 없다.
 pub(in crate::renderer::typeset) fn steps_by_piece(entry: &QueuedRecordTable) -> bool {
-    let limited_band = matches!(entry.own.host.controls.get(entry.control_index), Some(Control::Table(table))
-        if !free(&table.common) && table.layout_text_wrap() == TextWrap::TopAndBottom);
-    is_free_kind(&entry.own.measured) && !limited_band || waits_in_a_layer(entry)
+    let _ = entry;
+    true
 }
 
 /// 대기열의 글 앞·글 뒤 표인가 — 뒤 글은 이 표를 모른다.
@@ -101,6 +102,8 @@ pub(super) struct LoopHost<'a> {
     pub(super) floats: Vec<Float<'a>>,
     /// 줄에 앉는 표의 차지 상자.
     pub(super) seated: Vec<crate::renderer::inline_flow::object_rows::TableBox>,
+    /// 통단 각주를 다시 채우는 표지 문단인가 — 그 각주는 구역 고리가 싣는다(`section/merged_note_refill.rs`).
+    pub(super) note_marker: bool,
 }
 
 impl<'a> LoopHost<'a> {
@@ -117,37 +120,6 @@ struct RowMark {
 }
 
 impl TypesetEngine {
-    /// 이 문단을 줄 고리로 지을 것인가: 6종 표가 달렸거나, 앞에 놓인 6종 표 옆에서 줄을 짓거나, 3종 표의 앵커 줄이 이 단에 들지 않는다(표를 앞 줄의 쪽에 놓아 보면 '넘긴 표'가
-    /// 되어 오프셋을 잃는다 — 시험지 `t1_side` anc-line2-page-tb).
-    pub(super) fn loops_lines<S: Storage>(&self, st: &TypesetState, input: &TableParagraphInput<'_>, storage: &S) -> Result<bool, S::Error> {
-        let TableParagraphInput { para_idx, para, styles, measured_tables, paragraphs_all, .. } = *input;
-        // [hwpx-cowork] 2026-12-27 글자처럼 놓인 개체가 함께 든 문단은 그 종류와 상관없이 줄마다 짓는다 — 표를 모두 놓은 뒤 줄을 한 번에 짓는 길은 줄에 앉는 상자를 모르고, 쪽 끝에서는 표를 놓기 앞에 개체
-        // 높이까지의 첫 줄이 드는지부터 물어 표를 통째로 다음 쪽으로 보냈다. 한/글은 줄을 짓고 표를 놓은 뒤 다시 깎아 드는지 본다 — 표의 첫 조각은 앞 쪽에 남는다(한/글 2022 시험지
-        // `n17_pairs` Fc_30·bF_30·Fxp_30, `n2_edge` FcT_30). 자리차지 그림·도형도 줄 고리만 놓는다(`stacked.rs`).
-        // 글 앞·글 뒤 글상자의 각주도 줄마다 놓는 고리만 모은다.
-        if para.controls.iter().any(|control| control.is_treat_as_char_object() || stacked_object(control) || layer_table(control) || crate::renderer::list_layout::holds_notes(control)) {
-            return Ok(true);
-        }
-        let own = |control: usize| measured_of(measured_tables, para_idx, control);
-        if (0..para.controls.len()).any(|control| own(control).is_some_and(is_free_kind)) || st.beside_free_records() {
-            return Ok(true);
-        }
-        if para.text.is_empty() {
-            return Ok(false);
-        }
-        let grid = crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(paragraphs_all);
-        let Some(plan) = self.record_host_rows(st, (para_idx, para), styles, (measured_tables, grid), storage)? else { return Ok(false) };
-        let before = plan.text_spacing_before.unwrap_or_else(|| styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |s| s.spacing_before));
-        let fits = |row: usize| !plan.exceeds_row_budget(row_bottom(&plan, row, before, self.dpi), st.available_height(), self.dpi);
-        for control in (0..para.controls.len()).filter(|control| own(*control).is_some() || layer_object(&para.controls[*control])) {
-            let line = line_of_control(para, control, plan.text_rows.as_deref().unwrap_or_default(), storage)?;
-            if line > 0 && fits(0) && !fits(line) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn reach(&self, st: &TypesetState, index: u16) -> Reach {
         let column = st.column_frame(index);
         let zone = self.record_px(self.record_hu(st.current_zone_y_offset));
@@ -293,7 +265,7 @@ impl TypesetEngine {
     }
 
     /// 앵커 줄에 닿은 표의 첫 조각. `base` = 표가 기대는 y, `line_end` = 앵커 줄의 아래(줄 간격 포함).
-    fn seat_first_piece(&self, st: &mut TypesetState, it: Float<'_>, base: Hu, line_end: Hu, paragraphs: &[Paragraph]) -> Seat {
+    pub(super) fn seat_first_piece(&self, st: &mut TypesetState, it: Float<'_>, base: Hu, line_end: Hu, paragraphs: &[Paragraph]) -> Seat {
         let common = &it.table.common;
         let reach = self.reach(st, st.current_column);
         let stays = free(common);
@@ -415,7 +387,7 @@ impl TypesetEngine {
 
     /// 지금 흐름에서 문단의 첫 줄부터.
     pub(super) fn loop_plan<S: Storage>(&self, st: &TypesetState, host: &LoopHost<'_>, storage: &S) -> Result<Option<InlineFlowPlan>, S::Error> {
-        let Some(style) = host.styles.para_styles.get(usize::from(host.para.para_shape_id)) else { return Ok(None) };
+        let style = host.styles.para_style(host.para);
         let (body, paper) = st.object_sheets();
         self.with_rows_site(st, host, true, |column, site| {
             let container = LayoutRect {
@@ -435,7 +407,7 @@ impl TypesetEngine {
             };
             let plan = record_rows::plan(host.para, host.styles, &frame, site, storage)?;
             Ok(plan.map(|mut plan| {
-                plan.relative_to(column.x, column.y);
+                plan.relative_to(column.y);
                 plan
             }))
         })
@@ -461,6 +433,9 @@ impl TypesetEngine {
         storage: &S,
     ) -> Result<bool, S::Error> {
         let TableParagraphInput { para_idx, para, styles, measured_tables, paragraphs_all, composed_all, .. } = input;
+        // [hwpx-cowork] 2026-12-27 줄은 안내 글과 상호 참조의 번호까지 든 글로 짓는다 — 칸과 같다(공개 문서 `issue6111` 문단 109: 안내 글이 두 줄).
+        let axis = crate::renderer::list_layout::body_axis(para);
+        let para = axis.as_ref().map_or(para, |(own, _)| own);
         let floats: Vec<Float<'_>> = para
             .controls
             .iter()
@@ -484,65 +459,27 @@ impl TypesetEngine {
             line_grid: crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(paragraphs_all),
             stored,
             floats,
-            seated: crate::renderer::inline_flow::object_rows::table_boxes((para_idx, para), styles, measured_tables, self.dpi),
+            seated: self.seated_boxes(st, (para_idx, para), styles, measured_tables),
+            note_marker: input.note_marker,
         };
+        st.start_below_carried(styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |style| style.spacing_before));
         let Some(plan) = self.loop_plan(st, &host, storage)? else {
             return Ok(false);
         };
         self.run_line_loop(st, &host, plan, storage)?;
         if st.follows_paragraph(para_idx) {
-            self.flow_below_bands(st, &host);
             st.record_stored_paragraph_flow_end_with_storage(para_idx, st.current_height, storage)?;
         }
         Ok(true)
     }
 
-    /// 줄 고리가 이 문단의 개체를 모두 앉힐 수 있는가. 단보다 높은 글자처럼 표는 줄 하나에 못 담는다 — 옛 길이 행에서 나눠 보여 준다(한/글은 넘친 만큼 잘린다).
-    fn loop_seats_all(&self, st: &TypesetState, (para_idx, para): (usize, &Paragraph), measured_tables: &[MeasuredTable]) -> bool {
-        let too_tall = |(index, object): (usize, &Control)| {
-            let seated = object.is_treat_as_char_object();
-            seated && measured_of(measured_tables, para_idx, index).is_some_and(|measured| measured.total_height >= st.base_available_height())
-        };
-        // [hwpx-cowork] 2026-12-26 새 길이 문단째 맡은 표는 옛 길로 나눌 수 없다 — 새 쪽 맨 위에 넘친 채 놓는다(`shared.rs`).
-        let whole = || crate::renderer::list_layout::rows_hold_tables(para);
-        super::objects::lines_hold_all(st, para_idx, para) && (whole() || !para.controls.iter().enumerate().any(too_tall))
-    }
-
-    /// 6종 표 옆의 글 문단을 줄 고리로 짓는다. 답이 거짓이면 이 길이 받지 않는 문단이다. 글자처럼 개체는 줄에 앉는 항목이라 함께 짓는다(`objects.rs`).
-    pub(in crate::renderer::typeset) fn place_text_beside_records<S: Storage>(
-        &self,
-        st: &mut TypesetState,
-        (para_idx, para): (usize, &Paragraph),
-        styles: &ResolvedStyleSet,
-        measured_tables: &[MeasuredTable],
-        paragraphs_all: &[Paragraph],
-        storage: &S,
-    ) -> Result<bool, S::Error> {
-        // 미주의 가상 문단은 그것까지 이은 목록을 준 부름만 받는다(`notes/endnotes/flow_table.rs`).
-        if para_idx >= paragraphs_all.len() || !(st.beside_free_records() || st.holds_old_sides(para, styles)) || !self.loop_seats_all(st, (para_idx, para), measured_tables) {
-            return Ok(false);
-        }
-        let next_para = paragraphs_all.get(para_idx + 1);
-        let input = TableParagraphInput { para_idx, para, composed: None, styles, measured_tables, paragraphs_all, composed_all: &[] };
-        self.place_loop_paragraph(st, input, storage)
-    }
-
-    /// 문단 뒤의 흐름이 이미 자리차지 표의 띠 안이면 띠 아래로 — 뒤 문단의 첫 줄은 제 앞 간격을 두고 서다가 걸리면 띠 아래끝에 바로 선다. 줄 고리는 스스로 피하지만,
-    /// 쪽 끝의 빈 줄을 거두는 판정과 옛 길의 표는 흐름만 본다.
-    fn flow_below_bands(&self, st: &mut TypesetState, host: &LoopHost<'_>) {
-        let column = st.inline_flow_column();
-        let hu = |px: f64| crate::renderer::px_to_hwpunit(px, self.dpi);
-        let across = hu(column.x)..hu(column.x + column.width);
-        let lead = following_spacing(host.paragraphs, host.para_idx, host.styles);
-        loop {
-            let flow = hu(column.y + st.current_height);
-            let below = st.placement_list.entries().iter().filter_map(|entry| entry.line.as_ref()).find(|line| {
-                let hits = line.policy == FrameExclusionPolicy::TopBottom && line.horizontal.start < across.end && across.start < line.horizontal.end;
-                hits && !line.more && line.vertical.start <= flow + 1 && flow + self.record_hu(lead) < line.vertical.end - 1
-            });
-            let Some(bottom) = below.map(|line| line.vertical.end) else { break };
-            st.align_flow_to(self.record_px(bottom - hu(column.y)) - lead);
-        }
+    /// 이 문단의 글자처럼 표와, 크기를 비율로 적은 글자처럼 개체의 차지 상자.
+    pub(super) fn seated_boxes(&self, st: &TypesetState, (para_idx, para): (usize, &Paragraph), styles: &ResolvedStyleSet, tables: &[MeasuredTable]) -> Vec<crate::renderer::inline_flow::object_rows::TableBox> {
+        use crate::renderer::inline_flow::object_rows::{relative_boxes, table_boxes};
+        let (body, paper) = st.object_sheets();
+        let mut boxes = table_boxes((para_idx, para), styles, tables, self.dpi);
+        boxes.extend(relative_boxes(para, styles, (st.inline_flow_column().width, (body.width, body.height), (paper.width, paper.height)), self.dpi));
+        boxes
     }
 
     /// 앵커 부호 `control` 이 `[from, to)` 조각들의 줄에 있는가. 아직 안 지은 줄의 것이면 아니다.
@@ -574,6 +511,8 @@ impl TypesetEngine {
         let (para_idx, para) = (host.para_idx, host.para);
         let style = host.styles.para_styles.get(usize::from(para.para_shape_id));
         let (keep_lines, orphan) = style.map_or((false, false), |style| (style.keep_lines, style.widow_orphan));
+        // [hwpx-cowork] 2026-12-27 각주가 든 문단에는 문단 보호가 걸리지 않는다 — 각주가 어느 줄에 있든, 아직 안 놓였든 같다(한/글 2022 시험지 `n4s2_rebuild` 여섯 사례: 각주가 첫 줄·끝 줄·둘이면 드는 줄은 남고, 각주가 없거나 앞 문단에 있으면 네 줄 모두 넘어간다).
+        let keep_lines = keep_lines && !para.controls.iter().any(|control| matches!(control, Control::Footnote(_)));
         let spacing_before = style.map_or(0.0, |style| style.spacing_before);
         // [hwpx-cowork] 2026-12-27 자유 그림·도형도 처음 놓인 쪽에 남는다.
         let stays = |control: usize| host.para.controls.get(control).is_some_and(|object| stays_on_page(object) || stacked_object(object) && is_free(object));
@@ -581,7 +520,7 @@ impl TypesetEngine {
         // 표가 든 문단은 문단 뒤의 조판 부호 차례(`section/controls.rs`)가 개체의 항목을 남기지 않으므로, 떠 있는 표가 없으면 줄 안 도형과 글 앞·글 뒤 표의 항목도 여기서 남긴다(`shared.rs` 와 같다).
         let tables = host.floats.len();
         let has_table = self.paragraph_has_table(para);
-        let layers: Vec<usize> = match has_table || crate::renderer::list_layout::rows_hold_tables(para) {
+        let layers: Vec<usize> = match has_table || crate::renderer::list_layout::rows_hold_tables(para) || crate::renderer::list_layout::rows_seat_floats(para) {
             true => {
                 let own = |object: &Control| match object {
                     Control::Shape(_) | Control::Picture(_) | Control::Equation(_) => has_table || layer_object(object),
@@ -601,12 +540,12 @@ impl TypesetEngine {
         }
         // 줄을 물릴 때 거둘 것이 있는 문단만 줄마다 자리를 적는다.
         let noted = para.controls.iter().any(|control| matches!(control, Control::Footnote(_) | Control::Table(_)));
-        let tracked = !host.floats.is_empty() || noted;
+        let tracked = !host.floats.is_empty() || noted || !layers.is_empty();
         // 이 단에서 처음 놓을 조각의 번호와, 문단이 시작한 단인가.
         let (mut start, mut opened, mut rewound) = (0usize, true, false);
         let mut idle = 0usize;
         loop {
-            let before = plan.text_spacing_before.unwrap_or(spacing_before);
+            let mut before = plan.text_spacing_before.unwrap_or(spacing_before);
             let begun = !st.column_is_bare();
             let lines_above = begun && st.column_has_lines();
             let mut marks: Vec<RowMark> = Vec::new();
@@ -637,6 +576,12 @@ impl TypesetEngine {
                     }
                 }
                 mine.sort_unstable();
+                // [hwpx-cowork] 2026-12-27 쪽·종이 기준 개체(차수 0)를 놓았으면 줄을 다시 지은 뒤에 문단 기준 개체를 놓는다 — 문단 기준은 밀린 줄에 기댄다(한/글 2022 시험지 `n2s2_cells` 문단 42: 쪽 기준 그림 1,980~4,480, 문단 기준 그림 4,480~6,980, 줄 6,980).
+                let by_page = mine.iter().filter(|own| !own.0).count();
+                let more_orders = by_page > 0 && by_page < mine.len();
+                if by_page > 0 {
+                    mine.truncate(by_page);
+                }
                 for (index, &control) in layers.iter().enumerate() {
                     if !seen[tables + index] && layer_object(&para.controls[control]) && !is_free(&para.controls[control]) && self.row_owns(host, &plan, control, end, storage)? {
                         seen[tables + index] = true;
@@ -703,6 +648,10 @@ impl TypesetEngine {
                             stored = false;
                             self.rebuild_rows(st, host, &mut plan, from, stored, storage)?;
                         }
+                        before = plan.text_spacing_before.unwrap_or(spacing_before);
+                        continue;
+                    }
+                    if more_orders {
                         continue;
                     }
                 }
@@ -711,7 +660,7 @@ impl TypesetEngine {
                     break;
                 }
                 self.seat_loose_tables(st, host, &plan, (at, end), before, &mut seen, &mut notes, storage)?;
-                self.place_loop_notes(st, host, &plan, end, bottom, &mut notes, storage)?;
+                self.place_loop_notes(st, host, &plan, (at, end), bottom, &mut notes, storage)?;
                 at = end;
             }
             let total = plan.text_rows.as_ref().map_or(0, Vec::len);
@@ -774,8 +723,14 @@ impl TypesetEngine {
             // 쪽에 한 줄로 서고 뒤 글이 1,980(둘이면 3,960) 내려갔다(한/글 2022 시험지 `v1_hide`·`u4_hide`: 조각 아래 300·900·1,100 이 남은 자리). 다음 조각이 남은 표에 밀린 줄은
             // 감추지 않는다.
             if start == 0 && end == 0 && !pushed && host.floats.is_empty() && st.hides_overflowing_empty_line(para) {
-                st.align_flow_to(row_top(&plan, 0, before, self.dpi));
-                return st.commit_counted_hidden_paragraph_with_storage(para_idx, storage);
+                // 줄은 앞 간격 아래(개체에 밀렸으면 그 아래)에 서고, 제자리에서 감췄으면 흐름은 문단 앞으로 돌아간다 — 뒤 빈 줄도 같은 자리다(한/글 2022 기록 `task2070` 문단 742·743: 둘 다 54,662 + 828, 다음 문단 54,662).
+                let (top, start) = (row_top(&plan, 0, before, self.dpi), plan.start);
+                st.align_flow_to(top);
+                st.commit_counted_hidden_paragraph_with_storage(para_idx, storage)?;
+                if top <= start + before + 0.5 {
+                    st.align_flow_to(start);
+                }
+                return Ok(());
             }
             // [hwpx-cowork] 2026-12-26 넘어온 조각이 다음 단도 채우면 아직 아무것도 놓지 않은 문단은 그 다음 단에서도 처음부터다. 이어지는 줄로 보내면 앞 간격이 사라졌다(공개 문서 `issue10298__nqf_framework_study`
             // 1/190: 제한 끈 표가 두 쪽을 채운 뒤의 그림 문단, 한/글 700 ↔ 0, 뒤 열 줄도).
@@ -786,18 +741,20 @@ impl TypesetEngine {
                 // 이어지는 줄로 가고 앞 간격을 다시 주지 않는다(조판 회귀 `B-bccbdc197cb0`: 앞 간격 833 인 문단, 한/글 17,799 = 다음 단 마지막 조각의 아래끝).
                 rewound = true;
                 self.next_loop_column(st, host, storage)?;
+                st.start_below_carried(spacing_before);
                 match self.loop_plan(st, host, storage)? {
                     Some(made) => plan = made,
                     None => return self.commit_loop_fallback(st, host, storage),
                 }
                 continue;
             }
-            // 빈 단의 맨 위에서도 안 드는 줄은 둔다(진행 보장).
-            if end == start && end < total && !held && (st.column_is_bare() || idle > MAX_IDLE_COLUMNS) {
+            // 빈 단의 맨 위에서도 안 드는 줄은 둔다(진행 보장). 앞 쪽에서 이어진 각주가 채운 단에는 두지 않는다 — 다음 단에 자리가 있다(한/글 2022 시험지 `n7refill3`: 각주만 든 쪽 뒤의 쪽에서 잇는다).
+            let filled_by_notes = st.notes_may_fill_the_column() && idle <= MAX_COLUMNS_OF_NOTES;
+            if end == start && end < total && !held && (st.column_is_bare() && !filled_by_notes || idle > MAX_IDLE_COLUMNS && !filled_by_notes) {
                 end = record_rows::row_end(plan.text_rows.as_deref().unwrap_or_default(), start);
                 let bottom = row_bottom(&plan, start, before, self.dpi);
                 self.seat_loose_tables(st, host, &plan, (start, end), before, &mut seen, &mut notes, storage)?;
-                self.place_loop_notes(st, host, &plan, end, bottom, &mut notes, storage)?;
+                self.place_loop_notes(st, host, &plan, (start, end), bottom, &mut notes, storage)?;
             }
             let rows = plan.text_rows.as_deref().unwrap_or_default();
             // 남은 글의 시작. 없으면 문단의 마지막 조각이다.
@@ -807,7 +764,8 @@ impl TypesetEngine {
                 let loose = self.loose_layers(host, &layers, &plan, (start, end), before, &mut seen, storage)?;
                 let mut piece = crate::storage::try_clone(&plan, storage)?;
                 piece.line_range = Some((start, end));
-                piece.end = row_bottom(&plan, end - 1, before, self.dpi);
+                // 문단의 끝 줄이면 흐름은 줄 간격까지 나아간다(단보다 높아 넘친 채 둔 줄도 같다 — 한/글 편람 구역 3 문단 68: 55,597 + 600).
+                piece.end = if rest.is_none() { plan.end } else { row_bottom(&plan, end - 1, before, self.dpi) };
                 if let Some(utf16) = rest.filter(|_| end == rows.len()) {
                     // 줄을 이 단 끝까지만 지었다. 그리기는 다음 줄의 시작에서 글을 끊으므로 다음 단 첫 줄의 시작을 줄 하나로 달아 둔다(그리는 범위 밖). 없으면 이 단의 마지막 줄이
                     // 문단 끝까지 읽어 남은 글을 겹쳐 그린다(`review/s10` 막음 2).
@@ -925,13 +883,19 @@ impl TypesetEngine {
 
     /// 줄을 지을 수 없는 문단은 구성된 줄 그대로 흐름에 둔다. 표는 이미 놓였거나 대기열에 있다.
     fn commit_loop_fallback<S: Storage>(&self, st: &mut TypesetState, host: &LoopHost<'_>, storage: &S) -> Result<(), S::Error> {
-        st.trace_fallback(host.para_idx, "table.loop.no_plan");
-        let input = st.inline_flow_column().width;
-        let line = self.format_paragraph_for_flow_with_storage(
-            host.para, host.composed.get(host.para_idx), host.styles, Some(input), host.styles.hwp3_variant, false, storage,
-        )?;
-        st.append_item_with_storage(PageItem::FullParagraph { para_index: host.para_idx }, storage)?;
-        st.align_flow_to(st.current_height + line.spacing_before + line.line_advances_sum(0..line.line_count()) + line.spacing_after);
+        let input = TableParagraphInput {
+            para_idx: host.para_idx, para: host.para, composed: host.composed.get(host.para_idx), styles: host.styles,
+            measured_tables: host.tables, paragraphs_all: host.paragraphs, composed_all: host.composed, note_marker: host.note_marker,
+        };
+        self.stack_composed_lines(st, input, storage)
+    }
+
+    pub(super) fn stack_composed_lines<S: Storage>(&self, st: &mut TypesetState, input: TableParagraphInput<'_>, storage: &S) -> Result<(), S::Error> {
+        let TableParagraphInput { para_idx, para, composed, styles, .. } = input;
+        st.trace_fallback(para_idx, "table.loop.no_plan");
+        let height = crate::renderer::typeset::stacked_height(para, composed, styles, self.dpi).total;
+        st.append_item_with_storage(PageItem::FullParagraph { para_index: para_idx }, storage)?;
+        st.align_flow_to(st.current_height + height);
         Ok(())
     }
 
@@ -942,11 +906,14 @@ impl TypesetEngine {
         st: &mut TypesetState,
         host: &LoopHost<'_>,
         plan: &InlineFlowPlan,
-        to: usize,
+        (from, to): (usize, usize),
         bottom: f64,
         cells: &mut Vec<(usize, Vec<RecordNote>)>,
         storage: &S,
     ) -> Result<(), S::Error> {
+        if st.col_count > 1 && !host.note_marker {
+            self.place_column_notes(st, host, plan, (from, to), bottom, storage)?;
+        }
         let mut own = std::mem::take(cells);
         for (index, control) in host.para.controls.iter().enumerate() {
             // [hwpx-cowork] 2026-12-27 글자처럼 글상자와 글 앞·글 뒤 글상자의 각주도 제 줄 아래에(자리차지·어울림은 개체를 놓을 때 모은다).
@@ -966,7 +933,7 @@ impl TypesetEngine {
             own.push((index, made));
             st.mark_line_note_registered(host.para_idx, index);
         }
-        if st.col_count == 1 {
+        if st.col_count == 1 && !host.note_marker {
             for (index, control) in host.para.controls.iter().enumerate() {
                 let Control::Footnote(note) = control else { continue };
                 if st.line_registered_notes.contains(&(host.para_idx, index)) {
@@ -987,68 +954,32 @@ impl TypesetEngine {
         Ok(())
     }
 
-    /// 글 문단·옛 길의 표 문단이 들어서기 앞에: 첫 줄이 다음 조각이 남은 6종 표 아래나 그 띠에 걸리면 그 줄부터 다음 단이다.
-    pub(in crate::renderer::typeset) fn leave_column_of_continuing_records<S: Storage>(
-        &self,
-        st: &mut TypesetState,
-        (para_idx, paragraphs, composed): (usize, &[Paragraph], &[ComposedParagraph]),
-        styles: &ResolvedStyleSet,
-        tables: &[MeasuredTable],
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        let para = &paragraphs[para_idx];
-        // 줄 고리가 개체째 짓는 문단은 줄마다 스스로 단을 떠난다 — 개체 앞의 줄은 이 단에 남을 수 있다(시험지 `z10_bare` c-spw).
-        if para.controls.iter().any(Control::is_treat_as_char_object) && st.beside_free_records() && self.loop_seats_all(st, (para_idx, para), tables) {
+    /// 단이 여럿인 쪽의 본문 각주 — 받은 줄 `from..to` 에 표시가 있는 것을 그 줄 아래에.
+    fn place_column_notes<S: Storage>(&self, st: &mut TypesetState, host: &LoopHost<'_>, plan: &InlineFlowPlan, (from, to): (usize, usize), bottom: f64, storage: &S) -> Result<(), S::Error> {
+        let rows = plan.text_rows.as_deref().unwrap_or_default();
+        if !host.para.controls.iter().any(|control| matches!(control, Control::Footnote(_))) {
             return Ok(());
         }
-        let before = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |style| style.spacing_before);
-        // 글자처럼 개체의 줄은 옛 줄 계획이 자리를 정한다. 그 줄은 개체의 폭과 높이만큼의 자리를 찾는다. 글이 있는 문단은 첫 줄에 개체가 없을 수 있어 글줄 높이로만 묻는다.
-        let object = |control: &Control| {
-            let common = crate::renderer::page_placement_list::control_common(control).filter(|common| common.treat_as_char)?;
-            Some(match control {
-                Control::Table(table) => {
-                    let (across, down) = (table.outer_margin_left + table.outer_margin_right, table.outer_margin_top + table.outer_margin_bottom);
-                    (common.width as Hu + Hu::from(across), table.seat_height() as Hu + Hu::from(down))
-                }
-                _ => (common.width as Hu, common.height as Hu + Hu::from(common.margin.top) + Hu::from(common.margin.bottom)),
-            })
+        // 아직 짓지 않은 줄(다음 단으로 갈 글)의 각주는 어느 줄의 것도 아니다 — 지은 끝 줄의 것으로 보면 앞 단에 실린다(한/글 2022 시험지 `n4_cols` 2단_글자표_LFTn_이어 옮김: 405 ↔ 113px).
+        let line_of = |control: usize| match self.row_owns(host, plan, control, rows.len(), &crate::storage::Unbounded) {
+            Ok(true) => Some(line_of_control(host.para, control, rows, &crate::storage::Unbounded).unwrap_or(0)),
+            Ok(false) => None,
+            Err(never) => match never {},
         };
-        let objects = para.controls.iter().filter(|_| !crate::renderer::float_placement::para_has_real_text(para)).filter_map(object);
-        let (width, tallest) = objects.fold((0, 0), |(width, height), own| (width.max(own.0), height.max(own.1)));
-        let height = anchor_line_reach(para, styles, self.dpi).1.max(1.0).max(self.record_px(tallest));
-        for _ in 0..8_192 {
-            if st.current_items.is_empty() {
-                break;
-            }
-            let top = st.current_height + before;
-            // 다음 단 맨 위에 어울림 조각이 기다리면 이 단에 안 드는 개체 줄은 먼저 단을 넘겨 조각을 놓는다. 옛 계획은 자리를 정한 뒤에 단을 넘겨 표 위에 표가 얹힌다(공개 문서
-            // `issue6128` 0/34 를 키우면 문단 51 의 표).
-            let waits = tallest > 0 && st.queued_record_tables.iter().any(steps_by_piece) && !body_fits_below(top + height, st.available_height(), self.dpi);
-            if !waits && !self.line_goes_on(st, top, height, width) {
-                break;
-            }
-            self.next_column_before(st, (paragraphs, composed), styles, tables, storage)?;
-            if waits {
-                break;
-            }
+        let shortest = rows.iter().map(|row| self.record_px(row.line_height)).reduce(f64::min);
+        super::super::super::paragraph::flow::collect_own_line_notes(st, self, (host.para_idx, host.para), (rows.len(), shortest), &line_of, host.styles, host.paragraphs);
+        let last = to >= rows.len() && plan.stopped_at.is_none();
+        // 각주는 받은 줄의 아래부터 쓴다. 흐름은 문단을 다 놓은 뒤에야 나아가므로 재는 동안만 줄 끝으로 옮긴다. 끝 줄 뒤의 간격은 각주가 함께 쓴다.
+        let flow = st.current_height;
+        let end = if last { plan.end.max(bottom) } else { bottom };
+        let slack = end - bottom;
+        st.align_flow_to(end);
+        if last && from == 0 {
+            st.prepare_unequal_body_note_tail(self, host.para_idx, host.para, host.styles, slack);
         }
-        Ok(())
-    }
-
-    /// 이 단의 `top` 에서 자리를 찾는 높이 `height`, 폭 `width` 의 줄이 다음 조각이 남은 표에 밀려 다음 단으로 가는가(밀림 상태 2).
-    fn line_goes_on(&self, st: &TypesetState, top: f64, height: f64, width: Hu) -> bool {
-        use crate::renderer::layout_frame::{LayoutFrame, PARAGRAPH_MIN_BOX_WIDTH_HWP};
-        let exclusions: Vec<FrameExclusion> = st.placement_list.line_exclusions().collect();
-        if !exclusions.iter().any(|exclusion| exclusion.more) {
-            return false;
-        }
-        let column = st.inline_flow_column();
-        let hu = |px: f64| crate::renderer::px_to_hwpunit(px, self.dpi);
-        let (left, right) = (hu(column.x), hu(column.x + column.width));
-        let mut frame = LayoutFrame::new(left..right, hu(column.y + top), exclusions);
-        frame.minimum_width = width.max(PARAGRAPH_MIN_BOX_WIDTH_HWP).min(right - left);
-        frame.carve(hu(height).max(1));
-        frame.push() == Some(crate::renderer::list_layout::Push::Next)
+        let made = st.register_own_line_notes_with_storage(host.para_idx, from..to, slack, storage);
+        st.align_flow_to(flow);
+        made
     }
 
     fn next_column_before<S: Storage>(

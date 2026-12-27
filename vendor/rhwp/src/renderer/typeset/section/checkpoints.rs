@@ -654,6 +654,7 @@ impl TypesetEngine {
             || job.state.page_start_pile_picture.is_some()
             || !job.state.deferred_next_page_stored_frames.is_empty()
             || !job.state.deferred_next_column_stored_frames.is_empty()
+            || !job.state.frames_behind.is_empty()
         {
             return None;
         }
@@ -796,7 +797,9 @@ pub(crate) fn tail_items_fit(
                 PageItem::PartialParagraph { para_index, start_line, end_line } => {
                     shifted(*para_index) < paragraphs.len()
                         && start_line <= end_line
-                        && *end_line <= lines(shifted(*para_index))
+                        // 줄 번호는 그 단의 줄 계획이 센 것이다. 계획이 없는 문단만 문서의 줄 수로 본다.
+                        && (*end_line <= lines(shifted(*para_index))
+                            || column.inline_flow_plans.get(para_index).and_then(|plan| plan.text_rows.as_ref()).is_some_and(|rows| *end_line <= rows.len()))
                 }
                 PageItem::Table { para_index, control_index } => {
                     matches!(control(*para_index, *control_index), Some(Control::Table(_)))

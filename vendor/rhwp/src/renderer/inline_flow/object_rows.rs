@@ -40,6 +40,44 @@ pub(crate) fn table_boxes((para_index, para): (usize, &Paragraph), styles: &Reso
     para.controls.iter().enumerate().filter_map(own).collect()
 }
 
+/// [hwpx-cowork] 2026-12-27 크기를 단·쪽·종이의 비율(1/100 %)로 적은 글자처럼 수식·도형의 차지 상자. 적힌 값은 길이가 아니다(공개 문서 `task2070` 문단 399: 폭 5,875 = 단의 58.75% 인 수식). 그림도 같다 — 따로 적힌
+/// 지금 크기(`curSz`)는 낡았을 수 있다(`p122.hwp`: 높이를 종이의 비율로 적은 그림). `sheets` = 단 폭과 쪽(본문)·종이의 (폭, 높이) px.
+pub(crate) fn relative_boxes(para: &Paragraph, styles: &ResolvedStyleSet, (column, body, paper): (f64, (f64, f64), (f64, f64)), dpi: f64) -> Vec<TableBox> {
+    use crate::model::shape::SizeCriterion;
+    let hu = |px: f64| (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i32;
+    let own = |(index, control): (usize, &Control)| {
+        if !matches!(control, Control::Equation(_) | Control::Shape(_) | Control::Picture(_)) {
+            return None;
+        }
+        let common = crate::renderer::page_placement_list::control_common(control).filter(|common| common.treat_as_char)?;
+        let across = match common.width_criterion {
+            SizeCriterion::Absolute => None,
+            SizeCriterion::Paper => Some(paper.0),
+            SizeCriterion::Page => Some(body.0),
+            SizeCriterion::Column | SizeCriterion::Para => Some(column),
+        };
+        let down = match common.height_criterion {
+            SizeCriterion::Paper => Some(paper.1),
+            SizeCriterion::Page => Some(body.1),
+            _ => None,
+        };
+        let down = down.filter(|_| common.auto_grow_base_height.is_none());
+        if across.is_none() && down.is_none() {
+            return None;
+        }
+        // 바깥 여백·캡션의 몫은 적힌 크기로 잰 차지 상자에서 그대로 온다.
+        let (width, height) = crate::renderer::composer::inline_control_occupied_size_hwp_with_storage(control, styles, dpi, &crate::storage::Unbounded)
+            .unwrap_or_else(|never| match never {})?;
+        let counted = match control {
+            Control::Picture(picture) => crate::renderer::composer::inline_picture_size_hu(picture),
+            _ => (common.width as i32, common.height as i32),
+        };
+        let solved = |base: Option<f64>, own: u32, counted: i32| base.map_or(0, |base| hu(base * f64::from(own) / 10_000.0) - counted);
+        Some((u16::try_from(index).ok()?, width + solved(across, common.width, counted.0), height + solved(down, common.height, counted.1)))
+    };
+    para.controls.iter().enumerate().filter_map(own).collect()
+}
+
 /// 원시 자리 `utf16` 부터 문단 끝까지(또는 밀림 상태 2 에서 멈춘 자리까지) 지은 줄. `head` = 문단의 0번째 줄부터인가.
 pub(crate) fn fill(
     para: &Paragraph,

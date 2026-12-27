@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ClaudeCodeProposer, CLAUDE_AGENT_NAME, CLAUDE_EFFORTS, CLAUDE_WEB_TOOLS, checkClaudeCode, claudeArgs, claudeAuthState, claudeEnvironment, parseClaudeStream, resolveClaudeCommand, claudeMcpPrompt, claudeCutOff } from '../server/claude-cli-ai.js';
 import { taskEditorInstructions, V3_BRIEF_INTRO } from '../server/editor-instructions.js';
+import { OPS_BRIEF_V3_BASE, OPS_BRIEF_V3_AGENCY } from '../server/mcp2/ops.js';
 import { codexCodeModeHint } from '../server/codex-ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { parseWorkerArgs, createWorkerAi, workerAgentName, checkWorkerConnection } from '../scripts/ai-worker.mjs';
@@ -66,6 +67,19 @@ test('환경 정리: API 키·주소·바깥 세션 표시·NODE_OPTIONS·HWPX �
   // 2026-12-11 MCP 도구 결과 한도(기본 25,000 토큰) — 긴 기관 서식 SKILL.md·서버 응답 한도 100,000자를 한 번에. 사용자가 정한 값은 그대로
   assert.equal(clean.MAX_MCP_OUTPUT_TOKENS, '80000');
   assert.equal(claudeEnvironment({ ...original, MAX_MCP_OUTPUT_TOKENS: '120000' }).MAX_MCP_OUTPUT_TOKENS, '120000');
+});
+
+test('MCP 도구 설명이 잘리지 않는다: 설명 한도가 edit 설명(op 꼴 목록)보다 넉넉하고, 사용자가 정한 값은 그대로', async () => {
+  // 2026-12-27: Claude Code 는 4,096자(2.1.296 전 2,048자)를 넘는 도구 설명을 자른다 — edit 설명의 뒤쪽 op 가 모델에 닿지 않았다
+  const key = 'CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH'; const limit = Number(claudeEnvironment({})[key]);
+  const srv = await startServer({});
+  try {
+    const res = await fetch(`${srv.base}/mcp?tools=core`, { method: 'POST', headers: { Authorization: `Bearer ${Object.values(srv.tokens)[0]}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+    const raw = await res.text(); const { tools } = JSON.parse(raw.startsWith('{') ? raw : raw.split('\n').find((l) => l.startsWith('data:')).slice(5)).result;
+    for (const t of tools) assert.ok(t.description.length + OPS_BRIEF_V3_AGENCY.length - OPS_BRIEF_V3_BASE.length < limit * 0.8, `${t.name} 설명 ${t.description.length}자 ↔ 한도 ${limit}`);
+  } finally { await (srv.stop ?? srv.close)(); }
+  assert.equal(claudeEnvironment({ [key]: '30000' })[key], '30000');
+  for (const bad of ['0', '-1', '2만', '']) assert.equal(claudeEnvironment({ [key]: bad })[key], '20000', bad);
 });
 
 test('구독 로그인만: claude.ai·setup-token 은 받고 API 키·클라우드 제공자·로그아웃은 거절, 개인 정보는 돌려주지 않는다', () => {

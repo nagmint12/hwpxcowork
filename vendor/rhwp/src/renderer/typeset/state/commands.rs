@@ -2,7 +2,7 @@
 use super::TypesetState;
 use crate::renderer::typeset::{
     EndnoteRef, HeaderFooterApply, HeaderFooterRef, PageItem,
-    PaginationResult, Paragraph, VisibleFloatExclusion,
+    PaginationResult, Paragraph,
 };
 
 impl TypesetState {
@@ -60,17 +60,6 @@ impl TypesetState {
         )
     }
 
-    pub(in crate::renderer::typeset) fn queue_pile_picture<S: crate::storage::Storage>(
-        &mut self,
-        para_index: usize,
-        control_index: usize,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.picture_pile
-        self.trace_fallback(para_index, "object.queue.picture_pile");
-        storage.push(&mut self.data.pending_picture_pile, (para_index, control_index))
-    }
-
     /// [hwpx-cowork] 2026-12-08: 조판 결정 기록(`getLayoutDecisions`)에 방금 넣은 항목을 부른 코드 줄과 함께 적는다 —
     /// `append_item_with_storage` 를 거치지 않는 문단 항목 넣기(줄 수용·조각 확정)도 기록에 보이게. 기록을 켰을 때만.
     #[track_caller]
@@ -118,72 +107,6 @@ impl TypesetState {
         if let Some(key) = item.flow_key() {
             let top = self.data.current_height;
             self.data.flow_tops.insert(key, top);
-        }
-    }
-    /// [hwpx-cowork] 현재 단에서 시작한 저장 줄 없는 본문 문단의 시작을 기록한다
-    /// (`register_page_anchored_topbottom_band` 의 앵커 앞 문단 밀기).
-    pub(in crate::renderer::typeset) fn record_generated_para_start(&mut self, para_index: usize) {
-        let start = self.data.current_height;
-        self.data
-            .column_generated_para_starts
-            .push((para_index, start));
-    }
-    /// [hwpx-cowork] 2026-12-19 ENG C4: 저장 줄 없는 문단이 **현재 단에서** 시작했다고 적힌 흐름(단 상대 px)만 — 단을 바꾸면 기록이 비므로
-    /// 앞 단의 계획 시작(`inline_flow_plans`)은 보지 않는다(통째 넘긴 문단의 원점 — `section/controls.rs`).
-    pub(in crate::renderer::typeset) fn generated_para_start_in_column(&self, para_index: usize) -> Option<f64> {
-        self.data
-            .column_generated_para_starts
-            .iter()
-            .rev()
-            .find(|(pi, _)| *pi == para_index)
-            .map(|(_, start)| *start)
-    }
-    /// [hwpx-cowork] 2026-11-25 R4A: 저장 줄 없는 문단이 현재 단에서 실제로 시작한 흐름(단 상대 px) — 줄 짓기 계획이
-    /// 소유한 문단은 그 계획의 시작, 아니면 맞춤 전에 띠 아래로 옮긴 시작(`record_generated_para_start`). 문단 기준 개체의
-    /// 자리식이 쓰는 문단 위이고 배치의 문단 위와 같다.
-    pub(in crate::renderer::typeset) fn generated_paragraph_top(&self, para_index: usize) -> Option<f64> {
-        self.data
-            .inline_flow_plans
-            .get(&para_index)
-            .map(|plan| plan.start)
-            .or_else(|| {
-                self.data
-                    .column_generated_para_starts
-                    .iter()
-                    .rev()
-                    .find(|(pi, _)| *pi == para_index)
-                    .map(|(_, start)| *start)
-            })
-    }
-    /// [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록의 겹침 피하기로 내린 개체의 차지 상자 위끝(단 상대 px).
-    pub(in crate::renderer::typeset) fn page_list_pushed_top(&self, para_index: usize, control_index: usize) -> Option<f64> {
-        self.data
-            .paragraph_float_placements
-            .get(&(para_index, control_index))
-            .filter(|placement| {
-                matches!(
-                    placement.flow,
-                    crate::renderer::float_placement::ParagraphFloatFlow::PageListPushed { .. }
-                )
-            })
-            .map(|placement| placement.table_top)
-    }
-    pub(in crate::renderer::typeset) fn remove_last_item(&mut self) -> Option<PageItem> {
-        self.data.current_items.pop()
-    }
-    #[track_caller]
-    pub(in crate::renderer::typeset) fn advance_flow_by(&mut self, height: f64) {
-        let before = self.data.current_height;
-        self.data.current_height += height;
-        if crate::renderer::layout_trace_log::enabled() {
-            crate::renderer::layout_trace_log::record(
-                self.data.pages.len(),
-                "advance",
-                before,
-                self.data.current_height,
-                String::new(),
-                std::panic::Location::caller(),
-            );
         }
     }
     #[track_caller]
@@ -449,45 +372,16 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn mark_pre_emitted_host(&mut self, index: usize) {
         self.data.pre_emitted_host_paras.insert(index);
     }
-    /// [hwpx-cowork] 2026-12-27 표만 넘긴 줄로 적어 두었으나 줄도 그 표가 선 단으로 갔다.
-    pub(in crate::renderer::typeset) fn unmark_pre_emitted_host(&mut self, index: usize) {
-        self.data.pre_emitted_host_paras.remove(&index);
-    }
-    pub(in crate::renderer::typeset) fn add_visible_float_exclusion(
-        &mut self,
-        exclusion: VisibleFloatExclusion,
-    ) {
-        self.data.visible_float_exclusions.push(exclusion);
-    }
     pub(in crate::renderer::typeset) fn finish_behind_float_absorption(&mut self) {
         self.data.behind_float_table_para = None;
     }
 }
 
 impl TypesetState {
-    // [hwpx-cowork] A-06. 격자 문단의 수용된 줄 구성을 전체·부분 배치가 공유한다.
-    pub(in crate::renderer::typeset) fn record_grid_paragraph_with_storage<S: crate::storage::Storage>(
-        &mut self, index: usize, paragraph: &crate::renderer::composer::ComposedParagraph, storage: &S,
-    ) -> Result<(), S::Error> {
-        storage.insert_map(&mut self.data.computed_paragraphs, index, crate::storage::try_clone(paragraph, storage)?)?;
-        Ok(())
-    }
-
 
     /// [hwpx-cowork] 2026-12-22 ups093: 본문이 끝났다(`body_exhausted`).
     pub(in crate::renderer::typeset) fn mark_body_exhausted(&mut self) {
         self.data.body_exhausted = true;
-    }
-    /// [hwpx-cowork] 2026-12-22 ups093: 통째 넘어간 문단의 새 시작(`moved_para_start`).
-    pub(in crate::renderer::typeset) fn record_moved_para_start(&mut self, para_index: usize) {
-        let start = (para_index, self.data.pages.len(), self.data.current_column, self.data.current_height);
-        self.data.moved_para_start = Some(start);
-    }
-    pub(in crate::renderer::typeset) fn finish_stored_wrap_matching(&mut self) {
-        self.data.wrap_around_cs = -1;
-        self.data.wrap_around_sw = -1;
-        self.data.wrap_around_any_seg = false;
-        self.data.wrap_around_derived_band = false;
     }
     pub(in crate::renderer::typeset) fn record_paragraph_float_placement(
         &mut self,
@@ -530,59 +424,7 @@ impl TypesetState {
         Ok(())
     }
 
-    /// [hwpx-cowork] 각주 표시 문단의 글 하단(뒤 줄간격·아래 간격 제외)을 보존한다.
-    pub(in crate::renderer::typeset) fn record_footnote_host_content_bottom(
-        &mut self,
-        para_idx: usize,
-        content_height: f64,
-    ) {
-        self.data.footnote_host_content_bottom =
-            Some((para_idx, self.data.current_height + content_height));
-    }
-    /// 뒤 줄간격과 문단 아래 여백을 제외한 확정 본문 하단을 보존한다.
-    pub(in crate::renderer::typeset) fn record_paragraph_content_bottom(
-        &mut self,
-        key: (usize, usize),
-        content_height: f64,
-        flow_advance: f64,
-        last_line_spacing: Option<f64>,
-    ) {
-        match self.record_paragraph_content_bottom_with_storage(
-            key,
-            content_height,
-            flow_advance,
-            last_line_spacing,
-            &crate::storage::Unbounded,
-        ) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
 
-    pub(in crate::renderer::typeset) fn record_paragraph_content_bottom_with_storage<
-        S: crate::storage::Storage,
-    >(
-        &mut self,
-        key: (usize, usize),
-        content_height: f64,
-        flow_advance: f64,
-        last_line_spacing: Option<f64>,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        let data = &mut *self.data;
-        storage.insert_map(
-            &mut data.paragraph_fragment_content_bottoms,
-            key,
-            super::paragraph_fragment::ParagraphFragmentBounds {
-                content_bottom: data.current_height + content_height,
-                flow_end: data.current_height + flow_advance,
-                last_line_spacing,
-                stored_frame: None,
-            },
-        )?;
-
-        Ok(())
-    }
     pub(in crate::renderer::typeset) fn append_endnote_paragraph(
         &mut self,
         paragraph: crate::model::paragraph::Paragraph,
@@ -685,16 +527,6 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn restart_zone_columns(&mut self) {
         self.data.current_column = 0;
         self.data.current_height = 0.0;
-    }
-    /// 흐름이 하단 고정 표 띠 아래로 내려왔으면 그 아래 본문은 배타 영역이 아니다.
-    pub(in crate::renderer::typeset) fn release_bottom_fixed_exclusion_below_band(&mut self) {
-        if self.data.current_bottom_fixed_exclusion > 0.0
-            && self.data.current_bottom_fixed_band_bottom > 0.0
-            && self.data.current_height >= self.data.current_bottom_fixed_band_bottom - 0.5
-        {
-            self.data.released_bottom_fixed_exclusion = self.data.current_bottom_fixed_exclusion;
-            self.data.current_bottom_fixed_exclusion = 0.0;
-        }
     }
     pub(in crate::renderer::typeset) fn prepend_endnotes(
         &mut self,
@@ -838,45 +670,6 @@ impl TypesetState {
         } else {
             self.note_flow_top(&item);
             self.data.current_items.push(item);
-        }
-    }
-    /// [hwpx-cowork] 2026-11-20: 문단을 닫으며 흐름을 개체 계획의 끝으로 옮긴다 — 되감을 수도 있어
-    /// 쪽 나눔 결정 기록(`layout:trace --decisions`)에 남긴다(쪽 끝을 채운 표 뒤 문단이 그 표 위에
-    /// 겹친 결함에서, 958.5 → 229.3 으로 되감은 자리가 기록에 없어 찾기 어려웠다).
-    #[track_caller]
-    pub(in crate::renderer::typeset) fn finish_paragraph_float_flow(
-        &mut self,
-        para_idx: usize,
-        spacing_after: f64,
-    ) {
-        let flow_before = self.data.current_height;
-        // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): host 줄을 줄 짓기 틀 길이 지은 표 host 문단은 흐름 끝 = 그 줄 기록 끝 + 아래 간격(들머리
-        // `place_object_host_text_with_storage` 가 정함)이라 개체 배치 기록으로 끝을 다시 셈하지 않는다(이중 금지 — k9eb-4 mwmovzmt
-        // 3/254: 틀 길 끝 19330 을 표 배치 기록 끝 17730 이 덮어 다음 문단이 host 줄과 겹침, 저장 19351).
-        // [hwpx-cowork] 2026-12-07: `TopBottomBand` 표 조각은 뒤 문단이 띠 위(`st.current_height`)로 흐르도록
-        // 흐름 커서를 host 끝으로 되돌려 두었다(`emit.rs` `finalize_topbottom_band_fragment`) — 표 배치 기록의
-        // `occupied_bottom` 으로 다시 덮어쓰지 않는다.
-        if self.take_frame_host_line(para_idx) {
-            return;
-        }
-        self.close_paragraph_float_flow(para_idx);
-        if crate::renderer::layout_trace_log::enabled()
-            && (self.data.current_height - flow_before).abs() > 0.05
-        {
-            crate::renderer::layout_trace_log::record(
-                self.data.pages.len(),
-                "floatFlowEnd",
-                flow_before,
-                self.data.current_height,
-                String::new(),
-                std::panic::Location::caller(),
-            );
-        }
-    }
-    fn close_paragraph_float_flow(&mut self, para_idx: usize) {
-        // [hwpx-cowork] A terminal fragment may own a host line after its object frame. Pagination and paint consume its recorded final flow.
-        if let Some(&end) = self.data.stored_paragraph_flow_ends.get(&para_idx) {
-            self.data.current_height = end;
         }
     }
 }

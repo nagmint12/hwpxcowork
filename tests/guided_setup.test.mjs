@@ -168,7 +168,7 @@ test('개인·공동 서버: 충돌 회피·로그인 후 연결·반복실행�
       try { native = await until(async () => JSON.parse(await fs.readFile(receipt)), 15000); }
       catch (error) {
         const requests = await (await fetch(`${base}/api/docs/${doc.id}/requests`, { headers })).json();
-        throw new Error(`${error.message}\n${log}\nrequests: ${JSON.stringify(requests)}`);
+        throw new Error(`맡긴 요청이 15초 안에 AI CLI 까지 가지 않았다(설치·연결은 됨 — ${error.message})\n${log}\nrequests: ${JSON.stringify(requests)}`);
       }
       const stopped = await run([...args, '--stop'], env); assert.equal(stopped.code, 0, stopped.output); assert.match(stopped.output, /정상 종료/);
       await until(() => { try { process.kill(native.pid, 0); return false; } catch { return true; } }, 5000);

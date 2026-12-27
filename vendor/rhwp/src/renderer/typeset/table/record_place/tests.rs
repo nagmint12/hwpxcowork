@@ -459,13 +459,19 @@ fn the_line_below_a_float_is_as_tall_as_the_code_of_its_table() {
     assert!(after(&core) - plain >= had, "{plain} → {}", after(&core));
 }
 
+/// 문단의 첫 줄 위끝(단 위끝 기준 HU).
+fn first_row_top(core: &DocumentCore, para: usize, plan: &crate::renderer::inline_flow::InlineFlowPlan) -> i32 {
+    let before = core.styles.para_style(&core.document.sections[0].paragraphs[para]).spacing_before;
+    hu(core, crate::renderer::typeset::inline_flow::row_top(plan, 0, plan.text_spacing_before.unwrap_or(before), core.dpi))
+}
+
 /// 본문 밖(가로 오프셋)에 놓인 표는 뒤 문단을 밀지 않는다(한/글 2022 조판 회귀 `A-fe48f44fbe05`).
 #[test]
 fn a_float_beside_the_column_does_not_push_the_next_paragraph() {
     let (mut core, para, control) = opened(3, 0);
     let after = |core: &DocumentCore| {
         let column = &core.pagination[0].pages[0].column_contents[0];
-        column.inline_flow_plans.get(&(para + 1)).map(|plan| hu(core, plan.start)).unwrap()
+        column.inline_flow_plans.get(&(para + 1)).map(|plan| first_row_top(core, para + 1, plan)).unwrap()
     };
     let below = after(&core);
     let Control::Table(table) = &mut core.document.sections[0].paragraphs[para].controls[control] else { panic!("표가 아니다") };
@@ -593,11 +599,11 @@ fn text_after_a_piece_that_fills_the_column_goes_on_to_the_next_one() {
         let row = host_rows(&core, para + 1, 1)[0].0;
         assert!(row >= last.0, "{rows}행: 글 {row}쪽, 마지막 조각 {}쪽", last.0);
         let plan = core.pagination[0].pages[row].column_contents[0].inline_flow_plans.get(&(para + 1)).cloned();
-        let top = plan.map(|plan| hu(&core, plan.start));
+        let top = plan.map(|plan| first_row_top(&core, para + 1, &plan));
         if row == last.0 {
-            // 앞 간격은 띠에 묻힌다 — 흐름은 그만큼 위에서 시작하고 줄은 조각 바로 아래다.
+            // 앞 간격은 띠에 묻힌다 — 줄은 조각 바로 아래다.
             let bottom = last.1.frame.1 + last.1.record.piece.h + 283;
-            assert!(top.is_none_or(|top| (top + 625 - bottom).abs() <= 8 || (top + 1_250 - bottom).abs() <= 8), "{rows}행: 줄 {top:?} 조각 {bottom}");
+            assert!(top.is_some_and(|top| (top - bottom).abs() <= 8), "{rows}행: 줄 {top:?} 조각 {bottom}");
         } else {
             moved_on += 1;
         }

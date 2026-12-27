@@ -28,18 +28,18 @@ mod tests;
 
 pub(crate) use engine::*;
 pub(crate) use facts::{
-    axis_inserts, can_split, cell_line_grid, cell_padding, column_width, list_axis, model_control, para_facts, table_spec, to_file, to_model, AxisInsert, InlineSizes,
+    axis_inserts, body_axis, can_split, cell_line_grid, cell_padding, column_width, list_axis, model_control, table_spec, to_file, to_model, AxisInsert,
 };
 pub(crate) use host::*;
 pub(crate) use linked::*;
 pub(crate) use list::*;
-pub(crate) use memo::{list_key, list_memo, ListMemo};
+pub(crate) use memo::{list_memo, ListMemo};
 pub(crate) use page_piece::{lay_page_piece, ListSetup};
 pub(crate) use seat::*;
 pub(crate) use page_site::*;
 pub(crate) use replay::*;
 pub(crate) use site::*;
-pub(crate) use stored::{broken_starts, keeps_stored_lines, same_spans, settle_file_rows, stored_rows};
+pub(crate) use stored::{broken_starts, keeps_stored_lines, settle_file_rows};
 pub(crate) use table::*;
 pub(crate) use tally::*;
 pub(crate) use types::*;

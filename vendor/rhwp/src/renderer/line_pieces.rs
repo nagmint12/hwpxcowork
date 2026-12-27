@@ -7,106 +7,7 @@
 
 use crate::model::paragraph::LineSeg;
 
-/// 한 물리 줄(FIRST..LAST 묶음)의 조각 범위들.
-fn physical_rows(segs: &[LineSeg]) -> Option<Vec<std::ops::Range<usize>>> {
-    let mut rows = Vec::new();
-    let mut start = 0usize;
-    while start < segs.len() {
-        //
-        if !segs[start].is_first_segment() {
-            return None;
-        }
-        let last = segs[start..].iter().position(LineSeg::is_last_segment)?;
-        rows.push(start..start + last + 1);
-        start += last + 1;
-    }
-    Some(rows)
-}
-
-/// [hwpx-cowork] 2026-11-27 줄 조각: 저장 줄 승인 — 차수 뒤 줄 다시 나눔.
-///
-/// 규칙: 물리 줄마다 새로 정한 조각(`planned`)과 저장 줄 묶음(`stored`)의 **조각 수**와 조각마다의 **시작·폭**
-/// (`horzpos`·`horzsize`, 허용 오차 없이 같음)이 모두 같으면 저장 줄의 글 나눔·메트릭을 그대로 쓰고, 그 줄의 세로 자리는
-/// 새로 진행한 y(`planned` 의 그 물리 줄 vpos — 방금 확정한 진행 y)로 쓴다. 어느 하나라도
-/// 다르면 저장 줄을 갱신하지 않는다(`None` — 부른 쪽은 새로 지은 줄을 쓴다). 저장 줄의 vpos 사다리(앞 문단 끝 + 간격)와 흐름 자리를
-/// 견주지 않는다 — 한/글 2022 도 줄 자리를 저장 vpos 로 정하지 않는다.
-/// 물리 줄 수가 다르면(글 나눔이 갈림) 같은 줄이 없으므로 `None`.
-pub(crate) fn approve_stored_rows(stored: &[LineSeg], planned: &[LineSeg]) -> Option<Vec<LineSeg>> {
-    let stored_rows = physical_rows(stored)?;
-    let planned_rows = physical_rows(planned)?;
-    if stored_rows.len() != planned_rows.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(stored.len());
-    for (s, p) in stored_rows.iter().zip(&planned_rows) {
-        let (s, p) = (&stored[s.clone()], &planned[p.clone()]);
-        // 조각 수, 조각마다 시작·폭.
-        if s.len() != p.len()
-            || s.iter().zip(p).any(|(s, p)| {
-                !stored_piece_matches(&(p.column_start..p.column_start.saturating_add(p.segment_width)), s, 0)
-            })
-        {
-            return None;
-        }
-        // 같은 y 를 그 묶음의 모든 조각에 쓴다.
-        let y = p[0].vertical_pos;
-        out.extend(s.iter().map(|seg| {
-            let mut seg = seg.standing();
-            seg.vertical_pos = y;
-            seg
-        }));
-    }
-    Some(out)
-}
-
-/// [hwpx-cowork] 2026-11-29 K9d(n40 위): 깎이지 않은 틀(줄마다 배제 없음)의 저장 줄 승인 — 차수 뒤 줄 다시 나눔.
-///
-/// 저장 줄 승인은 물리 줄 n 마다 그 줄 y 의 조각 후보와 저장 줄 묶음 n 을 견준다(조각 수·시작·폭).
-/// 글 나눔은 견주지 않는다 — 맞으면 저장 줄(글 나눔·메트릭)을 그대로 두고, 실패한 줄만 다시 짓는다. 배제가 없는 틀에서는 줄의
-/// 후보가 y 와 무관하다(계획의 줄 n 조각, 계획 줄이 모자라면 마지막 줄의 조각 — 첫 줄 뒤 조각은 모두 같다). 그래서 우리 글 나눔(`fill_frame`)의
-/// 줄 수가 저장 줄과 달라도(글자 폭 셈 차이로 한 줄이 둘이 됨 — mwmovzmt 2/87 차례 줄) 저장 줄마다 후보와 같으면 승인한다.
-/// y = 진행 y: 첫 줄은 계획 첫 줄의 y, 다음 줄은 앞 줄 y + 저장 사다리의 줄 사이(승인된 줄의 메트릭으로 줄 간격만큼 전진한 값).
-/// 저장 사다리가 문단 안에서 되돌아가면(쪽·단 바뀜) 줄 사이를 알 수 없으므로 승인하지 않는다(`None`).
-pub(crate) fn approve_stored_rows_uncarved(stored: &[LineSeg], planned: &[LineSeg]) -> Option<Vec<LineSeg>> {
-    let stored_rows = physical_rows(stored)?;
-    let planned_rows = physical_rows(planned)?;
-    let last = planned_rows.len().checked_sub(1)?;
-    let mut out = Vec::with_capacity(stored.len());
-    let y0 = planned[planned_rows[0].start].vertical_pos;
-    let v0 = stored[stored_rows[0].start].vertical_pos;
-    let mut prev_v = v0;
-    let mut advance = 0;
-    for (i, s) in stored_rows.iter().enumerate() {
-        let p = &planned[planned_rows[i.min(last)].clone()];
-        let s = &stored[s.clone()];
-        // 조각 수, 조각마다 시작·폭.
-        if s.len() != p.len()
-            || s.iter().zip(p).any(|(s, p)| {
-                !stored_piece_matches(&(p.column_start..p.column_start.saturating_add(p.segment_width)), s, 0)
-            })
-        {
-            return None;
-        }
-        let v = s[0].vertical_pos;
-        // [hwpx-cowork] 2026-12-25 앞 줄과 같은 자리의 다른 줄도 다음 쪽의 줄이다 — 각주가 가득 찬 쪽마다 한 줄씩 놓이면 줄마다 0 이다(한/글 2022 시험지 `c13_split` 문단 8: 0 · 0).
-        // 승인하면 두 줄이 한 자리에 겹쳐 그려진다.
-        if v < prev_v || i > 0 && v == prev_v && advance > 0 {
-            return None;
-        }
-        prev_v = v;
-        advance = s[0].line_height.saturating_add(s[0].line_spacing);
-        // 같은 y 를 그 묶음의 모든 조각에 쓴다.
-        let y = y0.saturating_add(v - v0);
-        out.extend(s.iter().map(|seg| {
-            let mut seg = seg.standing();
-            seg.vertical_pos = y;
-            seg
-        }));
-    }
-    Some(out)
-}
-
-/// [hwpx-cowork] 2026-11-27 줄 조각: 저장 조각 하나가 새로 정한 조각과 같은가 — 차수 뒤 줄 다시 나눔의 조각마다 대조(`horzpos`·`horzsize`,
+/// [hwpx-cowork] 2026-11-27: 저장 조각 하나가 새로 정한 조각과 같은가 — 조각마다 대조(`horzpos`·`horzsize`,
 /// 허용 오차 없음). 저장 줄 승인의 한 규칙이라 본문 프레임의 저장 줄 받기(`LayoutFrame::try_admit_stored_rows_with_storage`)도
 /// 이것을 쓴다. `origin_shift` 는 프레임이 원점을 보류했을 때의 첫 조각 이동량 — 원점이 확정이면 0 이다.
 /// 글자 모양·커닝으로 줄 경계가 다른 것이나 단 폭 양자화(`ParagraphBox::body`)를 여기서 흡수하지 않는다.
@@ -683,42 +584,7 @@ mod tests {
         assert_eq!((got.pieces, got.next_y, got.push), (vec![0..0], Some(5_000), Some(Push::Down)));
     }
 
-    #[test]
-    fn same_pieces_keep_stored_split_at_planned_y() {
-        // 세 조각 한 물리 줄( split-in-first 꼴) — 저장 글 나눔(25·39)은 남고 y 는 새 진행 y.
-        let stored = [seg(0, 1980, 0, 9000, F), seg(25, 1980, 14000, 12000, 0), seg(39, 1980, 31000, 11520, L)];
-        let planned = [seg(0, 2000, 0, 9000, F), seg(24, 2000, 14000, 12000, 0), seg(40, 2000, 31000, 11520, L)];
-        let got = approve_stored_rows(&stored, &planned).unwrap();
-        assert_eq!(got.iter().map(|s| (s.text_start, s.vertical_pos)).collect::<Vec<_>>(), vec![(0, 2000), (25, 2000), (39, 2000)]);
-    }
-
-    // [hwpx-cowork] 2026-11-29 K9d: 깎이지 않은 틀은 글 나눔 줄 수가 달라도 저장 줄마다 조각이 같으면 승인 — y 는 첫 줄 진행 y + 저장 줄 사이.
-    #[test]
-    fn uncarved_frame_keeps_stored_rows_when_planned_break_differs() {
-        let stored = [seg(0, 14680, 0, 36848, F | L)];
-        let planned = [seg(0, 14700, 0, 36848, F | L), seg(30, 16680, 0, 36848, F | L)];
-        let got = approve_stored_rows_uncarved(&stored, &planned).unwrap();
-        assert_eq!(got.iter().map(|s| (s.text_start, s.vertical_pos)).collect::<Vec<_>>(), vec![(0, 14700)]);
-        let stored = [seg(0, 100, 0, 36848, F | L), seg(20, 2080, 0, 36848, F | L), seg(41, 4060, 0, 36848, F | L)];
-        let got = approve_stored_rows_uncarved(&stored, &planned).unwrap();
-        assert_eq!(got.iter().map(|s| s.vertical_pos).collect::<Vec<_>>(), vec![14700, 16680, 18660]);
-        // 조각이 다르면(폭 1HU) 승인하지 않음 · 저장 사다리가 문단 안에서 되돌아가면 승인하지 않음.
-        assert!(approve_stored_rows_uncarved(&[seg(0, 0, 0, 36847, F | L)], &planned).is_none());
-        assert!(approve_stored_rows_uncarved(&[seg(0, 5000, 0, 36848, F | L), seg(9, 0, 0, 36848, F | L)], &planned).is_none());
-    }
-
-    #[test]
-    fn piece_count_or_one_hu_difference_rejects() {
-        let stored = [seg(0, 0, 0, 42520, F | L)];
-        // 조각 수 다름.
-        assert!(approve_stored_rows(&stored, &[seg(0, 0, 0, 26000, F), seg(30, 0, 31000, 11520, L)]).is_none());
-        // 폭 1HU 다름 — 허용 오차 없음.
-        assert!(approve_stored_rows(&stored, &[seg(0, 0, 0, 42519, F | L)]).is_none());
-        // 시작만 다름(left-lane-below-minimum 꼴).
-        assert!(approve_stored_rows(&stored, &[seg(0, 0, 20000, 42520, F | L)]).is_none());
-    }
-
-    // [hwpx-cowork] 2026-11-27 줄 조각–·: 빈 앵커 줄 특례의 조건마다 타는·안 타는 쪽.
+    // [hwpx-cowork] 2026-11-27: 빈 앵커 줄 특례의 조건마다 타는·안 타는 쪽.
     #[test]
     fn empty_anchor_line_stays_follows_carve_branches() {
         use crate::model::control::{Bookmark, Control, Field};

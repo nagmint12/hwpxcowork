@@ -115,11 +115,14 @@ impl DocumentCore {
                 let style = self.styles.para_styles.get(usize::from(para.para_shape_id));
                 let top = plan.start + plan.text_spacing_before.unwrap_or_else(|| style.map_or(0.0, |style| style.spacing_before));
                 let top = px_to_hwpunit(top, self.dpi);
+                // [hwpx-cowork] 2026-12-27 계획의 줄은 상호 참조의 번호까지 든 글의 자리다. 파일에 적는 줄은 파일에 적히는 글만 센다.
+                let inserts = crate::renderer::list_layout::body_axis(para).map_or_else(Vec::new, |(_, inserts)| inserts);
+                let in_file = |at: u32| if inserts.is_empty() { at } else { crate::renderer::list_layout::to_file(&inserts, at) };
                 // 앞 단의 줄에 바로 이어져야 한 문단의 줄이다.
                 let own = built.entry(*at).or_insert_with(|| Some(Vec::new()));
                 let joined = own.as_mut().filter(|own| own.len() == from && to <= rows.len());
                 match joined {
-                    Some(own) => own.extend(rows[from..to].iter().map(|row| (LineSeg { vertical_pos: row.vertical_pos + top, ..row.clone() }, unit))),
+                    Some(own) => own.extend(rows[from..to].iter().map(|row| (LineSeg { vertical_pos: row.vertical_pos + top, text_start: in_file(row.text_start), ..row.clone() }, unit))),
                     None => *own = None,
                 }
                 // 이 조각이 문단의 끝이 아니면 다음 단의 계획이 잇는다. 끝까지 지었는지는 마지막 조각이 말한다.

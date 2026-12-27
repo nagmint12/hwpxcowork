@@ -1,7 +1,6 @@
 //! 상태의 불변 관측면. 쓰기 권한은 state 소유자에 한정한다.
 use crate::renderer::typeset::{
-    ColumnType, DeferredSquarePictureControl, EndnoteParaSource, EndnoteRef,
-    FootnoteRef, PageContent, PageItem, PageLayoutInfo, Paragraph, VisibleFloatExclusion,
+    ColumnType, DeferredSquarePictureControl, EndnoteParaSource, EndnoteRef, PageContent, PageItem, PageLayoutInfo, Paragraph, VisibleFloatExclusion,
 };
 /// [hwpx-cowork] 2026-12-07: 나뉘는 자리차지 표 위(`band_top`)에
 /// host 글줄 앞부분 `[0, start_row)` 만 먼저 확정하고 남은 줄 `[start_row, total)` 을 끝 조각 뒤로
@@ -68,9 +67,6 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) footnote_placement: crate::model::footnote::FootnotePlacement,
     pub(in crate::renderer::typeset) footnote_frames:
         Vec<crate::renderer::footnote_frames::Reservation>,
-    /// [hwpx-cowork] 2026-12-25 지금 여는 쪽에 이어질 본문 줄이 있어, 넘어온 개체 아래에 안 드는 각주를 나누거나 또 미뤄도 되는가
-    /// (`advance_for_rest_with_storage` 가 쪽을 여는 동안만 켠다).
-    pub(in crate::renderer::typeset) notes_wait_below_frame: bool,
     /// 다음 단 또는 물리 쪽에서 인출할 본문 각주를 문서 순서대로 보관한다.
     pub(in crate::renderer::typeset) deferred_body_footnotes:
         std::collections::VecDeque<super::notes::DeferredBodyFootnote>,

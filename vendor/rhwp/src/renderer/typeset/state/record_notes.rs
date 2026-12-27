@@ -115,7 +115,7 @@ impl TypesetState {
     /// 칸 안 각주와 같은 차례다(한/글 2022 시험지 `e09_note`: 넘어온 표 아래 넉 줄, 나머지 다섯 줄은 그다음 쪽). 각주가 자리를 먼저 잡으면 표를 덮는다. 앞 번호인 칸 안 각주가 이 쪽에도 다
     /// 실리지 않았으면 그 뒤다.
     pub(super) fn body_notes_wait_for_tables(&mut self) -> bool {
-        let wait = self.data.col_count == 1 && (self.data.record_piece_first || !self.data.queued_record_tables.is_empty() || self.has_record_notes());
+        let wait = self.data.col_count == 1 && (self.data.record_piece_first || self.has_queued_table_continuations() || self.has_record_notes());
         if wait && (self.has_deferred_body_footnotes() || !self.data.deferred_next_page_footnotes.is_empty()) {
             self.data.body_notes_below_tables = Some(self.data.pages.len());
         }
@@ -135,7 +135,7 @@ impl TypesetState {
 
     /// 새 쪽에 들어선 때. 이어질 조각이 있으면 조각이 먼저다 — 그 조각을 놓은 자리가 [`Self::step_record_notes`] 를 부른다.
     pub(super) fn enter_page_with_record_notes(&mut self) {
-        if !self.data.record_piece_first && self.data.queued_record_tables.is_empty() {
+        if !self.data.record_piece_first && !self.has_queued_table_continuations() {
             self.step_record_notes_below(self.data.current_height);
             // [hwpx-cowork] 2026-12-25 칸 안 각주가 이 쪽에서 끝났으면 그 뒤를 기다리던 본문 각주를 잇는다.
             if self.data.record_notes.is_empty() && self.data.body_notes_below_tables == Some(self.data.pages.len()) {

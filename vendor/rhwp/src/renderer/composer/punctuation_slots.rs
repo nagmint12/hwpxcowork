@@ -127,24 +127,6 @@ pub(crate) fn try_font_space_context<S: crate::renderer::style_resolver::storage
     Ok(out)
 }
 
-pub(super) fn character_style(
-    ch: char,
-    inherited: usize,
-    styles: &ResolvedStyleSet,
-    id: u32,
-) -> super::TextStyle {
-    match try_character_style(
-        ch,
-        inherited,
-        styles,
-        id,
-        &crate::renderer::style_resolver::storage::Unbounded,
-    ) {
-        Ok(style) => style,
-        Err(never) => match never {},
-    }
-}
-
 pub(super) fn try_character_style<S: crate::renderer::style_resolver::storage::Storage>(
     ch: char,
     inherited: usize,

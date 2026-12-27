@@ -124,7 +124,8 @@ export function compressedStatic(rootDir, { setHeaders } = {}) {
     setHeaders?.(res, file);
     if (!res.getHeader('Content-Type')) res.type(path.extname(file));
     if (!res.getHeader('Cache-Control')) res.setHeader('Cache-Control', 'public, max-age=0');
-    const etag = `"${copy.key.slice(0, 20)}-${enc}"`;
+    // 꼬리의 2: 0.9.5 까지의 서버가 빈 사본을 이 열쇠의 옛 ETag('-br')로 내보낸 일이 있다 — 그것을 캐시한 브라우저에 304 를 주면 빈 채로 남으므로 옛 ETag 와 맞지 않게 한다(2026-12-27)
+    const etag = `"${copy.key.slice(0, 20)}-${enc}2"`;
     res.setHeader('Content-Encoding', enc);
     res.setHeader('ETag', etag);
     res.setHeader('Last-Modified', stat.mtime.toUTCString());

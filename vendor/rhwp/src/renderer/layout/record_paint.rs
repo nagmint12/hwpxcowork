@@ -13,7 +13,7 @@ mod borders;
 mod caption;
 mod cell;
 mod floats;
-mod list;
+pub(in crate::renderer::layout) mod list;
 mod objects;
 mod own_table;
 mod placed;
@@ -156,9 +156,6 @@ pub(crate) fn painted_tables(doc: u64) -> usize {
 /// `line_width` 새로 지은 줄인데 그린 글이 줄 상자를 1px 넘게 벗어남.
 pub(super) fn note(name: &'static str) {
     NOTES.with_borrow_mut(|notes| *notes.entry(name).or_default() += 1);
-}
-pub(crate) fn paint_notes() -> BTreeMap<&'static str, u64> {
-    NOTES.with_borrow(Clone::clone)
 }
 
 impl LayoutEngine {
@@ -419,4 +416,9 @@ fn note_split_fill(style: Option<&crate::renderer::style_resolver::ResolvedBorde
     if style.is_some_and(|s| s.gradient.is_some() || s.image_fill.is_some()) {
         note("b10_fill");
     }
+}
+
+#[cfg(test)]
+pub(crate) fn paint_notes() -> BTreeMap<&'static str, u64> {
+    NOTES.with_borrow(Clone::clone)
 }

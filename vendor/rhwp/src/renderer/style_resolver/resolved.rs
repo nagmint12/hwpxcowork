@@ -643,6 +643,12 @@ pub struct ResolvedStyleSet {
 }
 
 impl ResolvedStyleSet {
+    /// 문단의 모양. 번호가 목록 밖이면(깨진 파일) 기본 모양이다 — 글도 개체도 줄 고리로 놓는다.
+    pub(crate) fn para_style(&self, para: &crate::model::paragraph::Paragraph) -> &ResolvedParaStyle {
+        static PLAIN: std::sync::OnceLock<ResolvedParaStyle> = std::sync::OnceLock::new();
+        self.para_styles.get(usize::from(para.para_shape_id)).unwrap_or_else(|| PLAIN.get_or_init(Default::default))
+    }
+
     pub(super) fn set_list_char_styles(&mut self, lists: Vec<ResolvedCharStyle>) {
         self.list_char_styles = (lists != self.char_styles).then(|| lists.into());
     }

@@ -1,12 +1,11 @@
 //! 표 셀 내용 레이아웃 (세로쓰기, 셀 도형, 내장 표)
 
-use super::super::composer::{compose_paragraph, ComposedParagraph};
+use super::super::composer::ComposedParagraph;
 use super::super::page_layout::LayoutRect;
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{hwpunit_to_px, TextStyle};
 use super::shape_layout::vertical_glyph;
-use super::text_measurement::resolved_to_text_style;
 use super::{CellContext, CellPathEntry, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;

@@ -47,23 +47,6 @@ impl ListMarkerGeometry {
         (start - self.line_px(line_idx)).min(own)
     }
 
-    /// [hwpx-cowork] 2026-12-27 새로 지은 줄에 다는 들여쓰기 표지(첫 줄, 이어지는 줄): 머리표 폭을 빼고도 들여 쓴 폭이 남는가(칸 목록의 `Room` 과 같은 셈).
-    /// 자동 내어쓰기 번호 문단은 들여쓰기가 0 이어도 이어지는 줄에 표지가 있다. 없으면 그리는 쪽이 그 줄을 여백에서 시작시킨다(시험지 `probe_objects_n6s2` 문단 44: 20.1px 왼쪽).
-    pub(crate) fn indentation_marks(&self, indent_px: f64, dpi: f64) -> (bool, bool) {
-        let some = |px: f64| crate::renderer::px_to_hwpunit(px, dpi) > 0;
-        (some(indent_px.max(0.0) + self.first_line_px - self.area_px), some((-indent_px).max(0.0) + self.rest_line_px))
-    }
-
-    /// 줄 나눔용 상자: `(가용폭에서 뺄 양, 합성 들여쓰기)`.
-    ///
-    /// 줄 채움은 첫 줄에서 `max(들여쓰기,0)`, 이어지는 줄에서 `max(−들여쓰기,0)` 을 뺀다.
-    /// 마커를 얹은 두 차감(첫 줄 R1, 이어지는 줄 R2)을 같은 규칙으로 나타내려면
-    /// `min(R1,R2)` 를 가용폭에서 빼고 `R1 − R2` 를 들여쓰기로 준다.
-    pub(crate) fn breaker_box(&self, indent_px: f64) -> (f64, f64) {
-        let first = indent_px.max(0.0) + self.first_line_px;
-        let rest = (-indent_px).max(0.0) + self.rest_line_px;
-        (first.min(rest), first - rest)
-    }
 }
 
 /// 글자모양을 본문에서 상속해도 언어별 크기·장평·글꼴은 마커 문자열로 선택한다.
@@ -186,11 +169,11 @@ pub(super) fn list_marker_geometry_for(
     } else {
         distance_font_size * head.text_distance as f64 / 100.0
     };
-    // 기본 개요에서 bit2가 꺼졌으면 형식의 예약 칸을 쓴다. 실제 글리프 폭은
+    // bit2(글자 폭에 맞춤)가 꺼졌으면 번호 꼴의 예약 칸을 쓴다. 실제 글리프 폭은
     // 정렬과 paint에 계속 사용한다. 이 영역을 줄 나눔과 최종 배치가 함께 소비한다.
     let reference_px = if !bullet && head.attr & (1 << 2) == 0 {
-        head.reference_width_em
-            .map(|em| f64::from(em) * style.font_size * style.ratio)
+        head.reference_half_ems
+            .map(|halves| f64::from(halves) * style.font_size * style.ratio / 2.0)
             .unwrap_or(glyph_px)
     } else {
         glyph_px

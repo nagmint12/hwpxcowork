@@ -325,7 +325,12 @@ fn a_table_edited_while_the_pages_are_put_off_is_drawn_as_it_is_now() {
                 edit(core, para, control);
             }
             if edited.document.sections[0].paragraphs.get(para).is_some_and(has_table) {
-                edited.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0).unwrap();
+                let caret = edited.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0);
+                let shown = |core: &DocumentCore| {
+                    let pages = core.pagination[0].pages.iter().enumerate();
+                    pages.flat_map(|(at, page)| page.column_contents.iter().flat_map(|c| &c.items).filter(|item| item.para_index() == para).map(move |item| format!("{at}: {item:?}"))).collect::<Vec<_>>()
+                };
+                assert!(caret.is_ok(), "{name}: {caret:?} — 표 문단 {:?}", shown(&edited));
             }
             trees(&edited);
             assert_eq!(tallies().iter().find(|(name, _)| *name == "record_stale").unwrap().1, 0, "{name}: 낡은 기록이 그리기까지 왔다");

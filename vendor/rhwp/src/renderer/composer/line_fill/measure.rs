@@ -14,54 +14,6 @@ pub(super) fn reflow_scalar_width(ch: char, style: &crate::renderer::TextStyle) 
     estimate_text_width_unrounded(display.encode_utf8(&mut bytes), style)
 }
 
-/// 토큰 텍스트의 폭을 글자별 언어 인식 측정으로 합산한다.
-pub(super) fn measure_token_width(
-    metric_scope: &ParagraphMetricScope,
-    text: &str,
-    start_char_idx: usize,
-    char_offsets: &[u32],
-    char_shapes: &[CharShapeRef],
-    styles: &ResolvedStyleSet,
-    default_lang: usize,
-    inline_controls: &[FlowInlineControl],
-) -> f64 {
-    let mut iter = text.chars();
-    let first = iter.next();
-    if let Some(first) = first.filter(|_| iter.clone().next().is_none()) {
-        return match try_measure_token_chars(
-            metric_scope,
-            std::slice::from_ref(&first),
-            start_char_idx,
-            char_offsets,
-            char_shapes,
-            styles,
-            default_lang,
-            inline_controls,
-            false,
-            &crate::renderer::style_resolver::storage::Unbounded,
-        ) {
-            Ok((width, _)) => width,
-            Err(never) => match never {},
-        };
-    }
-    let chars: Vec<_> = text.chars().collect();
-    match try_measure_token_chars(
-        metric_scope,
-        &chars,
-        start_char_idx,
-        char_offsets,
-        char_shapes,
-        styles,
-        default_lang,
-        inline_controls,
-        false,
-        &crate::renderer::style_resolver::storage::Unbounded,
-    ) {
-        Ok((width, _)) => width,
-        Err(never) => match never {},
-    }
-}
-
 /// Scalar display uses the shared mapping without per-glyph heap strings.
 pub(super) fn metric_display<'a, S: crate::renderer::style_resolver::storage::Storage>(
     chars: &[char],
@@ -147,37 +99,6 @@ pub(super) fn try_measure_token_chars<S: crate::renderer::style_resolver::storag
         offset = cluster_end;
     }
     Ok((total, char_widths))
-}
-
-/// [hwpx-cowork] 2026-11-27 줄 조각: 줄 첫 글자 하나(첫가끝 묶음)의 전진폭(px) — 토큰을 재는 것과 같은 자(`try_measure_token_chars`)로,
-/// 줄머리 금칙으로 붙은 뒤 글자는 넣지 않는다. 줄 첫 글자 수용 판단(첫 글자 수용·조각 채움 경계)만 쓴다.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn try_first_cluster_width_px<S: crate::renderer::style_resolver::storage::Storage>(
-    text_chars: &[char],
-    at: usize,
-    char_offsets: &[u32],
-    char_shapes: &[CharShapeRef],
-    styles: &ResolvedStyleSet,
-    space_metric: SpaceMetric,
-    inline_controls: &[FlowInlineControl],
-    literal_figure_spaces: &[usize],
-    storage: &S,
-) -> Result<f64, S::Error> {
-    let end = hangul_jamo_cluster_end(text_chars, at);
-    // [hwpx-cowork] 2026-12-10 글꼴 공백폭 공백의 크기·장평 슬롯 — 줄 구성(`try_resolve_run_slots`)과 같은 규칙.
-    let font_space = super::super::punctuation_slots::try_font_space_context(
-        text_chars, char_offsets, char_shapes, styles, storage,
-    )?;
-    let metric_scope = ParagraphMetricScope::try_new(text_chars, styles, storage)?
-        .with_space_metric(space_metric)
-        .with_literal_figure_spaces(literal_figure_spaces)
-        .with_font_space_context(&font_space);
-    let lang = detect_lang_category(text_chars[at]);
-    let (width, _) = try_measure_token_chars(
-        &metric_scope, &text_chars[at..end], at, char_offsets, char_shapes, styles, lang,
-        inline_controls, false, storage,
-    )?;
-    Ok(width)
 }
 
 /// [#7702] `start` 에서 시작하는 첫가끝 자모 묶음(초성 + 중성 (+ 종성))의 끝 (배타).

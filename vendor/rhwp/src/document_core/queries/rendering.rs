@@ -32,7 +32,6 @@ use crate::renderer::kerning::{
 };
 use crate::renderer::layer_renderer::LayerRenderer;
 use crate::renderer::layout::{estimate_text_width_exact, CellContext};
-use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::{
     HeaderFooterRef, MasterPageRef, PageContent, PaginationResult,
 };
@@ -41,7 +40,6 @@ use crate::renderer::render_tree::{
 };
 use crate::renderer::svg::SvgRenderer;
 use crate::renderer::svg_layer::SvgLayerRenderer;
-use crate::renderer::typeset::TypesetEngine;
 use crate::renderer::TextStyle;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -656,311 +654,6 @@ fn collect_exact_font_slots_from_shape_selected(
 }
 
 // ── [#2004] 부동 전면 이미지 스택 → 인라인 재분류 (render-전용, 원본 무손상) ──
-
-/// 부동(tac=false) 그림/그림-도형의 공통 속성(읽기).
-fn floating_stack_picture_common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
-    match ctrl {
-        Control::Picture(pic) => Some(&pic.common),
-        Control::Shape(shape) => match shape.as_ref() {
-            crate::model::shape::ShapeObject::Picture(p) => Some(&p.common),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// 동일 위치·겹침불허·전면급 부동 그림 스택의 폭·높이 범위.
-///
-/// 모든 control이 비-TAC Square 그림/그림-도형이고, 가시 텍스트가 없으며, 세로 offset이
-/// 그림 높이 하나 안에서 겹칠 때만 반환한다. 본문 정규화와 #1995 낱장 배치 억제가 같은
-/// 저장 형상을 판정하도록 이 조건을 한 곳에 둔다.
-pub(crate) fn floating_image_stack_extents(para: &Paragraph, min_height_hu: i32) -> Option<(i32, i32)> {
-    use crate::model::shape::{HorzAlign, TextWrap, VertAlign};
-
-    fn horizontal_start_twice(offset: i64, size: i64, align: HorzAlign) -> i64 {
-        match align {
-            HorzAlign::Left | HorzAlign::Inside => offset.saturating_mul(2),
-            HorzAlign::Center => offset.saturating_mul(2).saturating_sub(size),
-            HorzAlign::Right | HorzAlign::Outside => offset
-                .saturating_mul(-2)
-                .saturating_sub(size.saturating_mul(2)),
-        }
-    }
-
-    fn vertical_start_twice(offset: i64, size: i64, align: VertAlign) -> i64 {
-        match align {
-            VertAlign::Top | VertAlign::Inside => offset.saturating_mul(2),
-            VertAlign::Center => offset.saturating_mul(2).saturating_sub(size),
-            VertAlign::Bottom | VertAlign::Outside => offset
-                .saturating_mul(-2)
-                .saturating_sub(size.saturating_mul(2)),
-        }
-    }
-    if para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}') {
-        return None;
-    }
-    if para.controls.is_empty() {
-        return None;
-    }
-    let mut count = 0usize;
-    let mut common_frame = None;
-    let mut overlap_left = i64::MIN;
-    let mut overlap_right = i64::MAX;
-    let mut overlap_top = i64::MIN;
-    let mut overlap_bottom = i64::MAX;
-    let mut min_pic_h = i32::MAX;
-    let mut min_pic_w = i32::MAX;
-    let mut max_pic_h = i32::MIN;
-    for ctrl in &para.controls {
-        let common = floating_stack_picture_common(ctrl)?;
-        if common.treat_as_char
-            || !matches!(common.text_wrap, TextWrap::Square)
-            || common.allow_overlap
-            || (common.height as i32) < min_height_hu
-        {
-            return None;
-        }
-        let frame = (
-            common.horz_rel_to,
-            common.horz_align,
-            common.width_criterion,
-            common.vert_rel_to,
-            common.vert_align,
-            common.height_criterion,
-        );
-        if let Some(expected) = common_frame {
-            if frame != expected {
-                return None;
-            }
-        } else {
-            common_frame = Some(frame);
-        }
-
-        // Compare alignment-relative physical origins in doubled HWPUNIT so
-        // center alignment retains half-size terms without rounding. The
-        // shared frame origin cancels only after alignment is applied.
-        let width = i64::from(common.width);
-        let height = i64::from(common.height);
-        let left = horizontal_start_twice(
-            i64::from(common.horizontal_offset as i32),
-            width,
-            common.horz_align,
-        );
-        let top = vertical_start_twice(
-            i64::from(common.vertical_offset as i32),
-            height,
-            common.vert_align,
-        );
-        let right = left.saturating_add(width.saturating_mul(2));
-        let bottom = top.saturating_add(height.saturating_mul(2));
-        overlap_left = overlap_left.max(left);
-        overlap_right = overlap_right.min(right);
-        overlap_top = overlap_top.max(top);
-        overlap_bottom = overlap_bottom.min(bottom);
-        min_pic_h = min_pic_h.min(common.height as i32);
-        min_pic_w = min_pic_w.min(common.width as i32);
-        max_pic_h = max_pic_h.max(common.height as i32);
-        count += 1;
-    }
-    // A touching edge has zero overlap and is an ordinary adjacent layout.
-    // Keep the inequalities strict on both axes so the compatibility rewrite
-    // cannot invent flow at either horizontal or vertical boundaries.
-    (count >= 2 && overlap_left < overlap_right && overlap_top < overlap_bottom)
-        .then_some((min_pic_w, max_pic_h))
-}
-
-/// 한 문단이 "동일 위치·겹침불허·전면급 부동 그림 다수" 스택인지.
-/// 한글은 이런 그림을 쪽당 1장씩 배치하지만 rhwp 는 앵커 쪽에 겹쳐 그린다(#2004 부동 변종).
-/// 게이트를 좁혀(모든 컨트롤이 tac=false·Square·overlap=false·전면급 그림 + 같은 기준틀의
-/// 2D 교집합 + 개수≥2 + 가시 텍스트 없음) 일반 부동개체 문단 오검출을 차단한다.
-fn para_is_floating_image_stack(para: &Paragraph, min_height_hu: i32) -> bool {
-    floating_image_stack_extents(para, min_height_hu).is_some()
-}
-
-/// [#4770] 본문 그림 스택이 "앵커 쪽에 겹친 채 남는" 저장 형상인지.
-///
-/// 두 조건이 함께 성립해야 한다:
-/// 1. 저장 첫 줄이 그림 폭 이상 오른쪽에서 시작(cs ≥ min 그림 폭) — 저작 한글이
-///    빈 줄을 Square 배제로 그림 **옆에** 끼운 흔적.
-/// 2. 첫 그림이 앵커 위치의 본문 하단에 물리적으로 들어감(저장 vpos + max 그림
-///    높이 ≤ 본문 하단 절대 좌표) — 들어가지 않으면 한글은 겹침불허 캐스케이드로 낱장 분산한다.
-///
-/// HPV 코호트 s2/pi1007(그림 24장 150×212mm, cs=42520·vpos=5040, 한글 1쪽)은 둘 다
-/// 성립 → 스택 유지. #2004 본문 96장(cs=0·vpos=53602, 한글 96쪽)과 셀 스택 픽스처
-/// (cs-옆끼임이나 그림 h≈65k 가 잔여에 안 들어감, 한글 8쪽)는 성립하지 않아 기존
-/// 낱장 분산이 보존된다. **셀 내부 스택에는 적용하지 않는다** — 컨테이너가 쪽이
-/// 아니라 셀이라 잔여 판정의 기준이 다르다.
-///
-/// `vertical_pos`는 페이지 상단 기준 절대 좌표이므로 `body_bottom_hu`와 비교해야 한다.
-/// 이 계약은 본문 정규화와 typeset의 #1995 낱장 배치 억제가 함께 사용한다.
-pub(crate) fn body_pile_stays_on_anchor_page(
-    para: &Paragraph,
-    min_height_hu: i32,
-    body_bottom_hu: i32,
-) -> bool {
-    let Some((min_pic_w, max_pic_h)) = floating_image_stack_extents(para, min_height_hu) else {
-        return false;
-    };
-    para.line_segs.first().is_some_and(|seg| {
-        // [hwpx-cowork] 2026-12-27 파일 줄에서는 가로 자리만 근거다 — 줄이 그림 옆에 서 있으면 그림은 앵커 쪽에 들었던 것이다.
-        seg.column_start >= min_pic_w
-            && (seg.is_file_line() || seg.vertical_pos.saturating_add(max_pic_h) <= body_bottom_hu)
-    })
-}
-
-/// 문단의 그림/그림-도형을 인라인(tac=true)으로 재분류(정규화본에만 적용, 원본 무손상).
-fn reclassify_floating_pictures_inline(para: &mut Paragraph) {
-    for ctrl in para.controls.iter_mut() {
-        match ctrl {
-            Control::Picture(pic) => pic.common.treat_as_char = true,
-            Control::Shape(shape) => {
-                if let crate::model::shape::ShapeObject::Picture(p) = shape.as_mut() {
-                    p.common.treat_as_char = true;
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Find widthless source records within an entirely unplaced HWPX section.
-/// Keep the source IR; only its shared render copy takes the no-cache path.
-fn has_widthless_stored_rows(para: &Paragraph) -> bool {
-    (!para.line_segs.is_empty()
-        && para.line_segs.iter().all(|seg| {
-            seg.segment_width <= 0
-                && !seg.is_built()
-        }))
-        || para.controls.iter().any(|control| match control {
-            Control::Table(table) => {
-                table
-                    .cells
-                    .iter()
-                    .any(|cell| cell.paragraphs.iter().any(has_widthless_stored_rows))
-                    || table.caption.as_ref().is_some_and(|caption| {
-                        caption.paragraphs.iter().any(has_widthless_stored_rows)
-                    })
-            }
-            _ => false,
-        })
-}
-
-/// A missing width alone does not invalidate an otherwise placed vertical
-/// ladder. Only an entirely unplaced source snapshot has no geometry to keep.
-fn section_has_unplaced_stored_rows(paragraphs: &[Paragraph]) -> bool {
-    fn unplaced(para: &Paragraph, found: &mut bool) -> bool {
-        para.line_segs.iter().all(|seg| {
-            if seg.is_built() {
-                return true;
-            }
-            *found = true;
-            seg.segment_width <= 0 && seg.column_start == 0 && seg.vertical_pos == 0
-        }) && para.controls.iter().all(|control| match control {
-            Control::Table(table) => {
-                table
-                    .cells
-                    .iter()
-                    .all(|cell| cell.paragraphs.iter().all(|p| unplaced(p, found)))
-                    && table
-                        .caption
-                        .as_ref()
-                        .is_none_or(|caption| caption.paragraphs.iter().all(|p| unplaced(p, found)))
-            }
-            _ => true,
-        })
-    }
-    let mut found = false;
-    paragraphs.iter().all(|para| unplaced(para, &mut found)) && found
-}
-
-fn discard_widthless_rows_for_render(para: &mut Paragraph) {
-    if !para.line_segs.is_empty()
-        && para.line_segs.iter().all(|seg| {
-            seg.segment_width <= 0
-                && !seg.is_built()
-        })
-    {
-        para.replace_line_segs_with_space_metrics(Vec::new(), Vec::new());
-    }
-    for control in &mut para.controls {
-        if let Control::Table(table) = control {
-            for cell in &mut table.cells {
-                for child in &mut cell.paragraphs {
-                    discard_widthless_rows_for_render(child);
-                }
-            }
-            if let Some(caption) = &mut table.caption {
-                for child in &mut caption.paragraphs {
-                    discard_widthless_rows_for_render(child);
-                }
-            }
-        }
-    }
-}
-
-/// [#2004] 문단이 품은 표의 셀에서 부동 이미지 스택을 "이미지 1장짜리 inline 문단 N개"로
-/// 분할·재분류한다(정규화본 전용, 원본 무손상). 156714340: 1×1 부동 표 셀에 전면 Square
-/// 이미지 5장 스택. 부동 이미지는 셀 앵커 절대배치라 겹치고, flow 에 없어 intra-cell
-/// 분할이 못 나눈다 → inline 문단 단위로 나눠 셀 흐름 유닛이 되게 한다. 변경 시 true.
-fn reclassify_cell_floating_stacks(para: &mut Paragraph, min_height_hu: i32) -> bool {
-    let mut changed = false;
-    for ctrl in para.controls.iter_mut() {
-        if let Control::Table(table) = ctrl {
-            for cell in table.cells.iter_mut() {
-                if !cell
-                    .paragraphs
-                    .iter()
-                    .any(|p| para_is_floating_image_stack(p, min_height_hu))
-                {
-                    continue;
-                }
-                let mut new_paras: Vec<Paragraph> = Vec::with_capacity(cell.paragraphs.len());
-                for cell_para in cell.paragraphs.drain(..) {
-                    if para_is_floating_image_stack(&cell_para, min_height_hu) {
-                        // [#2004 Stage1] 분할 문단에 이미지 높이를 담은 합성 line_seg 를
-                        // 부여한다. line_segs 를 비우면 셀 composition 이 placeholder
-                        // 1줄(400HWPU)로 붕괴해 셀 측정이 스택 총높이를 못 본다(3차 실증).
-                        // raw_lh(이미지 높이) ≥ font size 라 corrected_line_height 가
-                        // 줄간격 팽창 없이 그대로 반영한다.
-                        use crate::model::paragraph::LineSeg;
-                        let template = cell_para.line_segs.first().cloned().unwrap_or_default();
-                        let mut cum_vpos = template.vertical_pos;
-                        for img_ctrl in &cell_para.controls {
-                            let mut sp = cell_para.clone();
-                            sp.controls = vec![img_ctrl.clone()];
-                            let img_h = floating_stack_picture_common(img_ctrl)
-                                .map(|cm| cm.height as i32)
-                                .unwrap_or(template.line_height);
-                            sp.publish_object_projection(vec![LineSeg {
-                                text_start: 0,
-                                vertical_pos: cum_vpos,
-                                line_height: img_h,
-                                text_height: img_h,
-                                baseline_distance: img_h,
-                                line_spacing: 0,
-                                column_start: 0,
-                                segment_width: template.segment_width,
-                                // 이 줄은 원문 inline 문단이 아니라 부동 그림 스택을
-                                // 분리하면서 만든 합성 산출물이다. 후속 layout이 원문
-                                // inline 그림과 구분할 수 있도록 provenance를 남긴다.
-                                tag: LineSeg::TAG_SINGLE_SEGMENT_LINE
-                                    | LineSeg::TAG_IMPLEMENTATION_PROPERTY,
-                            }]);
-                            cum_vpos = cum_vpos.saturating_add(img_h);
-                            reclassify_floating_pictures_inline(&mut sp);
-                            new_paras.push(sp);
-                        }
-                        changed = true;
-                    } else {
-                        new_paras.push(cell_para);
-                    }
-                }
-                cell.paragraphs = new_paras;
-            }
-        }
-    }
-    changed
-}
 
 pub(crate) fn uses_hwp3_origin_page_tolerance(document: &Document) -> bool {
     let total_paragraphs: usize = document.sections.iter().map(|s| s.paragraphs.len()).sum();
@@ -5443,7 +5136,7 @@ impl DocumentCore {
         self.body_page_field_error = None;
         self.paginate_pass_with_storage(&empty_breaks, storage)?;
         crate::document_core::open_mark("p.pass", false);
-        if self.interactive_layout.section.is_some() || self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 최종 쪽 번호가 정해진 세대에서만 필드와 각주를 확정한다.
+        if self.interactive_layout.section.is_some() { return Ok(()); } // [hwpx-cowork] 최종 쪽 번호가 정해진 세대에서만 필드와 각주를 확정한다.
         self.settle_body_page_fields(&empty_breaks);
         crate::document_core::open_mark("p.fields", false);
         // [hwpx-cowork] 쪽마다 새로 각주는 쪽이 정해진 뒤에 번호가 정해진다.
@@ -5490,13 +5183,7 @@ impl DocumentCore {
         // [hwpx-cowork] 조판의 기억은 측정 환경(dpi·글꼴 측정 문맥·보충 측정값·호환 정책)이 그대로면 남긴다. 한정된 Storage(PDF 들여오기)는 매 할당을 계수하는데 기억에서 꺼낸
         // 사본이 그 계수를 우회하므로 기억을 쓰지 않는다.
         let layout_environment = self.layout_environment_stamp();
-        // [hwpx-cowork] 문단 구성 기억: 구조 편집 뒤에도 남긴다 — 환경이 달라졌을 때만 비운다(`renderer::layout_memo`).
-        let paragraph_format_memo =
-            S::UNBOUNDED.then(|| std::sync::Arc::clone(&self.paragraph_format_memo));
-        if let Some(memo) = &paragraph_format_memo {
-            memo.begin_pass(layout_environment);
-        }
-        // [hwpx-cowork] 측정의 프레임 재구성 기억도 같은 수명이다.
+        // [hwpx-cowork] 측정의 프레임 재구성 기억: 구조 편집 뒤에도 남긴다 — 환경이 달라졌을 때만 비운다(`renderer::layout_memo`).
         let measure_frame_memo =
             S::UNBOUNDED.then(|| std::sync::Arc::clone(&self.measure_frame_memo));
         if let Some(memo) = &measure_frame_memo {
@@ -5554,7 +5241,6 @@ impl DocumentCore {
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);
         self.compute_render_normalized_with_storage(storage)?;
         crate::document_core::open_mark("p.normalize", false);
-        if self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 같은 구역의 저장 줄이 모두 준비된 뒤에 높이 측정을 시작한다.
         let issue2424_normalize_elapsed = issue2424_normalize_started
             .map(|started| started.elapsed())
             .unwrap_or_default();
@@ -5932,11 +5618,9 @@ impl DocumentCore {
                 let typesetter = TypesetEngine::new_with_render_normalization(
                     self.dpi,
                     std::sync::Arc::clone(&self.render_normalization.overlay),
-                ).with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-                    // [hwpx-cowork] 바뀌지 않은 문단의 구성은 문서의 기억에서 찾는다.
-                    .with_paragraph_format_memo(paragraph_format_memo.clone());
-                // [hwpx-cowork] 2026-11-10: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
-                // 예산을 채웠으면(실문서A: 표지·차례 구역) 이 구역은 한 쪽만 짜고 멈춘다(step 의 쪽 예산은 최소 1).
+                ).with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+                // [hwpx-cowork] 2026-11-10 P2: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
+                // 예산을 채웠으면(경찰대학: 표지·차례 구역) 이 구역은 한 쪽만 짜고 멈춘다(step 의 쪽 예산은 최소 1).
                 // 미주를 앞 구역에서 모아 오는 마지막 구역(RenderAll)은 빌린 목록을 작업에 담을 수 없어 한 번에 짠다.
                 let progressive_page_budget = self.interactive_layout.advancing.then_some(1).or_else(|| self.progressive_open_page_budget
                     .filter(|_| !matches!(endnote_deferral, EndnoteDeferral::RenderAll(_)))
@@ -6690,14 +6374,6 @@ impl DocumentCore {
         storage: &S,
     ) -> Result<(), S::Error> {
         let sec_count = self.document.sections.len();
-        // [hwpx-cowork] 저장 줄 투영 기억: 환경이 달라졌으면 여기서 비운다(이 정규화는 쪽 나눔 밖에서도 돈다).
-        let stored_rows_memo = S::UNBOUNDED.then(|| std::sync::Arc::clone(&self.stored_rows_memo));
-        if let Some(memo) = &stored_rows_memo {
-            memo.sync_environment(self.layout_environment_stamp());
-        }
-        let profile = self.effective_layout_profile();
-        let normalize_widthless_rows =
-            profile.hwpx_stored_layout() && !profile.legacy_hwp3_stored_geometry();
         let additional =
             sec_count.saturating_sub(self.render_normalization.section_revisions.len());
         storage.reserve(&mut self.render_normalization.section_revisions, additional)?;
@@ -6745,408 +6421,24 @@ impl DocumentCore {
                 self.compose_record_hosts(idx, tables);
             }
             let section = &self.document.sections[idx];
-            let _seats = record_tables.as_ref().map(|tables| tables.seat(&section.paragraphs));
-            // 원고지 구역은 글 문단을 칸 격자로 짠다(렌더 사본에서만).
-            let cell_grid = section.section_def.cell_grid();
-            let cached_frames =
-                crate::renderer::render_normalization::cached_frame_owner::normalize_with_storage(
-                    &section.paragraphs,
-                    &self.styles,
-                    self.dpi,
-                    crate::renderer::style_resolver::missing_char_table(&self.document),
-                    profile.hwpx_container() && !profile.legacy_hwp3_stored_geometry(),
-                    storage,
-                )?;
-            let source_paragraphs = cached_frames.as_deref().unwrap_or(&section.paragraphs);
-            let pd = &section.section_def.page_def;
-            let body_area = PageAreas::from_page_def(pd).body_area;
-            let body_h_hu = body_area.height();
-            let body_bottom_hu = body_area.bottom;
-            let min_height_hu = (body_h_hu / 2).max(1);
-            let matches: Vec<usize> = storage.collect(
-                source_paragraphs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| {
-                        para_is_floating_image_stack(p, min_height_hu)
-                            && !body_pile_stays_on_anchor_page(p, min_height_hu, body_bottom_hu)
-                    })
-                    .map(|(i, _)| i),
-            )?;
-            let stale_glyph_partitions: Vec<usize> = section.paragraphs.iter().enumerate()
-                .filter(|(_, p)| crate::renderer::missing_glyph_policy::body_partition_needs_reflow(p, &self.styles))
-                .map(|(i, _)| i).collect();
-            // [#2004] 표 셀 내부 부동 이미지 스택 검출(본문 스택과 별개 경로).
-            let has_cell_stack = source_paragraphs.iter().any(|p| {
-                p.controls.iter().any(|ctrl| match ctrl {
-                    Control::Table(table) => table.cells.iter().any(|cell| {
-                        cell.paragraphs
-                            .iter()
-                            .any(|cp| para_is_floating_image_stack(cp, min_height_hu))
-                    }),
-                    _ => false,
-                })
-            });
-            let math_tables =
-                crate::renderer::render_normalization::math_table::normalize_with_storage(
-                    source_paragraphs,
-                    &self.styles,
-                    storage,
-                )?;
-            let math_textboxes =
-                crate::renderer::render_normalization::math_textbox::normalize_with_storage(
-                    math_tables.as_deref().unwrap_or(source_paragraphs),
-                    &self.styles,
-                    storage,
-                )?;
-            let text_metrics = if !profile.hwp3_layout() && !self.styles.word_compat_target {
-                crate::renderer::render_normalization::stored_text_metrics::normalize_with_storage(
-                    math_textboxes
-                        .as_deref()
-                        .or(math_tables.as_deref())
-                        .unwrap_or(source_paragraphs),
-                    &self.styles,
-                    self.dpi,
-                    profile.hwpx_stored_layout() && !profile.hwp5_origin_hwpx(),
-                    storage,
-                )?
-            } else {
-                None
-            };
-            let text_metric_changes: Vec<usize> = text_metrics
-                .as_deref()
-                .map(|paragraphs| {
-                    let source = math_textboxes
-                        .as_deref()
-                        .or(math_tables.as_deref())
-                        .unwrap_or(source_paragraphs);
-                    storage.collect(
-                        paragraphs
-                            .iter()
-                            .zip(source)
-                            .enumerate()
-                            .filter(|(_, (projected, original))| {
-                                projected.line_segs.iter().zip(&original.line_segs).any(
-                                    |(projected, original)| {
-                                        projected.line_height != original.line_height
-                                            || projected.text_height != original.text_height
-                                            || projected.baseline_distance
-                                                != original.baseline_distance
-                                    },
-                                )
-                            })
-                            .map(|(index, _)| index),
-                    )
-                })
-                .transpose()?
-                .unwrap_or_default();
-            // 프로그램 교체는 어느 형식에서도 현재 줄 메트릭을 바꿀 수 있다.
-            // 기존 목록 캐시 갱신의 형식·저장 프레임 경계는 별도로 보존한다.
-            let refresh_markers = (profile.hwp5_stored_pagination_layout()
-                || profile.hwpx_stored_layout())
-                && !profile.legacy_hwp3_stored_geometry();
-            let mut stored_word_tails = if let Some((_, result)) = self.interactive_layout.ready_rows.take_if(|(s, _)| *s == idx) {
-                result
-            } else if !profile.session_edited() {
-                // 구판 자체 변환본은 원 HWP의 줄을 보존했지만 XML 1.2의
-                // 여백 단위는 달라졌다. marker 2 이후와 한컴 원본은 제외한다.
-                let previous_margins = if self
-                    .document
-                    .hwpx_aux_entry(crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH)
-                    == Some(b"1")
-                    && self.document.doc_info.hwpml_version.as_deref() == Some("1.2")
-                {
-                    crate::renderer::composer::stored_margin_context::previous_margin_styles_with_storage(
-                        &self.document.doc_info,
-                        &self.styles,
-                        self.dpi, storage,
-                    )?
-                } else {
-                    None
-                };
-                if self.interactive_layout.slices_whole_section(source_paragraphs.len()) && S::UNBOUNDED {
-                    // [hwpx-cowork] 순서가 있는 저장 줄 투영도 현재 구역의 원본·중간 투영을
-                    // 이어서 처리한다. 이미 갱신한 앞 구역과 아직 남은 구역의 캐시는 보존한다.
-                    let columns = Self::find_initial_column_def(source_paragraphs);
-                    let source = text_metrics.or(math_textboxes).or(math_tables).or(cached_frames);
-                    self.interactive_layout.stored_rows = Some(crate::renderer::render_normalization::stored_word_tail::StoredBodyRowsJob::new(
-                        idx, source, section.paragraphs.len(), pd, &columns, self.dpi, refresh_markers, previous_margins,
-                    ));
-                    out.extend(previous.into_iter().skip(idx));
-                    self.render_normalization.sections = out;
-                    self.render_normalization.unprojected_revisions = unprojected;
-                    return Ok(());
-                }
-                crate::renderer::render_normalization::stored_word_tail::normalize_with_storage(
-                    text_metrics
-                        .as_deref()
-                        .or(math_textboxes.as_deref().or(math_tables.as_deref()))
-                        .unwrap_or(source_paragraphs),
-                    &self.styles,
-                    pd,
-                    &Self::find_initial_column_def(source_paragraphs),
-                    refresh_markers,
-                    self.dpi,
-                    previous_margins.as_ref(),
-                    stored_rows_memo.as_deref(),
-                    storage,
-                )?
-            } else {
-                None
-            };
-            // [hwpx-cowork] 2026-12-25 떠 있는 종류를 켠 문서만 — 끈 길의 결과는 그대로다.
-            if let Some(rows) = stored_word_tails.as_mut() {
-                let source = text_metrics.as_deref().or(math_textboxes.as_deref().or(math_tables.as_deref())).unwrap_or(source_paragraphs);
-                crate::renderer::render_normalization::stored_word_tail::keep_page_origins(source, rows);
-            }
-            let paragraph_geometry_changed = cached_frames.is_some()
-                || stored_word_tails.is_some()
-                || math_textboxes.is_some()
-                || math_tables.is_some();
-            let unplaced_rows =
-                normalize_widthless_rows && section_has_unplaced_stored_rows(source_paragraphs);
-            let widthless: Vec<usize> = storage.collect(
-                source_paragraphs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, para)| unplaced_rows && has_widthless_stored_rows(para))
-                    .map(|(index, _)| index),
-            )?;
-            let mut inline_frames = storage.vec(0)?;
-            let stored_frames = (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout()) && !profile.session_edited();
-            // [hwpx-cowork] 2026-12-25 표와 빈칸만 든 문단은 저장 줄이 없는 문서와 고친 문서에서도 엔진이 지은 줄을 다시 짓는다 — 본문 채움은
-            // 빈칸과 안 드는 표를 한 줄로 보고, 여는 단계는 뒤에서 단 수가 바뀐 문단도 첫 단 정의의 폭으로 짓는다(공개 문서 `issue6140` 문단 137, 저장 줄 지운 판:
-            // 표 한/글 6,413 · 엔진 13,899).
-            let (mut columns, mut width) = (None, None);
-            for (index, paragraph) in source_paragraphs.iter().enumerate() {
-                if let Some(definition) = paragraph.band_definition() {
-                    columns = Some(definition.clone());
-                    width = None;
-                }
-                if paragraph.stored_text_partition_is_dirty() || !paragraph.controls.iter().any(|c| matches!(c, Control::Table(table) if table.seat.get().is_some())) {
-                    continue;
-                }
-                let areas = width.get_or_insert_with(|| PageLayoutInfo::from_page_def(pd, columns.as_ref().unwrap_or(&Default::default()), self.dpi).column_areas);
-                let column = self.para_column_map.get(idx).and_then(|map| map.get(index)).map_or(0, |column| usize::from(*column));
-                let across = areas.get(column).or(areas.first()).map(|area| {
-                    let style = self.styles.para_styles.get(usize::from(paragraph.para_shape_id));
-                    crate::renderer::composer::ParagraphBox::body_for_style(area.width, style, self.dpi).effective()
-                });
-                if let Some(rows) = crate::renderer::composer::inline_box_rows::rows_beside_blanks(paragraph, &self.styles, self.dpi, across) {
-                    let mut projected = storage.clone_paragraph(paragraph)?;
-                    projected.line_segs = rows;
-                    storage.push(&mut inline_frames, (index, projected))?;
-                }
-            }
-            if stored_frames {
-                let beside_blanks = std::mem::replace(&mut inline_frames, storage.vec(0)?);
-                let mut beside_blanks = beside_blanks.into_iter().peekable();
-                for (index, paragraph) in source_paragraphs.iter().enumerate() {
-                    if let Some(made) = beside_blanks.next_if(|(at, _)| *at == index) {
-                        storage.push(&mut inline_frames, made)?;
-                        continue;
-                    }
-                    let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(
-                        paragraph, &self.styles, self.dpi, true, storage,
-                    )?;
-                    if projected.is_none() {
-                        projected = crate::renderer::composer::inline_box_rows::normalized_host_with_table_height_with_storage(paragraph, &self.styles, |table, ci| {
-                            // [hwpx-cowork] 2026-12-23 구역 측정과 같은 값(위·아래 캡션 포함).
-                            let _ = ci;
-                            Ok(table.seat.get().map(|(body, extra)| body + extra))
-                        }, storage)?;
-                    }
-                    if let Some(projected) = projected {
-                        storage.push(&mut inline_frames, (index, projected))?;
-                    }
-                }
-            }
-            if matches.is_empty()
-                && !has_cell_stack
-                && stale_glyph_partitions.is_empty()
-                && widthless.is_empty()
-                && inline_frames.is_empty()
-                && !paragraph_geometry_changed
-                && text_metrics.is_none()
-                && cell_grid.is_none()
-            {
+            // 저장 줄은 줄 고리가 줄마다 견주어 받는다. 여기서 미리 고치지 않는다 — 사본이 필요한 것은 글 문단을 칸 격자로 짜는 원고지 구역뿐이다.
+            let Some(grid) = section.section_def.cell_grid() else {
                 unprojected[idx] = Some(source_revision);
                 storage.push(&mut out, None)?;
                 crate::document_core::open_mark("n.result_none", false);
                 continue;
-            }
-            let mut np = match stored_word_tails
-                .or(text_metrics)
-                .or(math_textboxes)
-                .or(math_tables)
-            {
-                Some(paragraphs) => paragraphs,
-                None => storage.try_collect(
-                    source_paragraphs
-                        .iter()
-                        .map(|paragraph| storage.clone_paragraph(paragraph)),
-                )?,
             };
-            let mut frame_changes = Vec::new();
-            if !inline_frames.is_empty() {
-                let mut frames = inline_frames.into_iter().peekable();
-                let mut shift_hu = 0i32;
-                let mut previous_source_end = None;
-                for (index, paragraph) in np.iter_mut().enumerate() {
-                    let source = &source_paragraphs[index];
-                    let first = source.line_segs.first();
-                    if !matches!(source.column_type, ColumnBreakType::None)
-                        || first.is_some_and(|line| {
-                            previous_source_end.is_some_and(|end| line.vertical_pos < end)
-                        })
-                    {
-                        shift_hu = 0;
-                    }
-                    previous_source_end = source.line_segs.last().map(|line| line.vertical_pos);
-                    let projected = frames
-                        .peek()
-                        .is_some_and(|(i, _)| *i == index)
-                        .then(|| frames.next().unwrap().1);
-                    if let Some(projected) = projected {
-                        let (old_height, new_height) = if source.line_segs.len().max(projected.line_segs.len()) > 1 {
-                            // [hwpx-cowork] 2026-12-25 줄 수가 달라졌거나 표가 둘째 줄이면(`rows_beside_blanks`) 문단 전체의 걸음으로 뒤 문단을 옮긴다.
-                            let advance = |lines: &[crate::model::paragraph::LineSeg]| {
-                                let end = |line: &crate::model::paragraph::LineSeg| line.vertical_pos + crate::renderer::composer::line_spacing::line_advance(line);
-                                lines.first().zip(lines.last()).map_or(0, |(first, last)| end(last) - first.vertical_pos)
-                            };
-                            (advance(&source.line_segs), advance(&projected.line_segs))
-                        } else {
-                            let old_height =
-                                source.line_segs.first().map_or(0, |line| line.line_height);
-                            let new_height = projected
-                                .line_segs
-                                .first()
-                                .map_or(old_height, |line| line.line_height);
-                            (old_height, new_height)
-                        };
-                        *paragraph = projected;
-                        if shift_hu != 0 {
-                            for line in &mut paragraph.line_segs {
-                                line.vertical_pos = line.vertical_pos.saturating_sub(shift_hu);
-                            }
-                        }
-                        storage.push(&mut frame_changes, index)?;
-                        shift_hu = shift_hu.saturating_add(old_height - new_height);
-                    } else if shift_hu != 0 && !paragraph.line_segs.is_empty() {
-                        // 원점 이동은 문자 경계·가로 폭·공백 메트릭을 다시 만든
-                        // 것이 아니다. 원본 태그와 문자 축을 보존해야 조판·흡수·
-                        // paint가 같은 외부 어울림 줄을 소비한다. 구현 태그를
-                        // 붙이면 NO_LS 재조판과 접두 줄 끝점 누락이 함께 발생한다.
-                        for line in &mut paragraph.line_segs {
-                            line.vertical_pos = line.vertical_pos.saturating_sub(shift_hu);
-                        }
-                        storage.push(&mut frame_changes, index)?;
-                    }
-                }
-            }
-            for &index in &widthless {
-                discard_widthless_rows_for_render(&mut np[index]);
-            }
-            let grid_rows = cell_grid.map_or_else(Vec::new, |grid| {
-                crate::renderer::cell_grid::project_section_rows(
-                    &mut np,
-                    &self.document.doc_info.para_shapes,
-                    grid,
-                )
-            });
-            let repaired_partitions = !stale_glyph_partitions.is_empty();
-            if repaired_partitions {
-                let mut projected = Section {
-                    section_def: storage.clone_section_def(&section.section_def)?,
-                    paragraphs: np,
-                    ..Default::default()
-                };
-                let columns = Self::find_initial_column_def(&section.paragraphs);
-                let layout = PageLayoutInfo::from_page_def(pd, &columns, self.dpi);
-                let column_width = layout.column_areas.first().map(|a| a.width)
-                    .unwrap_or(layout.body_area.width);
-                let mut needs_vertical_reflow = false;
-                for &i in &stale_glyph_partitions {
-                    needs_vertical_reflow |= crate::renderer::missing_glyph_policy::refresh_body_partition(
-                        &mut projected.paragraphs[i], &self.styles, column_width, self.dpi,
-                    );
-                }
-                if needs_vertical_reflow {
-                    Self::reflow_zero_height_sections(
-                        std::slice::from_mut(&mut projected), &self.styles, self.dpi, true, false,
-                        profile, self.document.is_hwp3_variant, &self.document.doc_info,
-                    );
-                }
-                np = projected.paragraphs;
-            }
-            if has_cell_stack {
-                for p in np.iter_mut() {
-                    reclassify_cell_floating_stacks(p, min_height_hu);
-                }
-            }
-            for &i in &matches {
-                reclassify_floating_pictures_inline(&mut np[i]);
-            }
+            let _seats = record_tables.as_ref().map(|tables| tables.seat(&section.paragraphs));
+            let mut np = storage.try_collect(section.paragraphs.iter().map(|paragraph| storage.clone_paragraph(paragraph)))?;
+            let grid_rows = crate::renderer::cell_grid::project_section_rows(&mut np, &self.document.doc_info.para_shapes, grid);
             if let Some(tables) = &record_tables {
                 tables.restore_float_cells(&section.paragraphs, &mut np); // [hwpx-cowork] 2026-12-25 새 길의 쪽 조각은 원본 칸으로 짠다
             }
             let base = self.composed.get(idx);
-            let nc: Vec<ComposedParagraph> = storage
-                .try_collect(np.iter().enumerate().map(|(i, p)| {
-                if matches.binary_search(&i).is_ok()
-                    || widthless.binary_search(&i).is_ok()
-                    || frame_changes.binary_search(&i).is_ok()
-                    || text_metric_changes.binary_search(&i).is_ok()
-                    || grid_rows.binary_search(&i).is_ok()
-                    || paragraph_geometry_changed
-                    || repaired_partitions
-                {
-                    let mut c =
-                        crate::renderer::composer::compose_paragraph_in_context_with_storage(
-                            p,
-                            &self.styles,
-                            storage,
-                        )?;
-                    // [#2004] composer 가 line_seg 부족(HWP5 빈-문단)으로 1줄로 붕괴하면
-                    // 그림 수만큼 줄을 합성(모두 char_start 동일)해 Stage2 stacked 게이트
-                    // (comp.lines.len()==tac_controls) 가 발동하게 한다.
-                    let npics = c.tac_controls.len();
-                    if matches.binary_search(&i).is_ok()
-                        && npics >= 2
-                        && c.lines.len() != npics
-                        && !c.lines.is_empty()
-                    {
-                        let template = crate::storage::try_clone(&c.lines[0], storage)?;
-                        let mut lines = storage.vec(npics)?;
-                        for k in 0..npics {
-                            let lh_hu = p
-                                .controls
-                                .get(c.tac_controls[k].2)
-                                .and_then(|ctrl| {
-                                    floating_stack_picture_common(ctrl).map(|cm| cm.height as i32)
-                                })
-                                .unwrap_or(template.line_height);
-                            let mut l = crate::storage::try_clone(&template, storage)?;
-                            l.runs = Vec::new();
-                            l.char_start = 0;
-                            l.line_height = lh_hu;
-                            l.has_line_break = false;
-                            storage.push(&mut lines, l)?;
-                        }
-                        c.lines = lines;
-                    }
-                    Ok(c)
-                } else {
-                    match base.and_then(|c| c.get(i)) {
-                        Some(composed) => crate::storage::try_clone(composed, storage),
-                        None => {
-                            crate::renderer::composer::compose_paragraph_in_context_with_storage(
-                                p,
-                                &self.styles,
-                                storage,
-                            )
-                        }
-                    }
+            let nc: Vec<ComposedParagraph> = storage.try_collect(np.iter().enumerate().map(|(i, p)| {
+                match base.and_then(|c| c.get(i)).filter(|_| grid_rows.binary_search(&i).is_err()) {
+                    Some(composed) => crate::storage::try_clone(composed, storage),
+                    None => crate::renderer::composer::compose_paragraph_in_context_with_storage(p, &self.styles, storage),
                 }
             }))?;
             storage.bytes(
@@ -7240,18 +6532,8 @@ impl DocumentCore {
             if let Some(dirty) = self.dirty_paragraphs.get_mut(section_idx) { *dirty = None; }
             return;
         }
-        let mut source_para = self.document.sections[section_idx].paragraphs[para_idx].clone();
-        let profile = self.effective_layout_profile();
-        let source_composed = if profile.hwpx_stored_layout()
-            && !profile.legacy_hwp3_stored_geometry()
-            && section_has_unplaced_stored_rows(&self.document.sections[section_idx].paragraphs)
-            && has_widthless_stored_rows(&source_para)
-        {
-            discard_widthless_rows_for_render(&mut source_para);
-            crate::renderer::composer::compose_paragraph_in_context(&source_para, &self.styles)
-        } else {
-            self.composed[section_idx][para_idx].clone()
-        };
+        let source_para = self.document.sections[section_idx].paragraphs[para_idx].clone();
+        let source_composed = self.composed[section_idx][para_idx].clone();
         let Some(Some(section)) = self.render_normalization.sections.get_mut(section_idx) else {
             return;
         };
@@ -7598,124 +6880,15 @@ impl DocumentCore {
         }
     }
 
-    /// 프로덕션 조판(`TypesetEngine::format_paragraph`)이 부여하는 문단 높이.
-    /// dump-pages 가 이 값을 말한다 (#4628).
-    pub fn production_paragraph_height(
-        &self,
-        section_idx: usize,
-        para_index: usize,
-        column_width_px: Option<f64>,
-    ) -> Option<f64> {
-        let col_w =
-            column_width_px.or_else(|| self.dump_paragraph_column_width(section_idx, para_index));
-        self.dump_production_paragraph_height(section_idx, para_index, col_w)
-            .map(|h| h.total)
+    /// 구성된 줄을 그대로 쌓은 문단의 높이(px) — 진단 출력용. 쪽에 놓인 자리는 줄 계획(`inline_flow_plans`)에 있다.
+    pub fn production_paragraph_height(&self, section_idx: usize, para_index: usize, _column_width_px: Option<f64>) -> Option<f64> {
+        let paragraphs = self.section_render_paragraphs(section_idx);
+        self.stacked_paragraph_height(section_idx, para_index, paragraphs.len(), paragraphs).map(|height| height.total)
     }
 
-    fn dump_section_typesetter(&self, sec_idx: usize) -> TypesetEngine {
-        let typesetter = TypesetEngine::new(self.dpi)
-            .with_section_column_spacing_hu(
-                self.document
-                    .sections
-                    .get(sec_idx)
-                    .map_or(0, |section| i32::from(section.section_def.column_spacing)),
-            )
-            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay));
-        typesetter.apply_section_format_context(
-            self.section_render_paragraphs(sec_idx),
-            &self.styles,
-            self.effective_layout_profile(),
-        );
-        typesetter
-    }
-
-    fn dump_paragraph_column_width(&self, sec_idx: usize, para_index: usize) -> Option<f64> {
-        use crate::renderer::pagination::PageItem;
-        let pr = self.pagination.get(sec_idx)?;
-        for page in &pr.pages {
-            for cc in &page.column_contents {
-                let hit = cc.items.iter().any(|item| {
-                    matches!(item, PageItem::FullParagraph { para_index: pi } if *pi == para_index)
-                });
-                if hit {
-                    return Self::dump_column_width_px(page, cc);
-                }
-            }
-        }
-        pr.pages
-            .first()?
-            .layout
-            .column_areas
-            .first()
-            .map(|area| area.width)
-    }
-
-    fn dump_production_paragraph_height(
-        &self,
-        sec_idx: usize,
-        para_index: usize,
-        column_width_px: Option<f64>,
-    ) -> Option<crate::renderer::typeset::DumpFormattedParagraphHeight> {
-        let typesetter = self.dump_section_typesetter(sec_idx);
-        let body_len = self.section_render_paragraphs(sec_idx).len();
-        let pr = self.pagination.get(sec_idx)?;
-        // Body tables carry address-keyed render metadata. Appending endnotes
-        // must not clone those tables when measuring a body paragraph.
-        let paragraphs: std::borrow::Cow<'_, [Paragraph]> = if para_index < body_len || pr.endnote_paragraphs.is_empty() {
-            std::borrow::Cow::Borrowed(self.section_render_paragraphs(sec_idx))
-        } else {
-            std::borrow::Cow::Owned(
-                self.section_render_paragraphs(sec_idx)
-                    .iter()
-                    .chain(pr.endnote_paragraphs.iter())
-                    .cloned()
-                    .collect(),
-            )
-        };
-        self.dump_production_paragraph_height_with(
-            &typesetter,
-            sec_idx,
-            para_index,
-            body_len,
-            paragraphs.as_ref(),
-            column_width_px,
-        )
-    }
-
-    fn dump_production_paragraph_height_with(
-        &self,
-        typesetter: &crate::renderer::typeset::TypesetEngine,
-        sec_idx: usize,
-        para_index: usize,
-        body_len: usize,
-        paragraphs: &[Paragraph],
-        column_width_px: Option<f64>,
-    ) -> Option<crate::renderer::typeset::DumpFormattedParagraphHeight> {
-        let para = paragraphs.get(para_index)?;
-        let composed = if para_index < body_len {
-            self.section_render_composed(sec_idx).get(para_index)
-        } else {
-            None
-        };
-        Some(typesetter.dump_formatted_paragraph_height(
-            para,
-            composed,
-            &self.styles,
-            column_width_px,
-        ))
-    }
-
-    fn dump_column_width_px(
-        page: &crate::renderer::pagination::PageContent,
-        cc: &crate::renderer::pagination::ColumnContent,
-    ) -> Option<f64> {
-        cc.zone_layout
-            .as_ref()
-            .unwrap_or(&page.layout)
-            .column_areas
-            .get(cc.column_index as usize)
-            .or(page.layout.column_areas.first())
-            .map(|area| area.width)
+    fn stacked_paragraph_height(&self, section: usize, para: usize, body_len: usize, paragraphs: &[Paragraph]) -> Option<crate::renderer::typeset::StackedHeight> {
+        let composed = self.section_render_composed(section).get(para).filter(|_| para < body_len);
+        Some(crate::renderer::typeset::stacked_height(paragraphs.get(para)?, composed, &self.styles, self.dpi))
     }
 
     /// [#3697] 페이지네이션 결과를 기계 계약 JSON 으로 덤프 (#3608 1-C).
@@ -7735,7 +6908,6 @@ impl DocumentCore {
             let ctx = self.page_dump_section_ctx(sec_idx, pr, global_page);
             let paragraphs: &[Paragraph] = &ctx.paragraphs;
             let body_len = ctx.body_len;
-            let typesetter = self.dump_section_typesetter(sec_idx);
 
             // 미주 항목(pi >= body_len)의 원본 위치 — 텍스트 덤프의 `src=...` 와 동일.
             let endnote_source_json = |para_index: usize| -> serde_json::Value {
@@ -7771,16 +6943,8 @@ impl DocumentCore {
                     for item in &cc.items {
                         let v = match item {
                             PageItem::FullParagraph { para_index } => {
-                                let col_w = Self::dump_column_width_px(page, cc);
                                 let height = self
-                                    .dump_production_paragraph_height_with(
-                                        &typesetter,
-                                        sec_idx,
-                                        *para_index,
-                                        body_len,
-                                        paragraphs,
-                                        col_w,
-                                    )
+                                    .stacked_paragraph_height(sec_idx, *para_index, body_len, paragraphs)
                                     .map(|mp| {
                                         serde_json::json!({
                                             "total": mp.total,
@@ -8005,7 +7169,6 @@ impl DocumentCore {
             let paragraphs: &[Paragraph] = &ctx.paragraphs;
             let body_len = ctx.body_len;
             let extra_by_page = &ctx.extra_by_page;
-            let typesetter = self.dump_section_typesetter(sec_idx);
 
             for (local_idx, page) in pr.pages.iter().enumerate() {
                 if let Some(pf) = page_filter {
@@ -8091,16 +7254,8 @@ impl DocumentCore {
                                         }
                                     })
                                     .unwrap_or_default();
-                                let col_w = Self::dump_column_width_px(page, cc);
                                 let height = self
-                                    .dump_production_paragraph_height_with(
-                                        &typesetter,
-                                        sec_idx,
-                                        *para_index,
-                                        body_len,
-                                        paragraphs,
-                                        col_w,
-                                    )
+                                    .stacked_paragraph_height(sec_idx, *para_index, body_len, paragraphs)
                                     .map(|mp| {
                                         let lines = mp.line_height_sum + mp.line_spacing_sum;
                                         format!(
@@ -9996,64 +9151,29 @@ mod tests {
     use crate::model::bin_data::BinDataContent;
     use crate::renderer::render_tree::RenderNodeType;
 
+    /// 2024 방식에서는 폭이 달라지는 점 글자(`․`)가 든 문단의 줄만 새로 나누고, 끄면 2022 의 줄로 돌아온다. 문서의 글과 저장 줄은 그대로다.
     #[test]
-    fn hangul2024_missing_glyph_projection_preserves_source_and_host_measurement_with_endnotes() {
+    fn hangul2024_missing_glyphs_redivide_the_rows_but_not_the_document() {
         let bytes = include_bytes!("../../../../../tests/fixtures/layout/regression-20261103/inputs/REAL-police.hwpx");
         let mut core = DocumentCore::from_bytes(bytes).expect("police fixture parses");
-        let before: Vec<_> = core.document.sections.iter()
-            .map(|s| serde_json::to_value(&s.paragraphs).unwrap()).collect();
-        let stored_lines = core.document.sections[3].paragraphs[179].line_segs.clone();
+        let source = |core: &DocumentCore| core.document.sections.iter().map(|s| serde_json::to_value(&s.paragraphs).unwrap()).collect::<Vec<_>>();
+        let starts = |core: &mut DocumentCore, para: usize| {
+            core.paginate_if_needed();
+            let columns = core.pagination[3].pages.iter().flat_map(|page| &page.column_contents);
+            let plan = columns.filter_map(|column| column.inline_flow_plans.get(&para)).next().expect("줄 고리의 계획");
+            plan.text_rows.as_ref().unwrap().iter().map(|row| row.text_start).collect::<Vec<_>>()
+        };
+        let (before, old, other) = (source(&core), starts(&mut core, 179), starts(&mut core, 178));
         core.set_hangul2024_compat(true);
         assert!(core.styles.hangul2024_missing_glyphs);
-        let source = &core.document.sections[3].paragraphs[179];
-        assert_eq!(serde_json::to_value(source).unwrap(), before[3][179]);
-        let projected = &core.section_render_paragraphs(3)[179];
-        assert_eq!(projected.text, source.text);
-        assert_ne!(projected.line_segs.iter().map(|l| l.text_start).collect::<Vec<_>>(),
-            stored_lines.iter().map(|l| l.text_start).collect::<Vec<_>>());
-        let height = core.dump_production_paragraph_height(3, 158, None).unwrap();
-        core.pagination[3].endnote_paragraphs.push(Paragraph::default());
-        let with_note = core.dump_production_paragraph_height(3, 158, None).unwrap();
-        assert_eq!(height.total, with_note.total, "endnotes cannot lose body host projection metadata");
-        assert_eq!(height.spacing_after, with_note.spacing_after);
-        core.pagination[3].endnote_paragraphs.pop();
+        let new = starts(&mut core, 179);
+        assert_eq!((new.len(), old.len()), (10, 10));
+        assert_ne!(new, old);
+        assert_eq!(starts(&mut core, 178), other);
+        assert_eq!(source(&core), before);
         core.set_hangul2024_compat(false);
-        assert!(!core.styles.hangul2024_missing_glyphs);
-        assert_eq!(core.document.sections.iter().map(|s| serde_json::to_value(&s.paragraphs).unwrap())
-            .collect::<Vec<_>>(), before);
-    }
-
-    #[test]
-    fn hangul2024_missing_glyph_horizontal_partition_preserves_vertical_frame() {
-        let bytes = include_bytes!("../../../../../tests/fixtures/layout/regression-20261103/inputs/REAL-police.hwpx");
-        let mut core = DocumentCore::from_bytes(bytes).expect("police fixture parses");
-        core.set_hangul2024_compat(true);
-        let section = &core.document.sections[3];
-        let columns = DocumentCore::find_initial_column_def(&section.paragraphs);
-        let layout = PageLayoutInfo::from_page_def(&section.section_def.page_def, &columns, core.dpi);
-        let width = layout.column_areas[0].width;
-        for pi in [179, 206, 236, 237, 454, 473] {
-            let source = &section.paragraphs[pi];
-            let mut projected = source.clone();
-            assert!(!crate::renderer::missing_glyph_policy::refresh_body_partition(
-                &mut projected, &core.styles, width, core.dpi,
-            ), "paragraph {pi}: same physical line boxes do not invalidate the suffix");
-            for (old, new) in source.line_segs.iter().zip(&projected.line_segs) {
-                assert_eq!((old.vertical_pos, old.tag), (new.vertical_pos, new.tag));
-            }
-            if pi == 179 {
-                assert_ne!(source.line_segs.iter().map(|s| s.text_start).collect::<Vec<_>>(),
-                    projected.line_segs.iter().map(|s| s.text_start).collect::<Vec<_>>());
-            }
-            if pi == 473 {
-                assert_eq!(source.line_segs, projected.line_segs, "unchanged partitions stay intact");
-            }
-        }
-        let mut narrower = section.paragraphs[179].clone();
-        assert!(crate::renderer::missing_glyph_policy::refresh_body_partition(
-            &mut narrower, &core.styles, width / 2.0, core.dpi,
-        ), "changed vertical footprint requires suffix repair");
-        assert!(narrower.line_segs.is_empty());
+        assert_eq!(starts(&mut core, 179), old);
+        assert_eq!(source(&core), before);
     }
 
     #[test]

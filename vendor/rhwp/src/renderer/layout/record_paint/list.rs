@@ -45,7 +45,7 @@ impl RecordLines {
 }
 /// 목록 축에 글을 끼운 필드.
 #[derive(Debug)]
-struct GuideField {
+pub(in crate::renderer::layout) struct GuideField {
     control: usize,
     guide: bool,
     /// 필드 시작 부호가 놓인 구성 줄 — 폭 0 캐럿 마디는 여기에만 둔다.
@@ -214,7 +214,7 @@ pub(super) fn compose_piece(
 
 /// 목록 축으로 짠 구성을 모델 축으로 되돌린다: 끼운 글은 글자 수 0 인 조각(`inserted_control_text`)이 되고, 줄·개체·각주의 글자 번호와 부호 차례는
 /// 모델의 것이 된다.
-fn to_model_axis(composed: &mut ComposedParagraph, inserts: &[AxisInsert], own: &Paragraph) -> Vec<GuideField> {
+pub(in crate::renderer::layout) fn to_model_axis(composed: &mut ComposedParagraph, inserts: &[AxisInsert], own: &Paragraph) -> Vec<GuideField> {
     let raw = raw_at(own);
     // 끼운 글마다 목록 축의 글자 범위와 시작 원시 자리.
     let mut before = 0;
@@ -779,9 +779,12 @@ pub(in crate::renderer::layout) fn align_runs_to(drawn: &mut RenderNode, point: 
         let RenderNodeType::TextRun(run) = &mut child.node_type else { continue };
         let Some(style) = run.char_shape_id.and_then(|id| styles.char_styles.get(id as usize)) else { continue };
         let glyph = run.text.chars().find(|ch| !ch.is_whitespace());
-        let (above, below) = crate::renderer::composer::font_rise_and_fall(style, glyph, dpi).unwrap_or((0.85, 0.15));
+        let word = styles.flow_options.adjust_lineheight_to_font;
+        let (above, below) = crate::renderer::composer::font_rise_and_fall(style, glyph, word, dpi).unwrap_or((0.85, 0.15));
         let offset = match align {
             1 => above,
+            // 줄 높이를 글꼴에 맞추는 호환 문서의 가운데는 그 위·아래 몫의 가운데다(한/글 2022 시험지 `r6cvpos`·`r6cvposg`: 1,101 + (1,409 − 794) / 2 = 1,409).
+            2 if word => (above - below) / 2.0,
             2 => 0.35,
             _ => -below,
         };

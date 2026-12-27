@@ -392,8 +392,7 @@ impl DocumentCore {
             self.dpi,
             self.render_normalization.overlay.clone(),
         )
-        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-        .with_paragraph_format_memo(Some(self.paragraph_format_memo.clone()));
+        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
         let no_breaks = Default::default();
         let input = SectionTypesetInput {
             paragraphs,

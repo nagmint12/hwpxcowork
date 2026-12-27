@@ -220,7 +220,7 @@ fn issue_1470_style_update_reflows_and_keeps_margin_unit() {
     use crate::model::style::{CharShape, ParaShape, Style};
 
     let mut doc = HwpDocument::create_empty();
-    doc.document.doc_info.char_shapes.push(CharShape::default());
+    doc.document.doc_info.char_shapes.push(CharShape { base_size: 1000, ..Default::default() });
     doc.document.doc_info.para_shapes.push(ParaShape::default());
     doc.document.doc_info.styles.push(Style {
         local_name: "바탕글".to_string(),
@@ -2679,59 +2679,6 @@ fn issue2308_deferred_cell_edit_uses_path_revision_without_section_invalidation(
             _ => None,
         });
     assert_eq!(revision, Some(1), "the edited logical path revision");
-}
-
-#[test]
-fn issue2308_immediate_edit_rederives_existing_compat_projection() {
-    use crate::model::image::Picture;
-    use crate::model::shape::{CommonObjAttr, TextWrap};
-
-    fn floating_picture() -> Control {
-        Control::Picture(Box::new(Picture {
-            common: CommonObjAttr {
-                width: 20_000,
-                height: 50_000,
-                text_wrap: TextWrap::Square,
-                allow_overlap: false,
-                treat_as_char: false,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-    }
-
-    let mut doc = create_doc_with_table();
-    let Control::Table(table) = &mut doc.document.sections[0].paragraphs[0].controls[0] else {
-        panic!("table control");
-    };
-    table.cells[0].paragraphs[0] = Paragraph {
-        controls: vec![floating_picture(), floating_picture()],
-        line_segs: vec![LineSeg {
-            line_height: 400,
-            baseline_distance: 320,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let document = doc.document.clone();
-    doc.set_document(document);
-    assert!(
-        doc.render_normalization.sections[0].is_some(),
-        "the synthetic cell image stack must create a #2004 compatibility projection"
-    );
-    let revision_before = doc.render_normalization.section_revisions[0];
-
-    doc.insert_text_in_cell_native(0, 0, 0, 0, 0, 0, "x")
-        .expect("immediate edit in a projected cell");
-
-    assert_ne!(
-        doc.render_normalization.section_revisions[0], revision_before,
-        "an existing compatibility projection must be invalidated"
-    );
-    assert!(
-        doc.render_normalization.sections[0].is_none(),
-        "visible source text removes the stack gate, so no stale projection may survive"
-    );
 }
 
 #[test]

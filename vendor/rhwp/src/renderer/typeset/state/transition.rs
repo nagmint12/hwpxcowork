@@ -35,7 +35,6 @@ impl TypesetState {
                 current_footnote_height: 0.0,
                 footnote_placement: Default::default(),
                 footnote_frames: Vec::new(),
-                notes_wait_below_frame: false,
                 deferred_body_footnotes: Default::default(),
                 column_body_notes: Default::default(),
                 own_line_notes: Vec::new(),
@@ -135,22 +134,6 @@ impl TypesetState {
                 body_exhausted: false,
             }),
         }
-    }
-
-    pub(in crate::renderer::typeset) fn frame_host_line_owed(&self, para_index: usize) -> bool {
-        self.data.frame_host_line_para == Some(para_index)
-    }
-
-    pub(in crate::renderer::typeset) fn take_frame_host_line(&mut self, para_index: usize) -> bool {
-        let owed = self.frame_host_line_owed(para_index);
-        self.data.frame_host_line_para = None;
-        if self.data.frame_host_line_tail.as_ref().is_some_and(|t| t.para_index == para_index) {
-            self.data.frame_host_line_tail = None;
-        }
-        if self.data.frame_host_line_flush_para == Some(para_index) {
-            self.data.frame_host_line_flush_para = None;
-        }
-        owed
     }
 
     /// [hwpx-cowork] 2026-11-30: 본문(단)이 쓸 높이에서 빼는
@@ -980,14 +963,6 @@ impl TypesetState {
     }
 
     #[track_caller]
-    pub(in crate::renderer::typeset) fn advance_column_or_new_page(&mut self) {
-        match self.advance_column_or_new_page_with_storage(&crate::storage::Unbounded) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
-    #[track_caller]
     pub(in crate::renderer::typeset) fn advance_column_or_new_page_with_storage<
         S: crate::storage::Storage,
     >(
@@ -998,6 +973,8 @@ impl TypesetState {
         // [hwpx-cowork] 2026-12-24 새 단은 대기열의 새 길 표부터 — 이 단에 무엇을 놓는 자리든 그 아래에서 잇는다.
         if !self.data.queued_record_tables.is_empty() {
             crate::renderer::typeset::table::record_place::drain_record_tables(self);
+        } else {
+            self.step_waiting_frames();
         }
         Ok(())
     }
@@ -1021,20 +998,6 @@ impl TypesetState {
             pending = remaining;
         }
         Ok(())
-    }
-
-    /// [hwpx-cowork] 2026-12-25 나뉜 문단의 남은 줄을 놓으러 다음 단·쪽으로 간다. `notes_wait` = 앞 조각이 본문 안에서 끝났다 — 그 조각이 미룬 각주가 넘어온
-    /// 개체 아래에 안 들면 남은 줄이 먼저 그 자리를 쓰고 각주는 또 다음 쪽으로 간다. 앞 조각이 본문 아래끝을 넘었으면 이미 한/글과 다른 자리라 종전대로 둔다.
-    #[track_caller]
-    pub(in crate::renderer::typeset) fn advance_for_rest_with_storage<S: crate::storage::Storage>(
-        &mut self,
-        notes_wait: bool,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        self.data.notes_wait_below_frame = notes_wait;
-        let moved = self.advance_column_or_new_page_with_storage(storage);
-        self.data.notes_wait_below_frame = false;
-        moved
     }
 
     #[track_caller]
@@ -1525,7 +1488,10 @@ mod record_piece_tests {
             },
             following_body_para_index: None, side: None,
         });
-        st.advance_column_or_new_page();
+        match st.advance_column_or_new_page_with_storage(&crate::storage::Unbounded) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
         assert_eq!(st.pages.len(), 2);
         assert!(st.deferred_next_column_stored_frames.is_empty() && st.deferred_next_page_stored_frames.is_empty());
         assert_eq!((st.page_start_stored_frames.len(), st.current_height), (1, 100.0));

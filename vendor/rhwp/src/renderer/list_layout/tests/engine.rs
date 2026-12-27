@@ -1,5 +1,8 @@
 //! 엔진 연결의 시험 — 문서 모델로 지은 작은 표를 진짜 줄 층으로 짠다. 값의 근거는 한/글 2022 실측(자리마다 시험지 이름)이고, 문서 전체의
 //! 대조는 `replayTable` 을 한/글 실측과 견주는 도구가 맡는다.
+use crate::renderer::list_layout::facts::InlineSizes;
+use crate::renderer::list_layout::memo::list_key;
+use crate::renderer::list_layout::facts::para_facts;
 use crate::renderer::list_layout::facts::to_axis;
 use super::super::facts::{cell_padding, list_axis};
 use super::super::*;

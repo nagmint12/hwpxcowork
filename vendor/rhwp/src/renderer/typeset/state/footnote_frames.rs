@@ -88,41 +88,4 @@ impl TypesetState {
         true
     }
 
-    pub(in crate::renderer::typeset) fn projected_scoped_footnote_height(
-        &self,
-        content: f64,
-        count: usize,
-        fresh: bool,
-    ) -> Option<f64> {
-        let policy = self.footnote_frame_policy();
-        if policy.spans_page() {
-            return None;
-        }
-        let owner = if fresh { 0 } else { self.data.current_column };
-        let frame = if fresh {
-            Reservation::default()
-        } else {
-            self.data
-                .footnote_frames
-                .get(usize::from(policy.target(owner)))
-                .copied()
-                .unwrap_or_default()
-        };
-        let projected = frame.projected(
-            content,
-            count,
-            true,
-            self.data.footnote_separator_overhead,
-            self.data.footnote_between_notes_margin,
-        );
-        // 오른쪽 단의 각주는 앞 단의 본문 높이에서 빼지 않는다. 다만 목표 프레임 자체가
-        // 한 쪽을 넘으면 기존 fit·분할 경로가 새 참조를 이월하도록 초과 예산을 전달한다.
-        Some(
-            if policy.charges_column(owner) || projected > self.base_available_height() {
-                projected
-            } else {
-                0.0
-            },
-        )
-    }
 }

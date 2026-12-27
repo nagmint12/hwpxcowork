@@ -1,16 +1,12 @@
 //! [hwpx-cowork] 일반 글줄의 실제 글꼴 메트릭. WORD 호환과 HWP201X 글꼴 줄 높이.
 
-use super::find_active_char_shape;
-// [hwpx-cowork] 2026-11-28 줄 메트릭 K8: 줄 간격은 K5m 들머리 `line_spacing::spacing`(= compute_line_spacing_hwp, 결과 그대로).
-use crate::model::control::Control;
-use crate::model::paragraph::{LineSeg, Paragraph};
-use crate::model::style::LineSpacingType;
+// [hwpx-cowork] 2026-11-28 N6 K8: 줄 간격은 K5m 들머리 `line_spacing::spacing`(= compute_line_spacing_hwp, 결과 그대로).
+use crate::model::paragraph::Paragraph;
 use crate::renderer::font_metrics_word::LOCAL_WORD_FONT_METRICS;
 use crate::renderer::local_font_width::find_local_face;
 use crate::renderer::style_resolver::{detect_lang_category, ResolvedCharStyle, ResolvedStyleSet};
 use crate::renderer::typeset::paragraph::grid::mul_div;
 use crate::renderer::HWPUNIT_PER_INCH;
-use std::ops::Range;
 
 #[derive(Default)]
 pub(super) struct WordLineMetrics {
@@ -106,26 +102,6 @@ impl WordLineMetrics {
         Some(())
     }
 
-    pub(super) fn apply_to(
-        &self,
-        line: &mut LineSeg,
-        spacing_type: LineSpacingType,
-        spacing_value: f64,
-        dpi: f64,
-    ) {
-        line.line_height = self.height;
-        line.text_height = self.height;
-        line.baseline_distance = self.baseline;
-        // [hwpx-cowork]. 2082HU 글줄의 180% 추가 간격은 1664HU.
-        // [hwpx-cowork] WORD 180%도 기준 높이를 먼저 4HU 단위로 자른다.
-        // 한/글 2022에서 2203HU는 +1760HU, 3205HU는 +2564HU이다.
-        line.line_spacing = self.line_spacing(spacing_type, spacing_value, dpi);
-    }
-
-    pub(super) fn line_spacing(&self, spacing_type: LineSpacingType, spacing_value: f64, dpi: f64) -> i32 {
-        // [hwpx-cowork] 2026-11-26 R5C: 줄 간격 한 식(`compute_line_spacing_hwp`).
-        super::line_spacing::spacing(spacing_type, spacing_value, self.height, dpi)
-    }
 }
 
 /// [hwpx-cowork]. 한/글 본문 그림의 기준선·높이는 글자 줄의 본체와 하단 여유를 별도로 쓴다.
@@ -137,14 +113,9 @@ pub(crate) struct PictureTextMetrics {
 }
 
 impl PictureTextMetrics {
-    // [hwpx-cowork] 그림 높이를 합치기 전의 글자 기준을 배치·frame·저장 줄이 공유한다.
-    pub(crate) fn line_spacing(self, kind: LineSpacingType, value: f64, dpi: f64) -> i32 {
-        super::line_spacing::spacing(kind, value, self.height, dpi)
-    }
-
-    /// [hwpx-cowork] 2026-11-26 R5C: 줄에 글자 항목이 없으면(개체만 든 줄) 글자 디센트를 더하지 않는다 — 줄 높이는 항목마다
+    /// [hwpx-cowork] 2026-11-26: 줄에 글자 항목이 없으면(개체만 든 줄) 글자 디센트를 더하지 않는다 — 한/글은 항목마다
     /// 높이·기준점을 모으므로 디센트는 글자 항목에서만 온다. 한/글 2022 값 probe_objects_compatlimitw cell-0-false 문단 2
-    /// (MS_WORD 글자처럼 표 4245 만 든 줄): 줄 높이 4245·기준선 4245·글자만 높이 0(글자가 있으면 대로 4245 + 794).
+    /// (MS_WORD 글자처럼 표 4245 만 든 줄): 줄 높이 4245·기준선 4245·글자만 높이 0(글자가 있으면 4245 + 794).
     pub fn with_picture(self, picture_height: i32, has_text: bool) -> (i32, i32) {
         if !has_text && picture_height >= self.height {
             return (picture_height, picture_height);
@@ -219,8 +190,9 @@ pub(super) fn text_item_metrics_in(
 }
 
 /// [hwpx-cowork] 2026-12-24 글꼴의 위·아래 몫(글자 크기에 대한 비). HFT 와 이 PC 에 없는 글꼴은 `None`.
-pub(crate) fn font_rise_and_fall(style: &ResolvedCharStyle, character: Option<char>, dpi: f64) -> Option<(f64, f64)> {
-    let mut metrics = WordLineMetrics { native_font_height: true, ..Default::default() };
+/// 줄 높이를 글꼴에 맞추는 호환 문서(`word`)는 줄 높이와 같은 셈의 몫이다(한/글 2022 시험지 `r6cvpos` 위·아래 정렬 열 쪽: 11pt 의 위 1,409 · 아래 794).
+pub(crate) fn font_rise_and_fall(style: &ResolvedCharStyle, character: Option<char>, word: bool, dpi: f64) -> Option<(f64, f64)> {
+    let mut metrics = WordLineMetrics { native_font_height: !word, ..Default::default() };
     metrics.include(style, Some(character?), dpi)?;
     let size = style.font_size * HWPUNIT_PER_INCH / dpi;
     Some((f64::from(metrics.baseline) / size, f64::from(metrics.height - metrics.baseline) / size))
@@ -244,57 +216,3 @@ pub(crate) fn font_metric_mode(paragraph: &Paragraph, styles: &ResolvedStyleSet)
         .then_some(true)
 }
 
-pub(crate) fn bottom_picture_text_metrics(
-    para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64,
-) -> Option<PictureTextMetrics> {
-    if !styles.flow_options.bottom_object_baseline
-        || styles.para_styles.get(para.para_shape_id as usize)?.vertical_alignment != 0
-        || !matches!(para.controls.as_slice(), [Control::Picture(p)] if p.common.treat_as_char
-            && !p.common.affect_line_spacing && p.caption.is_none())
-    {
-        return None;
-    }
-    // 실측한 같은 서식의 글과 그림. 혼합 서식은 물리 줄마다 글꼴을 다시 모아야 한다.
-    let id = para.char_shapes.first()?.char_shape_id;
-    if para.char_shapes.iter().any(|cs| cs.char_shape_id != id) { return None; }
-    let style = styles.char_styles.get(id as usize)?;
-    if styles.word_compat_target {
-        let mut word = WordLineMetrics::default();
-        for ch in para.text.chars().filter(|ch| !ch.is_control() && *ch != '\u{fffc}') {
-            word.include(style, Some(ch), dpi)?;
-        }
-        word.include(style, None, dpi)?;
-        return Some(PictureTextMetrics { height: word.height, baseline: word.baseline });
-    }
-    let height = (style.font_size * HWPUNIT_PER_INCH / dpi).round() as i32;
-    Some(PictureTextMetrics { height, baseline: super::baseline_distance_hwp(height) })
-}
-
-pub(super) fn for_row(
-    paragraph: &Paragraph,
-    styles: &ResolvedStyleSet,
-    text: &[char],
-    range: Range<usize>,
-    includes_end: bool,
-    dpi: f64,
-) -> Option<WordLineMetrics> {
-    // [hwpx-cowork] 가로 일반 글줄의 글꼴 메트릭. 2026-11-26 R5C: 조판 부호가 있는 문단도 — 줄 항목마다 정한다
-    // (`font_metric_mode`). WORD 떠 있는 그림 앵커 글줄(2203+1760HU)도 같은 갈래로 든다.
-    let native_font_height = font_metric_mode(paragraph, styles)?;
-    let mut metrics = WordLineMetrics { native_font_height, ..Default::default() };
-    for (offset, &character) in text.get(range.clone())?.iter().enumerate() {
-        // [hwpx-cowork] 2026-11-26 R5C: 개체 자리표는 글자 항목이 아니다 — 글자처럼 개체는 차지 높이로 줄에 든다.
-        if character == '\u{fffc}' {
-            continue;
-        }
-        let style_id = paragraph.char_shape_id_at(range.start + offset)?;
-        let style = styles.char_styles.get(style_id as usize)?;
-        metrics.include(style, (!character.is_control()).then_some(character), dpi)?;
-    }
-    if includes_end || metrics.height == 0 {
-        let utf16 = paragraph.char_count.saturating_sub(1);
-        let style_id = find_active_char_shape(&paragraph.char_shapes, utf16);
-        metrics.include(styles.char_styles.get(style_id as usize)?, None, dpi)?;
-    }
-    (metrics.height > 0).then_some(metrics)
-}

@@ -4,7 +4,6 @@
 //! durable cache keys; pointer indexes are rebuilt from the current source IR
 //! and exist only as a fast lookup surface for renderer hot paths.
 
-pub(crate) mod cached_frame_owner;
 
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -12,10 +11,7 @@ use crate::model::table::Table;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub(crate) mod math_table;
-pub(crate) mod math_textbox;
 pub(crate) mod stored_text_metrics;
-pub(crate) mod stored_word_tail;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum RenderPathEntry {

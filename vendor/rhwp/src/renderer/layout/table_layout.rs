@@ -17,7 +17,7 @@ use super::super::style_resolver::{ResolvedBorderStyle, ResolvedStyleSet};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::model::style::{Alignment, BorderLine, CenterLine};
+use crate::model::style::{Alignment, CenterLine};
 use crate::model::table::TablePageBreak;
 use crate::renderer::float_placement::{
     original_hwpx_column_rowbreak_equal_outer_margin_hu, signed_hwpunit,
@@ -88,9 +88,8 @@ pub fn para_relative_float_table_lead(table: &crate::model::table::Table, dpi: f
     hwpunit_to_px(offset, dpi)
 }
 
-use super::super::{hwpunit_to_px, ShapeStyle};
+use super::super::hwpunit_to_px;
 use super::border_rendering::create_border_line_nodes;
-use super::utils::find_bin_data_bytes;
 use super::{CellContext, LayoutEngine};
 
 // 표 수평 정렬: model::shape 타입 사용

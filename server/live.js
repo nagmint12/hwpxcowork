@@ -39,6 +39,7 @@
 import crypto from 'node:crypto';
 import { masterTextChanges } from '../engine/master-text.js';
 import { HwpxDoc } from '../engine/doc.js';
+import { sameFormatting } from '../engine/formatting.js';
 import { TextBatch } from '../engine/text-batch.js';
 import { charOps, merge3, planBody, joinPlan, splitPoints, renewed } from '../engine/diff.js';
 import { ServiceError, remapProposalStyleIds } from './service.js';
@@ -129,7 +130,7 @@ export function liveDrift(a, b) {
     for (let i = 0; i < x.length; i++) {
       const r = `s${s}/p${i}`;
       if (x[i].text !== y[i].text) out.text++;
-      if (a.formattingFingerprint(r) !== b.formattingFingerprint(r)) out.format++;
+      if (!sameFormatting(a, r, b, r)) out.format++;   // (2026-12-27) 값으로 견준다 — 지문을 만들지 않는다
       if (a.objectPrint(r, true) !== b.objectPrint(r, true)) out.object++;
       else if (a.objectPrintFull(r, true) !== b.objectPrintFull(r, true)) {
         const oa = a._objectInfo(r); const ob = b._objectInfo(r);
@@ -164,12 +165,12 @@ export function sameBodyTexts(a, b) {
     if (!y || x.length !== y.length) return false;
     for (let i = 0; i < x.length; i++) {
       if (x[i].text !== y[i].text || x[i].nested.length !== y[i].nested.length) return false;
-      if (a.formattingFingerprint(`s${s}/p${i}`) !== b.formattingFingerprint(`s${s}/p${i}`)) return false;
+      if (!sameFormatting(a, `s${s}/p${i}`, b, `s${s}/p${i}`)) return false;   // (2026-12-27) 지문을 만들지 않고 값으로 — 답은 같다(engine/formatting.js)
       // [hwpx-cowork] 덧지문(그림 선·효과, 구역 정의 내용, 표 순서·보호)까지 견준다(objectPrintFull — 2026-11-12 편집 보존)
       if (a.objectPrintFull(`s${s}/p${i}`, true) !== b.objectPrintFull(`s${s}/p${i}`, true)) return false;
       for (let k = 0; k < x[i].nested.length; k++) {
         if (x[i].nested[k].text !== y[i].nested[k].text) return false;
-        if (a.formattingFingerprint(x[i].nested[k].ref) !== b.formattingFingerprint(y[i].nested[k].ref)) return false;
+        if (!sameFormatting(a, x[i].nested[k].ref, b, y[i].nested[k].ref)) return false;
         if (a.objectPrintFull(x[i].nested[k].ref, true) !== b.objectPrintFull(y[i].nested[k].ref, true)) return false;
       }
     }
@@ -1626,7 +1627,7 @@ export class LiveEditor {
       // 합친·가른 문단의 글자·문단 모양이 보낸 문단과 다르면 옮긴다(서식 커밋 — 같으면 손대지 않음)
       const syncFormat = (ref, headRef) => {
         if (!headRef) return;
-        let same = true; try { same = doc.formattingFingerprint(ref) === src.formattingFingerprint(headRef); } catch { same = true; }
+        let same = true; try { same = sameFormatting(doc, ref, src, headRef); } catch { same = true; }   // (2026-12-27) 값으로 — 지문을 만들지 않는다
         if (same) return;
         svc._engine(() => crs._copyFormatting(doc, src, headRef, ref)); ctx.formatting = true;
       };

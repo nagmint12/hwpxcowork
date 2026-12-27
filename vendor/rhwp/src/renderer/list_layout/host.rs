@@ -53,10 +53,10 @@ pub(crate) fn stacked_object(control: &Control) -> bool {
         && object_common(control).is_some_and(|common| !common.treat_as_char && !matches!(common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText))
 }
 
-/// [hwpx-cowork] 2026-12-27 글 앞·글 뒤 표. 줄도 다른 개체도 막지 않으므로 어떤 문단에 들어도 그 문단의 표를 놓는 차례를 바꾸지 않고, 제 줄이 놓일 때 항목만 남긴다(한/글 2022 시험지
-/// `n15_anchor` 글앞_TxF쪽끝: 떠 있는 표와 한 문단이면 문단째 옛 길로 가서 글이 표 위에 겹쳤다).
-pub(crate) fn layer_table(control: &Control) -> bool {
-    matches!(control, Control::Table(table) if !table.common.treat_as_char && matches!(table.layout_text_wrap(), TextWrap::BehindText | TextWrap::InFrontOfText))
+/// [hwpx-cowork] 2026-12-27 떠 있는 그림·도형·글상자·수식이 달린 문단인가. 표가 있든 없든 줄 고리가 개체와 줄을 함께 놓는다 — 한/글에는 표 없는 문단의 길이 따로 없다.
+/// 2026-12-27 까지 표 없는 문단은 줄을 다 놓은 뒤 개체를 놓고 개체 높이만큼 흐름을 밀었다(`section/controls.rs`).
+pub(crate) fn rows_seat_floats(para: &Paragraph) -> bool {
+    para.controls.iter().any(|control| layer_object(control) || stacked_object(control))
 }
 
 /// 글상자 안에 각주·미주가 있는가.

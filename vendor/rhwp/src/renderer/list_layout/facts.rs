@@ -384,6 +384,21 @@ pub(crate) fn list_axis(p: &Paragraph) -> Option<Paragraph> {
     Some(out)
 }
 
+/// [hwpx-cowork] 2026-12-27 본문 문단의 글자 축 — 안내 글과 상호 참조의 번호를 끼운 사본과 끼운 것들. 끼울 것이 없으면 `None`. 본문의 줄 계획(`InlineFlowPlan::text_rows`)은 이 축의 자리를 갖는다. 줄은 문단의 것 그대로 두고(본문의 줄
+/// 받기가 파일의 줄인지 스스로 가린다), 부호 차례를 바꾸는 싣지 않은 개체는 끼우지 않는다.
+pub(crate) fn body_axis(p: &Paragraph) -> Option<(Paragraph, Vec<AxisInsert>)> {
+    if !p.unread_objects.is_empty() || p.field_ranges.is_empty() {
+        return None;
+    }
+    let inserts: Vec<AxisInsert> = field_inserts(p).into_iter().map(|field| field.at).collect();
+    if inserts.is_empty() {
+        return None;
+    }
+    let mut own = p.clone();
+    own.file_lines = None;
+    Some((list_axis(&own)?, inserts))
+}
+
 /// 모델이 싣지 않은 개체를 제 부호 자리(8유닛)에 끼운 사본. 기록의 부호 번호(`ObjKey::control`)도 이 사본의 차례다.
 fn with_unread_objects(p: &Paragraph) -> Paragraph {
     let mut out = p.clone();

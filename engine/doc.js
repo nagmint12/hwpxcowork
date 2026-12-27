@@ -21,7 +21,7 @@ import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, paired
 import { SHAPE_TAGS, shapeProps, shapePrintText, shapeChange, shapeKey, pairShapes, patchShape, shapeName, shapeFlowsText } from './shapes.js';
 import { planBody, planBodyAnchored, planWithHints, charOps, entryKind, foldOwners } from './diff.js';
 import { crossrefFields, crossrefOps } from './crossref-text.js';
-import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, undoFormatting, validateTextFormatting, formattingTransaction, applyInsertedFormatting, replacementShapes, formattingFingerprint, formattingChanged, copyFormattingFrom, copyFormattingBatch, copyStyleDefinitionsFrom, placeStylesLike, orderStylesLike, normalizedInsertedText, importFormattingRefs, formattingPartsFor, breakChangeLabels, styleDefinitions, isTitleStyleName } from './formatting.js';
+import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, undoFormatting, validateTextFormatting, formattingTransaction, applyInsertedFormatting, replacementShapes, formattingFingerprint, sameFormatting, formattingChanged, copyFormattingFrom, copyFormattingBatch, copyStyleDefinitionsFrom, placeStylesLike, orderStylesLike, normalizedInsertedText, importFormattingRefs, formattingPartsFor, breakChangeLabels, styleDefinitions, isTitleStyleName } from './formatting.js';
 export { validateFormatSpec } from './formatting.js';
 
 const SUBLIST_ATTRS = 'id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"';
@@ -2107,6 +2107,22 @@ export class HwpxDoc {
    *   nested[].objs = 그 중첩 문단이 직접 가진 표·개체 요소 수(diffDocs 칸 접기 — 글만 든 칸인가). grid·objs 는 bodyEntries 에 싣지 않는다
    */
   _bodyInfo(sec, p) {
+    // [hwpx-cowork] 2026-12-27 같은 문서 상태에서 같은 문단의 정보는 한 번만 만든다. 실시간 저장 한 번이 문서마다 서너 번씩(정렬 · 덩어리 · 주소 옮기기 ·
+    // 저장 뒤 확인) 모든 문단을 다시 훑었다 — 12만 8천 칸 표 하나짜리 문서에서 저장 한 번에 약 4초. 구역을 다시 읽거나(loadSeq·xml) 머리·그림 자원이
+    // 바뀌면 버린다(engine/formatting.js semanticFormats 와 같은 조건 + 필드 종류 표). 돌려주는 객체는 고치지 않는다 — bodyEntries 는 사본을 낸다.
+    // 필드 종류 표는 모든 구역에서 모은다(구역을 넘는 필드의 끝 — cs). 다른 구역을 다시 읽어 표가 새로 지어지면 이 구역의 기억도 버린다.
+    let all = this._bodyInfos; const fields = this._fieldTypes();
+    if (!all || all.header !== this.header || all.headerXml !== this.header.xml || all.container !== this.container || all.revision !== this.container?.revision || all.fields !== fields) {
+      all = this._bodyInfos = { header: this.header, headerXml: this.header.xml, container: this.container, revision: this.container?.revision, fields, sections: new WeakMap() };
+    }
+    let memo = all.sections.get(sec);
+    if (!memo || memo.loadSeq !== sec.loadSeq || memo.xml !== sec.xml) { memo = { loadSeq: sec.loadSeq, xml: sec.xml, infos: new WeakMap() }; all.sections.set(sec, memo); }
+    let info = memo.infos.get(p);
+    if (!info) { info = this._bodyInfoUncached(sec, p); memo.infos.set(p, info); }
+    return info;
+  }
+
+  _bodyInfoUncached(sec, p) {
     const text = Section.text(p, 'final');
     const own = objectTags(p);
     const ownTables = own.filter((t) => t === 'hp:tbl').length;
@@ -3240,9 +3256,18 @@ export class HwpxDoc {
     const hit = this._objectInfoCache.map.get(ref);
     if (hit) return hit;
     const info = this._objectInfoUncached(ref);
-    // 너무 많이 쌓이면(개체 수로 센다 — 문서를 메모리에 오래 두는 서버) 비우고 다시 모은다
-    const c = this._objectInfoCache; c.objects = (c.objects || 0) + info.pics.length + info.tables.length + info.shapes.length + info.eqs.length + 1;
-    if (c.objects > 20000) { c.map.clear(); c.objects = 0; }
+    // 너무 많이 쌓이면(문서를 메모리에 오래 두는 서버) 비우고 다시 모은다.
+    // [hwpx-cowork] 2026-12-27 개체가 없는 문단(가벼운 것)과 개체를 가진 문단(표 뼈대·도형 속성을 센 무거운 것)을 따로 센다. 종전에는 한 셈으로 2만을
+    // 넘으면 통째로 비웠다 — 칸 12만 8천 개짜리 표 하나인 문서는 칸 문단을 훑는 동안 여섯 번 비워져, 방금 센 표 뼈대(11MB 를 훑어 약 1.1초)가 곧바로
+    // 버려지고 같은 저장 안에서도 다음 저장에서도 다시 셌다(저장 한 번에 세 번). 가벼운 것이 넘치면 가벼운 것만 비운다.
+    const c = this._objectInfoCache; const weight = info.pics.length + info.tables.length + info.shapes.length + info.eqs.length;
+    if (weight) {
+      c.objects = (c.objects || 0) + weight + 1;
+      if (c.objects > 20000) { c.map.clear(); c.objects = 0; c.light = 0; }
+    } else if ((c.light = (c.light || 0) + 1) > 20000) {
+      for (const [k, v] of c.map) if (!(v.pics.length + v.tables.length + v.shapes.length + v.eqs.length)) c.map.delete(k);
+      c.light = 1;
+    }
     c.map.set(ref, info);
     return info;
   }
@@ -5146,7 +5171,8 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
   // 메모/개체 XML과 무관하게 문단·스타일·글자 정의를 비교한다.
   const format = (bRef, hRef) => {
     // [hwpx-cowork] 지문이 같으면 덩어리가 없다 — formattingChanged(혼합 서식 투영)는 다를 때만 구한다(결과 같음, 2026-11-27: 칸 문단 1만 8천 쌍)
-    if (base.formattingFingerprint(bRef) === head.formattingFingerprint(hRef)) return;
+    // (2026-12-27) 같은지는 지문을 만들지 않고 값으로 본다(sameFormatting — 답은 같다). 지문은 아래 다를 때만 만든다
+    if (sameFormatting(base, bRef, head, hRef)) return;
     const info = formatInfo(bRef, hRef);
     if (info.baseFormatFingerprint !== info.newFormatFingerprint) {
       const d = [...breakChangeLabels(base, bRef, head, hRef), ...(formatDiff(base, bRef, head, hRef) || [])];

@@ -21,7 +21,7 @@ use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, DrawingObjAttr, ShapeObject};
 use crate::renderer::composer::{
     compose_section, control_owns_body_band, layout_picture_band, reflow_line_segs,
-    reflow_line_segs_in_stored_section, ParagraphBox,
+    ParagraphBox,
 };
 use crate::renderer::layout::LayoutEngine;
 use crate::renderer::page_layout::PageLayoutInfo;
@@ -519,10 +519,6 @@ fn from_bytes_inner(
             recent_pages: Vec::new(),
             typeset_tail_job: None,
             typeset_tail_completed: None,
-            paragraph_format_memo: Default::default(),
-            stored_rows_memo: std::sync::Arc::new(
-                crate::renderer::render_normalization::stored_word_tail::new_stored_rows_memo(),
-            ),
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
             list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),
@@ -921,24 +917,6 @@ fn from_bytes_inner(
         );
     }
 
-    // [hwpx-cowork] Rendering projections use the same stored-coordinate repair
-    // as document loading, without changing the source IR or serialized cache.
-    pub(crate) fn reflow_zero_height_sections(
-        sections: &mut [crate::model::document::Section],
-        styles: &ResolvedStyleSet,
-        dpi: f64,
-        include_empty: bool,
-        include_cell_empty: bool,
-        profile: crate::model::provenance::LayoutCompatibilityProfile,
-        is_hwp3_variant: bool,
-        source_doc_info: &crate::model::document::DocInfo,
-    ) {
-        Self::reflow_zero_height_sections_scoped(
-            sections, styles, dpi, include_empty, include_empty, include_cell_empty,
-            profile, is_hwp3_variant, source_doc_info,
-        );
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn reflow_zero_height_sections_scoped(
         sections: &mut [crate::model::document::Section],
@@ -1149,21 +1127,12 @@ fn from_bytes_inner(
                     let para_style = styles.para_styles.get(para.para_shape_id as usize);
                     // 본문: 열 상자를 그대로 넘긴다 — 렌더가 깎는 상자와 같아야 한다.
                     // 개체 여백은 공통으로 계상하고, 저장 구역의 간격 호환은 전용 진입점에 둔다.
-                    if section_sized {
-                        reflow_line_segs_in_stored_section(
-                            para,
-                            ParagraphBox::body_for_style(col_width, para_style, dpi),
-                            styles,
-                            dpi,
-                        );
-                    } else {
-                        reflow_line_segs(
-                            para,
-                            ParagraphBox::body_for_style(col_width, para_style, dpi),
-                            styles,
-                            dpi,
-                        );
-                    }
+                    reflow_line_segs(
+                        para,
+                        ParagraphBox::body_for_style(col_width, para_style, dpi),
+                        styles,
+                        dpi,
+                    );
                     if let (Some(grid), Some(style)) = (cell_grid, para_style) {
                         if crate::renderer::cell_grid::paragraph_takes_grid(
                             para,
@@ -1184,7 +1153,7 @@ fn from_bytes_inner(
                     }
                     body_line_seg_changed = true;
                     // [hwpx-cowork] 2026-11-27: 빈 앵커 줄 제자리 판정 — 호환 doNotAdjustEmptyAnchorLine 은 판정 함수가 본다
-                    // (F-02: Hunmin 본문 빈 그림 앵커는 1980 대신 그림 하단 9980HU 에 놓인다 — 그 비트면 함수가 거짓).
+                    // (Hunmin 본문 빈 그림 앵커는 1980 대신 그림 하단 9980HU 에 놓인다 — 그 비트면 함수가 거짓).
                     Self::mark_absorbed_empty_anchor_line(para, styles, dpi);
                 }
 
