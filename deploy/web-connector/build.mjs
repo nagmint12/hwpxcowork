@@ -47,7 +47,7 @@ fs.writeFileSync(path.join(dir, 'AI 연결 시작.cmd'), ['@echo off', 'chcp 650
 fs.writeFileSync(path.join(dir, 'start.sh'), '#!/bin/sh\nunset NODE_OPTIONS\ncd "$(dirname "$0")" && exec node host.mjs\n');
 fs.writeFileSync(path.join(dir, '읽어 주세요.txt'), '\ufeff' + [`HWPX Cowork 웹 AI 연결 ${version}`, '',
   '웹 편집기(https://nagmint12.github.io/hwpxcowork/)에서 내 PC의 Claude Code·Codex를 쓰게 해 줍니다.', '',
-  '준비', '  Claude Code 또는 Codex를 설치하고 내 계정으로 로그인합니다.', '     Claude Code: claude auth login     Codex: codex login', '',
+  '준비', '  Claude Code 또는 Codex를 설치하고 내 계정으로 로그인합니다.', '     Claude Code: claude auth login     Codex: codex login', '     Windows의 Codex 데스크톱 앱에 로그인해 두었으면 따로 설치하지 않아도 됩니다.', '',
   '쓰기', '  1. ZIP 압축을 풀고 [AI 연결 시작.cmd]를 두 번 누릅니다. (macOS·Linux: Node.js 22 이상을 설치하고 sh start.sh)', '  2. 웹 편집기가 열립니다. 브라우저가 ‘이 기기의 다른 앱 및 서비스에 액세스’를 물으면 [허용]을 누릅니다.', '  3. [실행기 관리]에서 쓸 AI의 [켜기]를 누릅니다.', '',
   '알아 두기', '  - 검은 창을 닫으면 연결이 끝납니다. 쓰는 동안 열어 두세요.', '  - 웹 편집기 탭을 모두 닫으면 AI도 꺼집니다.', '  - Chrome·Edge·Brave에서 쓰세요. Safari에서는 연결되지 않습니다.',
   '  - 문서는 브라우저에 있고, 이 프로그램은 문서를 따로 저장하지 않습니다. AI에게 맡긴 요청의 글·문서 내용·첨부는 이 프로그램을 거쳐 고른 AI 회사로 갑니다.', '  - AI가 만든 파일과 실행 기록은 내 홈 폴더의 hwpx-cowork-web 폴더에 남습니다.', ''].join('\r\n'));

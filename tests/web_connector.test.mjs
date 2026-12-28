@@ -13,11 +13,11 @@ import { allowed, readLink } from '../deploy/github-pages/browser/ai-bridge.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), ORIGIN = 'https://web.example';
 const wait = ms => new Promise(r => setTimeout(r, ms));
-async function connector(t, { grace = 600 } = {}) {
+async function connector(t, { grace = 600, setup = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-web-ai-'));
   // 정해진 이름의 AI 프로그램이 하나도 없는 PC 처럼(이 PC 의 실제 구독 AI 를 켜지 않는다)
   const env = { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATH: process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin', TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, HOME: home,
-    HWPX_WEB_AI_SITE: ORIGIN + '/app/', HWPX_WEB_AI_NO_OPEN: '1', HWPX_WEB_AI_HOME: home, HWPX_WEB_AI_GRACE_MS: String(grace) };
+    HWPX_WEB_AI_SITE: ORIGIN + '/app/', HWPX_WEB_AI_NO_OPEN: '1', HWPX_WEB_AI_HOME: home, HWPX_WEB_AI_GRACE_MS: String(grace), ...setup?.(home) };
   const child = spawn(process.execPath, [path.join(root, 'deploy/web-connector/host.mjs')], { env, windowsHide: true });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   t.after(async () => { child.kill(); await new Promise(r => (child.exitCode == null && child.signalCode == null ? child.once('exit', r) : r())); fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
@@ -98,4 +98,11 @@ test('켤 수 있는 것은 정해진 두 AI 뿐이고, 없는 PC 에서는 까�
   await page.until(m => m.t === 'runner' && m.state === 'starting');
   const failed = await page.until(m => m.t === 'runner' && m.state === 'failed', 20000); assert.match(failed.line, /Claude Code/);
   page.ws.send(JSON.stringify({ t: 'stop', ai: 'codex' })); await page.until(m => m.t === 'runner' && m.ai === 'codex' && m.state === 'off');
+});
+
+// Codex 데스크톱 앱만 있는 PC(PATH 에 codex 없음)를 탐색기에서 켠 꼴 — 2026-12-28 다른 PC 에서 '설치되지 않음'으로 보인 것. 가짜 codex.exe 는 이름만 바꾼 node.exe(--version 만 답한다)
+test('PATH 에 없는 데스크톱 앱의 Codex 도 설치된 것으로 알린다', { skip: process.platform !== 'win32' }, async t => {
+  const setup = home => { const local = path.join(home, 'AppData', 'Local'), folder = path.join(local, 'OpenAI', 'Codex', 'bin', '0123456789abcdef'); fs.mkdirSync(folder, { recursive: true }); fs.copyFileSync(process.execPath, path.join(folder, 'codex.exe')); return { LOCALAPPDATA: local }; };
+  const link = await connector(t, { setup }), page = tab(link), ready = await page.until(m => m.t === 'ready', 15000);
+  assert.deepEqual(ready.clis, { 'claude-code': null, codex: process.versions.node });
 });

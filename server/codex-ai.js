@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { extraFolders, permissionNote } from './ai-session-prefs.js';
 import { updateCli, cliUpdateRunning } from './cli-update.js';
+import { codexFolders } from './codex-locate.js';
 import { codexAgentsLocked, codexPersonalMcp, codexSkillConfig, readCodexMcp, readCodexSkills, personalToolsNote } from './runner-personal.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -167,7 +168,8 @@ export async function resolveCodexCommand(command = 'codex', env = process.env) 
   if (typeof command !== 'string' || !command.trim() || command.length > 4096 || /[\r\n\0]/.test(command)) throw error('CODEX_NOT_FOUND', 'Codex 실행 파일 경로를 확인해 주세요.');
   const absolute = path.isAbsolute(command) || /[\\/]/.test(command);
   const envPath = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '';
-  const folders = absolute ? [''] : envPath.split(path.delimiter).filter(Boolean);
+  // PATH 가 먼저, 없으면 데스크톱 앱·단독 설치의 자리(codex-locate.js) — 탐색기에서 켠 실행기도 찾는다
+  const folders = absolute ? [''] : [...envPath.split(path.delimiter).filter(Boolean), ...(/^codex(\.exe)?$/i.test(command) ? codexFolders(env) : [])];
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);

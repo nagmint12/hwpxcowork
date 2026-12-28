@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { codexFolders } from '../../server/codex-locate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // 묶음(build.mjs)에서는 옆의 파일을, 저장소에서 바로 켜면 원본을 쓴다
@@ -95,7 +96,7 @@ const ESSENTIAL = /^(HWPX_|ANTHROPIC_|OPENAI_|GEMINI_API_KEY|GOOGLE_API_KEY|BAZE
 function environment() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !ESSENTIAL.test(key)));
   const key = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'Path';
-  env[key] = [env[key], path.dirname(process.execPath), path.join(os.homedir(), '.local/bin'), ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : ['/usr/local/bin', '/opt/homebrew/bin'])].filter(Boolean).join(path.delimiter);
+  env[key] = [env[key], path.dirname(process.execPath), path.join(os.homedir(), '.local/bin'), ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : ['/usr/local/bin', '/opt/homebrew/bin']), ...codexFolders()].filter(Boolean).join(path.delimiter);
   return { ...env, HWPX_COWORK_TOKEN: token, HWPX_COWORK_WORK_ROOT: path.join(home, 'work'), HWPX_COWORK_DEBUG_DIR: path.join(home, 'logs'), HWPX_COWORK_CLI_UPDATE: '0' };
 }
 const NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' };
