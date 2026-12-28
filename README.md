@@ -13,7 +13,7 @@
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[0.9.7 APK `HwpxCowork-Android-0.9.7-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
-| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex 연결([방법](#웹-편집기에서-연결하기)) |
+| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 
 ### (1) Windows 설치
 
@@ -97,10 +97,12 @@ PC를 공동 작업 서버로 열고 참여자를 추가합니다. 참여자는 
 
 PC의 Chrome·Edge·Brave에서 됩니다. Safari와 휴대전화에서는 연결할 수 없습니다.
 
-1. PC에 Claude Code 또는 Codex를 설치하고 내 계정으로 로그인합니다(`claude auth login` 또는 `codex login`).
+1. PC에 Claude Code, Codex, Antigravity CLI 가운데 쓸 것을 설치하고 내 계정으로 로그인합니다(`claude auth login`, `codex login`, `agy`). Windows에서는 Codex·Claude 데스크톱 앱에 든 것도 찾습니다.
 2. [웹 편집기](https://nagmint12.github.io/hwpxcowork/) 왼쪽 위 메뉴의 [**실행기 관리**] → [**연결 프로그램 받기**]를 누르고, 받은 ZIP의 압축을 풉니다.
 3. **AI 연결 시작**을 두 번 누릅니다. 웹 편집기가 열리고, 브라우저가 '이 기기의 다른 앱 및 서비스에 액세스'를 물으면 [**허용**]을 누릅니다.
 4. [**실행기 관리**]에서 쓸 AI의 [**켜기**]를 누릅니다. 쓰는 동안 연결 프로그램 창과 웹 편집기 탭을 열어 둡니다.
+
+설치했는데 'PC에 설치되지 않음'으로 나오면 그 실행 파일(`claude.exe`, `codex.exe`, `agy.exe`)을 **AI 연결 시작** 위로 끌어다 놓으세요. 한 번 하면 기억합니다.
 
 연결 프로그램은 이 PC 안에서만 열리는 주소를 쓰고 문서를 따로 저장하지 않습니다. macOS·Linux에서는 [Node.js](https://nodejs.org) 22 이상을 설치하고 `sh start.sh`로 켭니다(실제 기기에서는 아직 확인하지 못했습니다).
 

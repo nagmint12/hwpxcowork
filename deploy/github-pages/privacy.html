@@ -14,7 +14,7 @@
     <section><h2>개인 웹 편집기에 보관되는 정보</h2>
       <p>열거나 만든 문서의 파일명·본문, 편집 내용, 메모와 튜토리얼 진도는 현재 브라우저의 사이트 저장소(IndexedDB)에 보관합니다. 로컬 파일을 여는 동작으로 그 파일을 프로젝트 운영자에게 전송하지 않습니다. 공개 웹사이트는 GitHub Pages가 제공합니다. 사이트 접속에 따른 정보 처리는 <a href="https://docs.github.com/ko/site-policy/privacy-policies/github-general-privacy-statement">GitHub 개인정보처리방침</a>에서 확인할 수 있습니다.</p></section>
     <section><h2>웹 편집기에 연결한 내 PC의 AI</h2>
-      <p>AI 연결은 사용자가 PC에서 연결 프로그램을 실행하고 브라우저에서 허용했을 때만 동작합니다. AI에 요청하면 요청문과 문서 내용(문서 전체가 될 수 있습니다), 첨부가 브라우저에서 이 PC의 연결 프로그램과 Claude Code 또는 Codex를 거쳐, 사용자가 고른 AI 제공자(Claude Code는 Anthropic, Codex는 OpenAI)로 전송됩니다. 프로젝트 운영자의 서버는 거치지 않습니다. 전송된 내용의 보관과 이용은 해당 제공자의 정책과 계정 설정을 따릅니다.</p>
+      <p>AI 연결은 사용자가 PC에서 연결 프로그램을 실행하고 브라우저에서 허용했을 때만 동작합니다. AI에 요청하면 요청문과 문서 내용(문서 전체가 될 수 있습니다), 첨부가 브라우저에서 이 PC의 연결 프로그램과 Claude Code, Codex 또는 Antigravity를 거쳐, 사용자가 고른 AI 제공자(Claude Code는 Anthropic, Codex는 OpenAI, Antigravity는 Google)로 전송됩니다. 프로젝트 운영자의 서버는 거치지 않습니다. 전송된 내용의 보관과 이용은 해당 제공자의 정책과 계정 설정을 따릅니다.</p>
       <p>연결 프로그램은 이 PC 안에서만 열리는 주소를 쓰고, 이 사이트와 실행할 때마다 새로 만든 짝짓기 토큰이 맞을 때만 연결합니다. 짝짓기 정보는 브라우저의 사이트 저장소에 남으며 연결 프로그램을 끄면 쓸 수 없습니다. AI가 만든 파일과 작업 기록은 PC의 사용자 폴더 안 <code>hwpx-cowork-web</code> 폴더에 남고, 직접 지울 수 있습니다.</p></section>
     <section><h2>Google Drive에서 선택한 문서</h2>
       <p>Drive 연결은 준비 중이며, 이 항목은 연결 기능이 제공된 버전에서 사용자가 Google에 동의하고 직접 선택한 파일에 적용됩니다. Google 파일 선택기(Picker)와 <code>drive.file</code> 권한을 사용합니다. 선택한 HWPX를 열기 위해 파일 ID·이름·형식·편집 가능 여부와 파일 내용을 읽습니다. 원본에 저장할 때는 편집 결과를 Google Drive의 같은 파일 ID로 보냅니다.</p>
@@ -24,7 +24,7 @@
       <p>Microsoft Store 판을 제거하면 Windows가 그 앱이 만든 보관 자료를 함께 지웁니다. 이 PC에서 설치 파일 판을 먼저 썼다면 그때부터 있던 보관 폴더는 남습니다. 연결한 PC 폴더의 파일은 그대로 남습니다.</p></section>
     <section><h2>크롬 확장</h2>
       <p>크롬 확장은 문서, 편집·검토 기록, 메모와 설정을 그 브라우저의 확장 저장소에만 보관합니다. 문서나 사용 기록을 프로젝트 운영자에게 보내지 않고, 방문한 웹페이지의 내용이나 방문 기록을 읽지 않습니다. 광고와 이용 분석 도구를 넣지 않았습니다.</p>
-      <p>AI 연결은 사용자가 PC에 연결 프로그램을 등록하고 확장의 ‘실행기 관리’에서 켰을 때만 동작합니다. AI 작업을 맡기면 요청문과 문서 내용(문서 전체가 될 수 있습니다), 첨부가 이 PC의 연결 프로그램과 Claude Code 또는 Codex를 거쳐, 사용자가 고른 AI 제공자(Claude Code는 Anthropic, Codex는 OpenAI)로 전송됩니다. 프로젝트 운영자의 서버는 거치지 않으며, 전송된 내용의 보관과 이용은 해당 제공자의 정책과 계정 설정을 따릅니다. 켜지 않으면 아무것도 전송하지 않습니다.</p>
+      <p>AI 연결은 사용자가 PC에 연결 프로그램을 등록하고 확장의 ‘실행기 관리’에서 켰을 때만 동작합니다. AI 작업을 맡기면 요청문과 문서 내용(문서 전체가 될 수 있습니다), 첨부가 이 PC의 연결 프로그램과 Claude Code, Codex 또는 Antigravity를 거쳐, 사용자가 고른 AI 제공자(Claude Code는 Anthropic, Codex는 OpenAI, Antigravity는 Google)로 전송됩니다. 프로젝트 운영자의 서버는 거치지 않으며, 전송된 내용의 보관과 이용은 해당 제공자의 정책과 계정 설정을 따릅니다. 켜지 않으면 아무것도 전송하지 않습니다.</p>
       <p>확장이 다루는 정보의 이용은 <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Chrome 웹 스토어 프로그램 정책</a>의 사용자 데이터 정책과 제한적 사용(Limited Use) 요건을 따릅니다. 문서 편집과 사용자가 맡긴 AI 작업에만 쓰고, 판매하거나 광고·신용 평가에 쓰지 않습니다.</p>
       <p>확장을 제거하면 확장 저장소의 문서도 함께 지워집니다. 보관할 문서는 먼저 ‘한글로 저장’으로 내려받으세요. 연결 프로그램은 함께 들어 있는 <code>unregister.cmd</code>를 실행하면 해제됩니다.</p></section>
     <section><h2>공동 서버와 선택형 AI</h2>

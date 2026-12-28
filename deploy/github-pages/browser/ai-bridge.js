@@ -1,6 +1,6 @@
 // 웹 편집기 탭 ↔ PC 연결 프로그램(deploy/web-connector/host.mjs). 연결 프로그램이 넘긴 AI 실행기의 요청을 이 사이트의 서비스 워커(브라우저 안 서버)에
 // 물어 답을 돌려준다. 서비스 워커는 쉬면 꺼지므로 통로는 탭이 쥔다. 탭이 여럿이면 하나만 쥐고(Web Locks), 그 탭이 닫히면 다른 탭이 이어받는다.
-const RUNNERS = ['claude-code', 'codex'];
+const RUNNERS = ['claude-code', 'codex', 'antigravity'];
 const LINK = 'hwpx.webAi.link', WANTED = 'hwpx.webAi.runners', CHUNK = 384 * 1024;
 // 실행기가 쓰는 길만 연다(문서 지우기·제안 반영 같은 사람의 일은 열지 않는다)
 const ROUTES = [
@@ -61,7 +61,8 @@ export function createBridge({ base, link = null, fetcher = (url, options) => fe
   function receive(ws, message) {
     if (socket !== ws) return;
     if (message.t === 'beat') { void fetcher(new URL('api/pages/ping', base)).catch(() => {}); return; }
-    if (message.t === 'ready') { info = { version: String(message.version), clis: message.clis || {} }; error = null; tries = 0; for (const id of wanted()) { runners[id] = { state: 'starting', line: null }; send(ws, { t: 'start', ai: id }); } tell(); }
+    if (message.t === 'ready') { info = { version: String(message.version), clis: message.clis || null }; error = null; tries = 0; for (const id of wanted()) { runners[id] = { state: 'starting', line: null }; send(ws, { t: 'start', ai: id }); } tell(); }
+    else if (message.t === 'clis') { if (info) { info.clis = message.clis || null; tell(); } }
     else if (message.t === 'runner') { if (Object.hasOwn(runners, message.ai)) { runners[message.ai] = { state: message.state, line: message.line || null }; tell(); } }
     else if (message.t === 'req') { const call = { ...message, parts: [], abort: new AbortController() }; calls.set(message.id, call); if (!message.body) void answer(ws, message.id, call); }
     else if (message.t === 'data') { const call = calls.get(message.id); if (call) { if (message.b64) call.parts.push(fromBase64(message.b64)); if (message.end) void answer(ws, message.id, call); } }
@@ -103,7 +104,7 @@ export function createBridge({ base, link = null, fetcher = (url, options) => fe
   document.addEventListener('visibilitychange', () => { if (!document.hidden && owner && !socket && credentials() && !['DENIED', 'PROMPT', 'MOVED'].includes(error)) { tries = 0; void connect(); } });
   function relink() { const old = socket; socket = null; info = null; runners = blank(); error = null; tries = 0; try { old?.close(); } catch { /* 이미 닫힘 */ } tell(); void connect(); }
   async function act({ action, ai }) {
-    if (action === 'connect') { if (!socket) { tries = 0; await connect(); } return; }
+    if (action === 'connect') { if (!socket) { tries = 0; await connect(); } else if (info) send(socket, { t: 'scan' }); return; }
     if (!RUNNERS.includes(ai)) return;
     const list = wanted();
     if (action === 'start') { store.set(WANTED, [...new Set([...list, ai])]); if (info) { runners[ai] = { state: 'starting', line: null }; send(socket, { t: 'start', ai }); } else { tries = 0; await connect(); } }

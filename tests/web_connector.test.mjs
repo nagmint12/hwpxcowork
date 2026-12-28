@@ -17,7 +17,7 @@ async function connector(t, { grace = 600, setup = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-web-ai-'));
   // 정해진 이름의 AI 프로그램이 하나도 없는 PC 처럼(이 PC 의 실제 구독 AI 를 켜지 않는다)
   const env = { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATH: process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin', TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, HOME: home,
-    HWPX_WEB_AI_SITE: ORIGIN + '/app/', HWPX_WEB_AI_NO_OPEN: '1', HWPX_WEB_AI_HOME: home, HWPX_WEB_AI_GRACE_MS: String(grace), ...setup?.(home) };
+    HWPX_WEB_AI_SITE: ORIGIN + '/app/', HWPX_WEB_AI_NO_OPEN: '1', HWPX_WEB_AI_HOME: home, HWPX_WEB_AI_GRACE_MS: String(grace), HWPX_AI_REGISTRY: '0', ...setup?.(home) };
   const child = spawn(process.execPath, [path.join(root, 'deploy/web-connector/host.mjs')], { env, windowsHide: true });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   t.after(async () => { child.kill(); await new Promise(r => (child.exitCode == null && child.signalCode == null ? child.once('exit', r) : r())); fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
@@ -62,7 +62,7 @@ test('출처·토큰·주소가 하나라도 틀리면 브라우저 연결을 �
     await assert.rejects(tab(link, options).opened, e => (assert.equal(e.status, status, why), true), why);
   }
   const good = tab(link); await good.opened; const ready = await good.until(m => m.t === 'ready');
-  assert.deepEqual(Object.keys(ready.clis), ['claude-code', 'codex']); assert.equal(good.ws.protocol, 'hwpx-ai', '토큰을 되돌려 주지 않는다');
+  assert.deepEqual(Object.keys(ready.clis), ['claude-code', 'codex', 'antigravity']); assert.equal(good.ws.protocol, 'hwpx-ai', '토큰을 되돌려 주지 않는다');
   assert.ok(!fs.readFileSync(path.join(link.home, 'connector.log'), 'utf8').includes(link.token), '기록에 토큰이 없다');
 });
 
@@ -89,7 +89,7 @@ test('탭은 하나: 새 탭이 오면 앞 탭을 닫고, 새로 고침하는 �
   assert.equal((await call(link, { headers: { Host: '127.0.0.1:' + link.port } })).status, 503, '다시 이어지지 않으면 기다린 뒤 알린다');
 });
 
-test('켤 수 있는 것은 정해진 두 AI 뿐이고, 없는 PC 에서는 까닭을 알린다', async t => {
+test('켤 수 있는 것은 정해진 세 AI 뿐이고, 없는 PC 에서는 까닭을 알린다', async t => {
   const link = await connector(t), page = tab(link, { answer: async () => ({ status: 404 }) }); await page.until(m => m.t === 'ready');
   for (const ai of ['cmd', '../x', '__proto__', 'constructor', '', null]) page.ws.send(JSON.stringify({ t: 'start', ai }));
   page.ws.send('{잘못된'); page.ws.send(JSON.stringify({ t: 'end', id: 99 }));
@@ -104,5 +104,15 @@ test('켤 수 있는 것은 정해진 두 AI 뿐이고, 없는 PC 에서는 까�
 test('PATH 에 없는 데스크톱 앱의 Codex 도 설치된 것으로 알린다', { skip: process.platform !== 'win32' }, async t => {
   const setup = home => { const local = path.join(home, 'AppData', 'Local'), folder = path.join(local, 'OpenAI', 'Codex', 'bin', '0123456789abcdef'); fs.mkdirSync(folder, { recursive: true }); fs.copyFileSync(process.execPath, path.join(folder, 'codex.exe')); return { LOCALAPPDATA: local }; };
   const link = await connector(t, { setup }), page = tab(link), ready = await page.until(m => m.t === 'ready', 15000);
-  assert.deepEqual(ready.clis, { 'claude-code': null, codex: process.versions.node });
+  assert.deepEqual(ready.clis, { 'claude-code': null, codex: process.versions.node, antigravity: null });
+  // 켜 둔 채 새로 설치한 것은 [실행기 관리]를 다시 열면(scan) 보인다
+  const agy = path.join(link.home, 'AppData', 'Local', 'agy', 'bin'); fs.mkdirSync(agy, { recursive: true }); fs.copyFileSync(process.execPath, path.join(agy, 'agy.exe'));
+  page.ws.send(JSON.stringify({ t: 'scan' })); const again = await page.until(m => m.t === 'clis', 15000);
+  assert.deepEqual(again.clis, { 'claude-code': null, codex: process.versions.node, antigravity: process.versions.node });
+});
+
+// 백신 검사로 첫 실행이 느린 PC: 연결은 먼저 되고, 찾은 것은 뒤에 온다(확장은 15초 안에 ready 를 받아야 한다)
+test('찾기가 오래 걸려도 연결을 먼저 알리고, 다 찾으면 마저 알린다', async t => {
+  const link = await connector(t, { setup: () => ({ HWPX_AI_SCAN_WAIT_MS: '1' }) }), page = tab(link);
+  assert.equal((await page.until(m => m.t === 'ready')).clis, null); assert.deepEqual((await page.until(m => m.t === 'clis', 15000)).clis, { 'claude-code': null, codex: null, antigravity: null });
 });

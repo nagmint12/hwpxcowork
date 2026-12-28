@@ -8,7 +8,7 @@
 // 끄기: HWPX_COWORK_CLI_UPDATE=0, 또는 ~/.claude/settings.json 의 env 에 DISABLE_AUTOUPDATER·DISABLE_UPDATES, Codex 는 config.toml 의 check_for_update_on_startup = false.
 //   실행기의 환경 변수 DISABLE_AUTOUPDATER 는 보지 않는다 — Claude 앱이 제 하위 프로세스에 늘 넣어, 거기서 띄운 실행기가 물려받는다.
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import syncFs, { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runProcess } from './codex-ai.js';
@@ -69,6 +69,74 @@ export async function updateTurnedOff(product, env = process.env) {
     const set = JSON.parse(await fs.readFile(path.join(dir, 'settings.json'), 'utf8'))?.env || {};
     return isOn(set.DISABLE_AUTOUPDATER) || isOn(set.DISABLE_UPDATES);
   } catch { return false; }
+}
+
+// ── CLI 찾기(2026-12-28 — 다른 PC 에서 PATH 에 없는 데스크톱 앱의 Codex 를 '설치되지 않음'으로 본 것) ──
+// 실행기 셋(codex-ai·claude-cli-ai·google-cli-ai)과 웹 편집기·크롬 확장의 연결 프로그램이 모두 이 자리 목록을 쓴다.
+const FOUND_BY = Object.freeze({
+  claude: { npm: '@anthropic-ai/claude-code', extension: /^anthropic\.claude-code-/i, inside: ['resources', 'native-binary'] },
+  codex: { npm: '@openai/codex', extension: /^openai\.chatgpt-/i, inside: ['bin', /^windows-/i] },
+  gemini: { npm: '@google/gemini-cli' },
+  agy: {},
+});
+const listed = folder => { try { return syncFs.readdirSync(folder); } catch { return []; } };
+/** 글(그대로)과 정규식(그 이름의 폴더 모두)으로 적은 자리 → 폴더들 */
+const spread = (base, ...steps) => steps.reduce((all, step) => all.flatMap(at => (typeof step === 'string' ? [path.join(at, step)] : listed(at).filter(name => step.test(name)).map(name => path.join(at, name)))), base ? [base] : []);
+function npmrcPrefix(home, env) {
+  let text = ''; try { text = syncFs.readFileSync(path.join(home, '.npmrc'), 'utf8'); } catch { return null; }
+  const raw = /^\s*prefix\s*=\s*(.+?)\s*$/m.exec(text)?.[1]; if (!raw) return null;
+  return raw.replace(/^(["'])(.*)\1$/, '$2').replace(/\$\{(\w+)\}/g, (_, key) => env[key] || '').replace(/^~(?=[\\/])/, () => home);
+}
+
+/**
+ * claude·codex·agy·gemini 실행 파일이 있을 만한 폴더를 차례로 꺼낸다 — PATH, 공식 설치, npm 등 패키지 관리자, 데스크톱 앱, 편집기 확장.
+ * 판마다 바뀌는 폴더 이름(앱의 해시·판 번호)은 적지 않고 훑으며, 여럿이면 실행 파일이 가장 새것부터. 이름이 다른 명령은 PATH 와 공식 설치 자리만 본다.
+ */
+export function* cliFolders(command, env = process.env, platform = process.platform) {
+  const get = name => Object.entries(env).find(([key]) => key.toLowerCase() === name)?.[1] || '';
+  yield* get('path').split(path.delimiter).map(folder => folder.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+  const name = String(command).replace(/\.(exe|cmd)$/i, '').toLowerCase();
+  const from = Object.hasOwn(FOUND_BY, name) ? FOUND_BY[name] : null;
+  const windows = platform === 'win32', files = windows ? [name + '.exe', name + '.cmd'] : [name];
+  const newest = folders => folders.map(folder => ({ folder, time: Math.max(-1, ...files.map(file => { try { const s = syncFs.statSync(path.join(folder, file)); return s.isFile() ? s.mtimeMs : -1; } catch { return -1; } })) }))
+    .filter(x => x.time >= 0).sort((a, b) => b.time - a.time).map(x => x.folder);
+  const home = get('userprofile') || get('home'), local = get('localappdata'), roaming = get('appdata'), any = /./, version = /^v?\d/;
+  const prefixes = [get('npm_config_prefix'), home && npmrcPrefix(home, env)].filter(Boolean);
+  // 공식 설치
+  if (name !== 'claude' && name !== 'codex') yield* newest(spread(home, '.gemini', 'bin'));
+  yield* newest(spread(home, '.local', 'bin'));
+  if (name === 'agy' || !from) yield* newest(spread(local, 'agy', 'bin'));
+  if (!from) return;
+  if (!windows) {
+    yield* newest([...prefixes.map(at => path.join(at, 'bin')), '/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin',
+      ...[['.npm-global', 'bin'], ['.bun', 'bin'], ['.volta', 'bin'], ['Library', 'pnpm'], ['.local', 'share', 'pnpm'], ['.nvm', 'versions', 'node', version, 'bin']].flatMap(steps => spread(home, ...steps))]);
+    return;
+  }
+  if (name === 'codex') yield* newest(spread(local, 'Programs', 'OpenAI', 'Codex', 'bin'));
+  // 패키지 관리자
+  if (from.npm) yield* newest([...prefixes, ...spread(roaming, 'npm')]);
+  yield* newest([...[get('nvm_symlink'), get('pnpm_home'), get('volta_home') && path.join(get('volta_home'), 'bin')].filter(Boolean), ...spread(get('programfiles'), 'nodejs'), ...spread(get('nvm_home') || (roaming && path.join(roaming, 'nvm')), version),
+    ...spread(get('fnm_dir') || (roaming && path.join(roaming, 'fnm')), 'node-versions', version, 'installation'), ...(from.npm ? spread(local, 'Volta', 'tools', 'image', 'packages', ...from.npm.split('/')) : []), ...spread(local, 'pnpm'),
+    ...spread(local, 'Yarn', 'Data', 'global', 'node_modules', '.bin'), ...spread(home, '.bun', 'bin'), ...spread(home, 'scoop', 'shims'), ...spread(home, 'scoop', 'persist', /^nodejs/i, 'bin'),
+    ...spread(local, 'Microsoft', 'WinGet', 'Links'), ...spread(get('programdata'), 'chocolatey', 'bin')]);
+  // 데스크톱 앱 — 로그인은 앱마다 다르다(Codex 는 CLI 와 함께 쓴다). 자리는 2026-12-28 이 PC 에서 확인
+  if (name === 'codex') yield* newest([...spread(local, 'OpenAI', 'Codex', 'bin'), ...spread(local, 'OpenAI', 'Codex', 'bin', any), ...spread(local, 'Packages', /^OpenAI\.Codex_/i, 'LocalCache', 'Local', 'OpenAI', 'Codex', 'bin', any)]);
+  if (name === 'claude') {
+    const apps = [...spread(local, 'Claude-Data', /^claude_/i, 'claude-code'), ...spread(roaming, 'Claude', 'claude-code'), ...spread(local, 'Packages', /^Claude_/i, 'LocalCache', 'Roaming', 'Claude', 'claude-code')];
+    yield* newest(apps.flatMap(at => [...spread(at, version), ...spread(at, version, any)]));
+  }
+  // 편집기 확장에 든 것
+  if (from.extension) yield* newest(spread(home, /^\.(vscode|vscode-insiders|cursor|windsurf|antigravity)$/i, 'extensions', from.extension, ...from.inside));
+}
+
+/** npm·pnpm·Yarn 이 만든 <이름>.cmd 가 띄우는 그 패키지의 파일(js·exe). 셸로 돌리지 않고 이 파일을 바로 띄운다 */
+export function shimEntry(file, packageName) {
+  let text = ''; try { text = syncFs.readFileSync(file, 'utf8'); } catch { return null; }
+  for (const [, raw] of text.matchAll(/"([^"\r\n]+\.(?:[cm]?js|exe))"/gi)) {
+    const entry = path.resolve(path.dirname(file), raw.replace(/^%(?:~dp0|dp0%)[\\/]*/i, ''));
+    if (!/%/.test(entry) && entry.split(path.sep).join('/').includes(`/${packageName}/`) && existsSync(entry)) return entry;
+  }
+  return null;
 }
 
 /** npm 을 셸 없이 띄우는 꼴. Node 와 함께 있거나 PATH 에 있는 npm-cli.js. 없으면 null */

@@ -3,8 +3,7 @@ import { ATTACH_TYPES_TEXT } from './file-types.js';   // [2026-12-11] 첨부로
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { extraFolders, permissionNote } from './ai-session-prefs.js';
-import { updateCli, cliUpdateRunning } from './cli-update.js';
-import { codexFolders } from './codex-locate.js';
+import { updateCli, cliUpdateRunning, cliFolders, shimEntry } from './cli-update.js';
 import { codexAgentsLocked, codexPersonalMcp, codexSkillConfig, readCodexMcp, readCodexSkills, personalToolsNote } from './runner-personal.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -167,9 +166,8 @@ export function codexEnvironment(env = process.env) {
 export async function resolveCodexCommand(command = 'codex', env = process.env) {
   if (typeof command !== 'string' || !command.trim() || command.length > 4096 || /[\r\n\0]/.test(command)) throw error('CODEX_NOT_FOUND', 'Codex 실행 파일 경로를 확인해 주세요.');
   const absolute = path.isAbsolute(command) || /[\\/]/.test(command);
-  const envPath = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '';
-  // PATH 가 먼저, 없으면 데스크톱 앱·단독 설치의 자리(codex-locate.js) — 탐색기에서 켠 실행기도 찾는다
-  const folders = absolute ? [''] : [...envPath.split(path.delimiter).filter(Boolean), ...(/^codex(\.exe)?$/i.test(command) ? codexFolders(env) : [])];
+  // PATH 가 먼저, 없으면 다른 설치 자리(cli-update.js cliFolders) — 탐색기·브라우저에서 켠 실행기도 찾는다
+  const folders = absolute ? [''] : cliFolders(command, env);
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
@@ -177,7 +175,8 @@ export async function resolveCodexCommand(command = 'codex', env = process.env) 
     if (/\.cmd$/i.test(file)) {
       if (path.basename(file).toLowerCase() !== 'codex.cmd') continue;
       const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-      try { if ((await fs.stat(entry)).isFile()) return { file: process.execPath, args: [entry] }; } catch { /* 다른 설치 방식은 직접 exe 경로를 받는다. */ }
+      try { if ((await fs.stat(entry)).isFile()) return { file: process.execPath, args: [entry] }; } catch { /* pnpm 등 다른 꼴 */ }
+      const other = shimEntry(file, '@openai/codex'); if (other) return /\.exe$/i.test(other) ? { file: other, args: [] } : { file: process.execPath, args: [other] };
       continue;
     }
     if (/\.(bat|ps1)$/i.test(file)) continue;

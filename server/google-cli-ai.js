@@ -14,6 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { codexEnvironment, runProcess, cleanupRunDirectory } from './codex-ai.js';
+import { cliFolders, shimEntry } from './cli-update.js';
 import { validateCodexJob } from './codex-mcp.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
@@ -76,14 +77,7 @@ export async function resolveGoogleCli(provider, command, env = process.env) {
   command ||= type?.command;
   if (!type || typeof command !== 'string' || !command.trim() || /[\r\n\0]/.test(command)) throw fault('GOOGLE_CLI_COMMAND', 'Google CLI 실행 파일 경로를 확인하세요.');
   const explicit = path.isAbsolute(command) || /[\\/]/.test(command);
-  const envPath = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '';
-  const home = env.USERPROFILE || env.HOME;
-  const localAppData = env.LOCALAPPDATA;
-  const extraDirs = [
-    ...(home ? [path.join(home, '.gemini', 'bin'), path.join(home, '.local', 'bin')] : []),
-    ...(provider === 'antigravity' && localAppData ? [path.join(localAppData, 'agy', 'bin')] : []),
-  ];
-  const folders = explicit ? [''] : [...envPath.split(path.delimiter).filter(Boolean), ...extraDirs];
+  const folders = explicit ? [''] : cliFolders(command, env);   // PATH 가 먼저, 없으면 다른 설치 자리
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
@@ -103,6 +97,7 @@ export async function resolveGoogleCli(provider, command, env = process.env) {
         }
       } catch { /* 예전 설치의 고정 경로도 확인한다. */ }
       entries.push(path.join(path.dirname(file), 'node_modules', ...type.entry));
+      const other = shimEntry(file, type.entry.slice(0, 2).join('/')); if (other) entries.push(other);
       for (const entry of entries) {
         try { if ((await fs.stat(entry)).isFile()) return { file: process.execPath, args: [entry] }; } catch { /* 다음 후보 */ }
       }

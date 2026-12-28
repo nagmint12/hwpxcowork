@@ -27,7 +27,7 @@ import { claudePersonalMcp, claudePersonalPlugin, stalePersonal, personalToolsNo
 import { validateCodexJob } from './codex-mcp.js';
 import { readPersonalInstructions, claudePersonalInstructionsPath, claudePersonalAppend, runnerShellOn, runnerToolNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
-import { updateCli, cliUpdateRunning } from './cli-update.js';
+import { updateCli, cliUpdateRunning, cliFolders, shimEntry } from './cli-update.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
@@ -154,10 +154,8 @@ export function claudeArgs({ model, effort, mcpConfigFile, mcpName = 'hwpx', app
 export async function resolveClaudeCommand(command = 'claude', env = process.env) {
   if (typeof command !== 'string' || !command.trim() || command.length > 4096 || /[\r\n\0]/.test(command)) throw fault(STOP.notFound, 'Claude Code 실행 파일 경로를 확인해 주세요.');
   const explicit = path.isAbsolute(command) || /[\\/]/.test(command);
-  const envPath = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] || '';
-  const home = env.USERPROFILE || env.HOME;
-  // 공식 설치 프로그램(native)은 ~/.local/bin 에 둔다 — PATH 에 없어도 찾는다
-  const folders = explicit ? [''] : [...envPath.split(path.delimiter).filter(Boolean), ...(home ? [path.join(home, '.local', 'bin')] : [])];
+  // PATH 가 먼저, 없으면 공식 설치(~/.local/bin)와 다른 설치 자리(cli-update.js cliFolders)
+  const folders = explicit ? [''] : cliFolders(command, env);
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
@@ -176,6 +174,7 @@ export async function resolveClaudeCommand(command = 'claude', env = process.env
         }
       } catch { /* 아래 고정 경로도 본다 */ }
       entries.push(path.join(packageDir, 'bin', 'claude.exe'), path.join(packageDir, 'cli.js'));
+      const other = shimEntry(file, '@anthropic-ai/claude-code'); if (other) entries.push(other);
       for (const entry of entries) {
         try {
           if (!(await fs.stat(entry)).isFile()) continue;

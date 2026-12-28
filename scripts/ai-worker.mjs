@@ -1,8 +1,8 @@
 // 내 PC 의 구독 AI(ChatGPT 로그인 Codex·Claude 로그인 Claude Code) 또는 API 키로 자동 처리한다. 중앙 config·토큰 파일은 읽거나 쓰지 않는다.
 // 권하는 차례(2026-11-13): 구독 AI(codex·claude-code — 추가 비용 없음) → Google CLI → API 키(사용료 별도)
 import { AiProposer, AI_GATEWAYS, AI_EFFORTS, apiBaseUrl } from '../server/ai.js';
-import { CodexProposer, CODEX_EFFORTS } from '../server/codex-ai.js';
-import { GoogleCliProposer, GOOGLE_CLI_EFFORTS } from '../server/google-cli-ai.js';
+import { CodexProposer, CODEX_EFFORTS, codexEnvironment, resolveCodexCommand, runProcess } from '../server/codex-ai.js';
+import { GoogleCliProposer, GOOGLE_CLI_EFFORTS, resolveGoogleCli } from '../server/google-cli-ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { RunnerSessions } from '../server/runner-sessions.js';
 import { conversationForgetters } from '../server/runner-conversations.js';
@@ -189,7 +189,27 @@ export async function checkWorkerConnection(worker, { fetchImpl = globalThis.fet
   return { connected: true, user: user.name, toolsReady: true };
 }
 
+/**
+ * 이 PC 의 AI 프로그램 찾기(--programs) — 웹 편집기·크롬 확장의 연결 프로그램이 부른다. 실행기가 실제로 쓰는 함수로 찾으므로 '있다'고 한 것은 실행기도 찾는다. 모델을 부르지 않는다.
+ * chosen = 사람이 지정한 파일 { 'claude-code'?, codex?, antigravity? } — 쓸 수 없으면 스스로 찾는다. 결과 { <AI>: { file, version, chosen } | null }
+ */
+export async function findPrograms(chosen = {}, env = process.env) {
+  const finders = { ...(claudeCli ? { 'claude-code': [(c) => claudeCli.resolveClaudeCommand(c, env), claudeCli.claudeEnvironment] } : {}), codex: [(c) => resolveCodexCommand(c, env), codexEnvironment], antigravity: [(c) => resolveGoogleCli('antigravity', c, env), codexEnvironment] };
+  return Object.fromEntries(await Promise.all(Object.entries(finders).map(async ([ai, [find, clean]]) => {
+    for (const command of [chosen[ai], undefined].filter((c, i) => c || i)) {
+      let launch; try { launch = await find(command); } catch { continue; }
+      // 큰 실행 파일은 처음 켤 때 백신 검사로 오래 걸린다 — 판을 못 읽어도 '없음'으로 보지 않는다
+      const out = await runProcess(launch, ['--version'], { env: clean(env), timeoutMs: 10000, outputLimit: 64 * 1024 }).catch((e) => (e?.code === 'CODEX_TIMEOUT' ? { slow: true } : null));
+      const version = /\d+\.\d+\.\d+/.exec(out && !out.slow ? out.stdout + out.stderr : '')?.[0];
+      if (command && !version && !out?.slow) continue;   // 지정한 파일이 실행되지 않는다 → 스스로 찾는다
+      return [ai, { file: launch.args[0] || launch.file, version: version || '설치됨', chosen: !!command }];
+    }
+    return [ai, null];
+  })));
+}
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
+  if (argv[0] === '--programs') { process.stdout.write(JSON.stringify(await findPrograms(JSON.parse(argv[1] || '{}'), env)) + '\n'); return; }
   let options;
   try { options = parseWorkerArgs(argv, env); }
   catch (e) { process.stderr.write(`${e.message}\n${HELP}\n`); process.exitCode = 1; return; }
