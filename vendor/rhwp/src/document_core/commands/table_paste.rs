@@ -364,6 +364,7 @@ impl DocumentCore {
         *self.resolve_table_mut_by_cell_path(sec, para, path)? = target;
         let mut cell_path = path.to_vec();
         let last = path.len() - 1;
+        let shared = self.share_cell_metrics(); // [hwpx-cowork] 2026-12-28 표는 이미 다 바꿨다 — 칸 폭은 한 번만 구한다
         for (index, count) in changed {
             for p in 0..count {
                 cell_path[last] = (control, index, p);
@@ -371,6 +372,7 @@ impl DocumentCore {
             }
             self.recalculate_cell_paragraph_vpos_by_path(sec, para, &cell_path, 0, None);
         }
+        self.restore_cell_metrics(shared);
         self.document.sections[sec].raw_stream = None;
         self.mark_cell_control_dirty(sec, para, path[0].0);
         self.mark_section_dirty_from(sec, para);

@@ -110,6 +110,10 @@ fn boundary_controls_to_delete(
 }
 
 pub(crate) type CellReflowMetrics = (i32, i16, i16);
+/// [hwpx-cowork] 2026-12-28 (구역·문단, 표를 품은 칸들, 표의 부호) → 그 표의 모든 칸. `None` = 나눠 쓰지 않는다.
+pub(crate) type SharedCellMetrics = Option<
+    std::collections::HashMap<((usize, usize), Vec<(usize, usize, usize)>, usize), Vec<CellReflowMetrics>>,
+>;
 
 // [hwpx-cowork] 한 번의 표 너비 변경에서 같은 원문·폭·여백은 같은 한/글 줄 기록을 낸다.
 // 원문의 글·식별자·서식은 각 칸에 남기고 재생성한 줄과 공백 측정만 옮긴다.
@@ -485,8 +489,8 @@ fn existing_break_target(paras: &[Paragraph], index: usize, offset: usize, colum
 // 합성 줄 원점만 바꾼다. 선형 히스토리는 그 역연산을 보관하고 전체 문서 복제를 피한다.
 #[derive(Clone)]
 pub(crate) struct PageBreakUndo {
-    section: usize,
-    index: usize,
+    pub(super) section: usize,
+    pub(super) index: usize,
     count: usize,
     split: bool,
     paragraph: Paragraph,
@@ -932,6 +936,18 @@ fn next_picture_band_column(
 }
 
 impl DocumentCore {
+    /// [hwpx-cowork] 2026-12-28 이 구역의 어느 문단도 둘 이상의 단을 정하지 않는가 — 그러면 문단의 단 번호는 늘 0 이다.
+    fn section_has_one_column(&self, section_idx: usize) -> bool {
+        self.document.sections.get(section_idx).is_some_and(|section| {
+            section.paragraphs.iter().all(|paragraph| {
+                !paragraph
+                    .controls
+                    .iter()
+                    .any(|control| matches!(control, Control::ColumnDef(definition) if definition.column_count > 1))
+            })
+        })
+    }
+
     /// Return the completed Picture band which currently owns a body
     /// paragraph, together with the host's physical column width.
     fn picture_band_owning_body_paragraph(
@@ -1004,9 +1020,23 @@ impl DocumentCore {
             return Ok(false);
         }
 
+        // [hwpx-cowork] 2026-12-28 단이 하나뿐인 구역에서는 host 의 단 번호가 늘 0 이라 아래 수렴 고리가 돌 일이 없고,
+        // 실패는 띠를 새로 놓아 보는 첫 단계(원문을 바꾸기 전)에서만 난다. 그러면 사본에서 문서 전체를 처음부터
+        // 다시 짤 까닭이 없다 — 띠를 문단 사본에 놓아 보고, 되면 host 부터의 문단만 바꿔 넣어 그 자리부터 이어 짠다.
+        // 사본 길은 기억(줄·표 측정)과 체크포인트 없이 구역을 통째로 짜서, 1,002쪽 문서에서 어울림 그림 옆 문단에
+        // 글자 하나를 넣거나 도형을 더할 때마다 3.8초가 들었다.
+        // 구역이 하나인 문서만이다. 사본 길은 모든 구역을 다시 짜서 뒤 구역의 이어지는 쪽 번호까지 새로 매기는데, 이어 짜는
+        // 길은 고친 구역만 짠다(보통 글 입력과 같다) — HWP 에서 온 두 구역 문서에서 띠 편집으로 앞 구역이 한 쪽 늘었을 때
+        // 뒤 구역의 첫 쪽 번호가 45 가 아니라 44 로 남았다(12-28 실측).
+        if self.document.sections.len() == 1 && self.section_has_one_column(section_idx) {
+            return Ok(self
+                .stage_body_edit_through_picture_band(section_idx, para_idx, edit, true)?
+                .is_some());
+        }
+
         let mut staged = self.picture_band_edit_shadow();
         let Some((host_index, mut previous_column)) =
-            staged.stage_body_edit_through_picture_band(section_idx, para_idx, edit)?
+            staged.stage_body_edit_through_picture_band(section_idx, para_idx, edit, false)?
         else {
             return Ok(false);
         };
@@ -1030,7 +1060,7 @@ impl DocumentCore {
             };
 
             staged
-                .stage_body_edit_through_picture_band(section_idx, host_index, |_| {})?
+                .stage_body_edit_through_picture_band(section_idx, host_index, |_| {}, false)?
                 .ok_or_else(|| {
                     HwpError::RenderError(format!(
                         "그림 배치 영역({}..)을 새 단 너비로 다시 배치할 수 없습니다",
@@ -1111,11 +1141,16 @@ impl DocumentCore {
     /// in that staging core; the caller owns the live commit.
     /// Returns the host and its pre-publication column when the target has a
     /// supported Picture-band owner.
+    ///
+    /// [hwpx-cowork] `in_place` = 살아 있는 문서에 바로 넣는 길(단이 하나인 구역). host 앞 문단은 건드리지 않으므로
+    /// 문단 목록을 통째로 갈지 않고(조판 체크포인트가 그 목록의 주소로 제 것임을 안다) host 부터만 바꿔 넣고,
+    /// `LayoutChange::From(host)` 로 그 자리부터 이어 짠다. 실패는 모두 원문을 바꾸기 전에 난다.
     fn stage_body_edit_through_picture_band<F>(
         &mut self,
         section_idx: usize,
         para_idx: usize,
         edit: F,
+        in_place: bool,
     ) -> Result<Option<(usize, u16)>, HwpError>
     where
         F: FnOnce(&mut Paragraph),
@@ -1214,10 +1249,20 @@ impl DocumentCore {
         // This staging core owns the section source and every changed LineSeg
         // together. The caller can expose it only after convergence succeeds.
         let text_reflowed_paths = self.text_reflowed_table_paths_for_snapshot();
-        self.document.sections[section_idx].paragraphs = staged_paragraphs;
+        if in_place {
+            let live = &mut self.document.sections[section_idx].paragraphs;
+            for (slot, staged) in live[host_index..].iter_mut().zip(staged_paragraphs.drain(host_index..)) {
+                *slot = staged;
+            }
+        } else {
+            self.document.sections[section_idx].paragraphs = staged_paragraphs;
+        }
         self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_paths);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_changed(section_idx, LayoutChange::Section);
+        self.recompose_changed(
+            section_idx,
+            if in_place { LayoutChange::From(host_index) } else { LayoutChange::Section },
+        );
         self.paginate_if_needed();
         Ok(Some((host_index, pre_publication_column)))
     }
@@ -3312,7 +3357,7 @@ impl DocumentCore {
             .controls
             .get(control_idx)
             .and_then(|control| {
-                Self::cell_metrics_for_control(control, cell_idx)
+                self.shared_cell_metrics((section_idx, parent_para_idx), &[], (control_idx, cell_idx), control)
             }) {
             Some(metrics) => metrics,
             None => return,
@@ -3337,7 +3382,7 @@ impl DocumentCore {
     fn cell_reflow_style_snapshot(&self) -> std::sync::Arc<ResolvedStyleSet> {
         match &self.cell_reflow_styles {
             Some((_, styles)) => std::sync::Arc::clone(styles),
-            None => std::sync::Arc::new(self.resolve_render_styles()),
+            None => self.shared_render_styles(), // [hwpx-cowork] 2026-12-28
         }
     }
 
@@ -3565,6 +3610,36 @@ impl DocumentCore {
             .collect()
     }
 
+    /// [hwpx-cowork] 2026-12-28 표의 폭·여백·병합을 바꾸지 않는 명령이 칸을 이어 고치는 동안, 표마다 모든 칸의 폭을 한 번만 구해 나눠 쓴다. 칸마다
+    /// 구하면 칸 수의 제곱이 된다(32,000줄 표 전체 서식 67초). 돌려받은 값을 [`Self::restore_cell_metrics`] 에 넘겨 닫는다.
+    pub(crate) fn share_cell_metrics(&mut self) -> SharedCellMetrics {
+        self.cell_reflow_metrics.get_mut().replace(Default::default())
+    }
+
+    pub(crate) fn restore_cell_metrics(&mut self, before: SharedCellMetrics) {
+        *self.cell_reflow_metrics.get_mut() = before;
+    }
+
+    /// 칸 하나의 폭·좌우 여백. `outer` = 표를 품은 칸들의 경로, `at` = (표의 부호, 칸).
+    fn shared_cell_metrics(
+        &self,
+        host: (usize, usize),
+        outer: &[(usize, usize, usize)],
+        at: (usize, usize),
+        control: &Control,
+    ) -> Option<CellReflowMetrics> {
+        if let (Control::Table(table), Some(shared)) = (control, self.cell_reflow_metrics.borrow_mut().as_mut()) {
+            // 캡션은 칸 번호가 아니라 아래 길로 간다.
+            if at.1 < table.cells.len() && at.1 != super::super::TABLE_CAPTION_CELL_SENTINEL {
+                let widths = shared
+                    .entry((host, outer.to_vec(), at.0))
+                    .or_insert_with(|| Self::table_cell_reflow_metrics(table));
+                return widths.get(at.1).copied();
+            }
+        }
+        Self::cell_metrics_for_control(control, at.1)
+    }
+
     pub(crate) fn cell_metrics_for_control(
         control: &Control,
         cell_idx: usize,
@@ -3583,8 +3658,7 @@ impl DocumentCore {
                     Some((crate::model::shape::Caption::snap_line_width(w as i32), 0, 0))
                 } else {
                     let cell = table.cells.get(cell_idx)?;
-                    let owner_widths = table.paragraph_frame_owner_widths();
-                    let width = *owner_widths.get(cell_idx)?;
+                    let width = table.paragraph_frame_owner_width(cell_idx)?;
                     let padding = cell.paragraph_frame_padding(&table.padding);
                     Some((width, padding.left, padding.right))
                 }
@@ -3647,7 +3721,7 @@ impl DocumentCore {
                         - page_def.margin_right as i32;
                     return (cell_idx == 0).then_some((width, 0, 0));
                 }
-                return Self::cell_metrics_for_control(control, cell_idx);
+                return self.shared_cell_metrics((section_idx, parent_para_idx), &path[..i], (ctrl_idx, cell_idx), control);
             }
             para = match control {
                 Control::Table(t) => t.cells.get(cell_idx)?.paragraphs.get(cell_para_idx)?,
@@ -3683,7 +3757,7 @@ impl DocumentCore {
         else {
             return;
         };
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28 칸마다 문서 전체를 다시 풀지 않는다
         let dpi = self.dpi;
         let cell_width_px = hwpunit_to_px(cell_width, dpi);
         let pad_left_px = hwpunit_to_px(pad_left as i32, dpi);
@@ -3728,7 +3802,7 @@ impl DocumentCore {
         start_para: usize,
         ignore_reset_at: Option<usize>,
     ) {
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28 칸마다 문서 전체를 다시 풀지 않는다
         let dpi = self.dpi;
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
         if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
@@ -5192,13 +5266,13 @@ impl DocumentCore {
         } else {
             self.recompose_paragraph(section_idx, break_idx);
         }
-        for changed in break_idx + 1..end {
-            // [hwpx-cowork] 독립된 생성 본문의 평문은 모든 줄의 세로 원점만 평행 이동한다.
-            // ComposedLine에는 절대 vpos가 없다. 줄 높이·문자 컷과 수평 shaping은 같다.
-            if window.is_none() || !self.document.sections[section_idx].paragraphs[changed].controls.is_empty() {
-                self.recompose_paragraph(section_idx, changed);
-            }
-        }
+        // [hwpx-cowork] 독립된 생성 본문의 평문은 모든 줄의 세로 원점만 평행 이동한다.
+        // ComposedLine에는 절대 vpos가 없다. 줄 높이·문자 컷과 수평 shaping은 같다.
+        // 2026-12-28 그 밖의 문단도 구성의 표지가 그대로면 다시 짓지 않는다(`recompose_shifted`).
+        let shifted = (break_idx + 1..end)
+            .filter(|&changed| window.is_none() || !self.document.sections[section_idx].paragraphs[changed].controls.is_empty())
+            .collect::<Vec<_>>();
+        self.recompose_shifted(section_idx, shifted);
         self.interactive_layout.unpublished_structure |= self.interactive_layout.pending;
         self.paginate_flow_edit(window, usize::from(target.is_none())); // [hwpx-cowork]
         self.invalidate_page_tree_cache();

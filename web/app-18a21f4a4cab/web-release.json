@@ -1,8 +1,8 @@
 {
-  "bundle": "app-1ac59fe924d0",
+  "bundle": "app-18a21f4a4cab",
   "legacy": false,
-  "recordedAt": "2026-12-27T09:30:44.688Z",
-  "from": "app-8065b9511261",
+  "recordedAt": "2026-12-28T05:52:33.816Z",
+  "from": "app-1ac59fe924d0",
   "note": "이 폴더는 scripts/web-release.mjs 가 원본(web/)에서 만든 생성물이다 — 손으로 고치지 않는다(원본을 고치고 publish).",
   "files": {
     "activity-rows.js": {
@@ -158,8 +158,8 @@
       "src": "cb53b998d9cfb6e6c6458044a86d796fdc7d7e3ead7555ddc116a6a899a02ea1"
     },
     "editor.js": {
-      "sha": "9432e55fb191fcc767b885f8598aef4d8d01405cd747752fba3f9ba6050a3e46",
-      "src": "9432e55fb191fcc767b885f8598aef4d8d01405cd747752fba3f9ba6050a3e46"
+      "sha": "f39f439c9455979d1650a9f07c81fc82e4f7b3d09d99642b97eace1c0d3df9a5",
+      "src": "f39f439c9455979d1650a9f07c81fc82e4f7b3d09d99642b97eace1c0d3df9a5"
     },
     "engine-prefetch.js": {
       "sha": "14856c2a4f2dff66d65e9d981e0983f82495959a4283fe852d702f0dba418e89",
@@ -634,8 +634,8 @@
       "src": "5b00932236df0dba9aa620db24b79c9ebad4c8c354d021ef4f71cbc8ae676fcf"
     },
     "store.js": {
-      "sha": "aa9ab7c25b9375ca48ba4e81a2d1d90dad16ed7cb23ecd7d547718dbf7f51cd9",
-      "src": "aa9ab7c25b9375ca48ba4e81a2d1d90dad16ed7cb23ecd7d547718dbf7f51cd9"
+      "sha": "b6ec483ed39f3ba58e6ee10ccac23e1596dd228f82a8f0e1f38f570c75578c25",
+      "src": "b6ec483ed39f3ba58e6ee10ccac23e1596dd228f82a8f0e1f38f570c75578c25"
     },
     "style.css": {
       "sha": "9e659eef81f131ada4e13d9219bfe50eb6a0c80e029d993826da1a3b0529a21b",
@@ -790,8 +790,8 @@
       "src": "287baace5472dcc1ee9be36b2946af395f1b5d2a33e26b8d118cd49cf23654e6"
     },
     "util.js": {
-      "sha": "492d4a6b6bac6ecf7c9ef94a83a6b7c5e3fff4457fc40c9e2e554d82b1b285cf",
-      "src": "492d4a6b6bac6ecf7c9ef94a83a6b7c5e3fff4457fc40c9e2e554d82b1b285cf"
+      "sha": "01953ba14e4ecd9353ea3d756570758ca26b23bb8f9eafebc5e2dfd0c5e2a4f6",
+      "src": "01953ba14e4ecd9353ea3d756570758ca26b23bb8f9eafebc5e2dfd0c5e2a4f6"
     },
     "view.js": {
       "sha": "80e16878d862d59fedaa3a62f3996a61775d024ea0e3ad2c1d099187ef2bbd76",

@@ -782,6 +782,7 @@ impl DocumentCore {
             // 목록만 잡는다(대상 문단은 뒤 인자로 따로 받는다). 그래서 흐름 재계산을 묶는
             // 키에서는 마지막 문단 인덱스를 0 으로 정규화해 "같은 셀"을 한 덩어리로 만든다.
             let mut cell_flow_starts = std::collections::BTreeMap::new();
+            let shared = self.share_cell_metrics(); // [hwpx-cowork] 2026-12-28 글만 바꿨다 — 표마다 칸 폭은 한 번만 구한다
             for (section_idx, parent_para, path) in &affected_cell_paragraphs {
                 let Some(inner_para) = path.last().map(|entry| entry.2) else {
                     continue;
@@ -797,6 +798,7 @@ impl DocumentCore {
                     .and_modify(|start: &mut usize| *start = (*start).min(inner_para))
                     .or_insert(inner_para);
             }
+            self.restore_cell_metrics(shared);
             for ((section_idx, parent_para, path), start_para) in cell_flow_starts {
                 self.recalculate_cell_paragraph_vpos_by_path(
                     section_idx,

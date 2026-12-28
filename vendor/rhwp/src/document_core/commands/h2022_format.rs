@@ -11,7 +11,7 @@
 //!   위치 바로 뒤에 `hp:newNum numType="PAGE" num="7"` 이 들어가고, 이미 있으면 그 값만 바뀐다(7 → 1 이면 num=1
 //!   이 남는다). 새 번호가 없을 때 시작 번호 1(기본값)은 아무것도 넣지 않는다(첫 구역·둘째 구역 모두).
 //!
-//! 근거 파일: `artifacts/h2022-format/com/result*.json`(한/글 2022 COM, `probe.py`).
+//! 근거는 한/글 2022 COM 실측이다.
 use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::{
     clipboard_color_to_css, css_color_to_bgr, json_ok_with, logical_paragraph_length, logical_to_text_offset,
@@ -319,8 +319,31 @@ impl DocumentCore {
         };
         let (old_w, new_w) = (first_width(before), first_width(after));
         let (start, end) = zone_range(&self.document.sections[section_idx].paragraphs, owner_para);
-        if (old_w - new_w).abs() > 0.01 {
-            let styles = self.resolve_render_styles();
+        let reflow = (old_w - new_w).abs() > 0.01;
+        let section = &self.document.sections[section_idx];
+        // [hwpx-cowork] 2026-12-28 이 단 정의가 구역 전체를 다스리면 용지 설정과 같다: 보는 쪽부터 새 폭으로 나누고 나머지는 쉬는 동안.
+        // 다단이 여럿인 구역은 미룬 줄 나누기가 다단마다의 폭을 모르므로 종전대로 그 다단만 바로 나눈다.
+        let whole = start == 0
+            && end == section.paragraphs.len()
+            && section.section_def.cell_grid().is_none()
+            && (self.body_wrap_width(section_idx) - new_w).abs() <= 0.01;
+        if whole || !reflow {
+            self.document.sections[section_idx].raw_stream = None;
+            let generation = self.typeset_resume.layout_generation.get();
+            self.rebuild_resolved_styles();
+            self.flush_cell_format_vpos();
+            if reflow {
+                self.reshape_section(section_idx, true);
+            } else {
+                // 줄은 그대로다. 단 정의를 새로 넣은 문단의 구성만 만든다.
+                self.recompose_changed(section_idx, LayoutChange::Paragraph(owner_para));
+                self.redefine_section(section_idx, self.typeset_resume.layout_generation.get() != generation);
+            }
+            self.layout_after_change();
+            return;
+        }
+        {
+            let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
             let section = &mut self.document.sections[section_idx];
             for para in section.paragraphs[start..end].iter_mut() {
                 let paragraph_box =
@@ -444,7 +467,7 @@ impl DocumentCore {
     }
 }
 
-// ─── 형광펜(markpen) — 한/글 2022 MarkPenShape 실측(artifacts/h2022-format/com/result_mp.json, 2026-11-12) ───
+// ─── 형광펜(markpen) — 한/글 2022 MarkPenShape 실측(2026-11-12) ───
 // - 고른 범위를 그 색으로 칠한다: 문단마다 `<hp:markpenBegin color="#RRGGBB"/>…<hp:markpenEnd/>`(hp:t 안).
 // - 덧칠은 글자마다 나중 색이 이긴다(노랑 [1,5) 위 초록 [3,6) → 노랑 [1,3)·초록 [3,6)). 같은 색을 다시 칠해도 하나.
 // - 색 없음(Color 0xFFFFFFFF·-1)·MarkPenDelete(블록) = 고른 범위만 지운다(앞뒤로 갈라진다). 블록 없는 MarkPenDelete 는 아무것도 안 한다.
@@ -802,8 +825,9 @@ impl DocumentCore {
         }
         self.document.doc_info.numberings[index] = n;
         self.document.doc_info.raw_stream_dirty = true;
-        // 이 정의를 쓰는 문단은 문서 어디에나 있으므로 스타일부터 쪽 나눔까지 다시 만든다(setNumberingCharShape 와 같은 길)
-        self.rebuild_derived_state();
+        // 이 정의를 쓰는 문단은 문서 어디에나 있으므로 스타일을 다시 풀고 모든 구역을 다시 짠다.
+        // [hwpx-cowork] 2026-12-28 보는 쪽부터 짜고 나머지는 미룬다.
+        self.layout_after_numbering();
         Ok(json_ok_with(&format!("\"id\":{}", numbering_id)))
     }
 }

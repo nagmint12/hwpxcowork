@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-27T17:59:30.819Z",
-  "enginePackage": "artifacts\\public-build-097\\engine-pkg",
+  "builtAt": "2026-12-28T06:16:49.791Z",
+  "enginePackage": "artifacts\\public-build-098\\engine-pkg",
   "source": "vendor\\rhwp",
   "upstream": {
     "repo": "edwardkim/rhwp",

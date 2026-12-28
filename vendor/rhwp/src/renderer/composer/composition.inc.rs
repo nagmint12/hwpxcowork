@@ -446,6 +446,7 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
         },
         horizontal_shaping: None,
         frame_geometry: None,
+        source: Default::default(),
     };
 
     if let Some(styles) = metric_styles {

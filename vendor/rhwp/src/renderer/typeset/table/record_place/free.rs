@@ -173,7 +173,7 @@ impl TypesetEngine {
     /// 조각이 받는 높이 A. `first` = 첫 조각이 문단 기준으로 서는 y, 이어지는 조각이면 `None`.
     fn free_budget(&self, it: Float<'_>, reach: &Reach, first: Option<Hu>) -> Option<Hu> {
         let common = &it.table.common;
-        if !can_split(it.table) {
+        if !it.facts.can_split(it.table) {
             return None;
         }
         let room = match common.vert_rel_to {
@@ -246,7 +246,7 @@ impl TypesetEngine {
         }
         let item = placed_item(key, it.table, &placed.record);
         let line = self.taken_lines(st, it, reach, corner, size, next.is_some());
-        let object_box = crate::renderer::object_alignment::object_box_hu(&it.host.controls[it.control], None, false).map(|own| {
+        let object_box = it.object_box().map(|own| {
             crate::renderer::object_alignment::ObjectBox { height: line.vertical.end - line.vertical.start, width: size.0, ..own }
         });
         SeatedPiece {
@@ -333,7 +333,7 @@ impl TypesetEngine {
     pub(super) fn step_queued_free_table(&self, st: &mut TypesetState, entry: QueuedRecordTable) {
         let own = entry.own.clone();
         let Some(Control::Table(table)) = own.host.controls.get(entry.control_index) else { return };
-        let it = Float { para_idx: entry.para_index, control: entry.control_index, host: &own.host, table, measured: &own.measured, styles: &own.styles };
+        let it = Float { para_idx: entry.para_index, control: entry.control_index, host: &own.host, table, measured: &own.measured, styles: &own.styles, facts: &own.facts };
         let common = &table.common;
         let stays = free(common);
         let index = if stays { st.col_count.max(1) - 1 } else { st.current_column };
@@ -382,7 +382,7 @@ impl TypesetEngine {
     fn with_rows_site<R>(&self, st: &TypesetState, host: &LoopHost<'_>, stored: bool, run: impl FnOnce(&LayoutRect, &RowsSite<'_>) -> R) -> R {
         let column = st.inline_flow_column();
         let (exclusions, anchor) = self.loop_exclusions(st, host);
-        run(&column, &RowsSite { column: &column, exclusions: &exclusions, anchor, line_grid: host.line_grid, stored: stored && host.stored, tables: &host.seated, dpi: self.dpi })
+        run(&column, &RowsSite { column: &column, exclusions: &exclusions, anchor, line_grid: host.line_grid, stored: stored && host.stored, tables: &host.seated, dpi: self.dpi, memo: self.body_rows_memo.as_deref() })
     }
 
     /// 지금 흐름에서 문단의 첫 줄부터.
@@ -436,6 +436,7 @@ impl TypesetEngine {
         // [hwpx-cowork] 2026-12-27 줄은 안내 글과 상호 참조의 번호까지 든 글로 짓는다 — 칸과 같다(공개 문서 `issue6111` 문단 109: 안내 글이 두 줄).
         let axis = crate::renderer::list_layout::body_axis(para);
         let para = axis.as_ref().map_or(para, |(own, _)| own);
+        let facts: Vec<FloatFacts> = para.controls.iter().map(|_| FloatFacts::default()).collect();
         let floats: Vec<Float<'_>> = para
             .controls
             .iter()
@@ -443,7 +444,7 @@ impl TypesetEngine {
             .filter_map(|(control, object)| match object {
                 Control::Table(table) if !table.common.treat_as_char => {
                     let measured = measured_of(measured_tables, para_idx, control)?;
-                    Some(Float { para_idx, control, host: para, table, measured, styles })
+                    Some(Float { para_idx, control, host: para, table, measured, styles, facts: &facts[control] })
                 }
                 _ => None,
             })

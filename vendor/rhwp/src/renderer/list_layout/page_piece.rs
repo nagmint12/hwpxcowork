@@ -37,14 +37,28 @@ impl ListSetup {
 /// 새 칸이면 측정이 짜 둔 목록을 먼저 본다.
 struct FromWhole<'a> {
     cells: EngineCells<'a>,
-    /// 칸 번호 → 한도 없이 짠 목록.
-    lists: Vec<Option<&'a Arc<ListPiece>>>,
+    /// 한도 없이 짠 온 표.
+    made: &'a TablePieceRecord,
+}
+impl<'a> FromWhole<'a> {
+    /// 이 칸의 한도 없이 짠 목록. 온 표의 기록은 행 r 의 슬롯이 r 번째 줄에 있고 내용은 슬롯 차례다.
+    /// [hwpx-cowork] 2026-12-28 쪽마다 모든 칸의 표를 만들지 않고 이 조각에 드는 칸만 찾는다.
+    fn whole_list(&self, cell: u32) -> Option<&'a Arc<ListPiece>> {
+        let (piece, contents) = (&self.made.piece, &self.made.contents);
+        let row = usize::from(self.cells.spec.cells.get(cell as usize)?.row);
+        piece.rows.get(row).filter(|made| usize::from(made.row) == row)?;
+        let first = row * usize::from(piece.cols);
+        let slots = piece.slots.get(first..first + usize::from(piece.cols))?;
+        let slot = first + slots.iter().position(|slot| slot.owned() && slot.cell == cell)?;
+        let at = contents.binary_search_by_key(&slot, |content| content.slot as usize).ok()?;
+        Some(&contents[at].list)
+    }
 }
 impl CellLayer for FromWhole<'_> {
     fn lay(&mut self, cell: u32, slot: &Slot, budget: Option<Hu>, carry: Option<&ListCarry>) -> Result<CellOut, Halt> {
         let pad_v = self.cells.spec.cells.get(cell as usize).map_or(0, |c| c.pad_v);
         let limit = budget.map(|b| (b - pad_v).max(0));
-        let known = self.lists.get(cell as usize).copied().flatten().filter(|_| carry.is_none() && !slot.has(RESUMED));
+        let known = Some(()).filter(|_| carry.is_none() && !slot.has(RESUMED)).and_then(|_| self.whole_list(cell));
         match known.filter(|list| limit.is_none_or(|l| list.need.is_some_and(|need| need <= l))) {
             Some(list) => Ok(CellOut { ret: ListRet::Done, content_h: list.used + pad_v, list: Some(list.clone()), next: None }),
             None => self.cells.lay(cell, slot, budget, carry),
@@ -71,14 +85,7 @@ pub(crate) fn lay_page_piece(
             return Ok(TableOut::Placed { w: whole.size.0, h: whole.size.1, table: whole.table.clone(), next: None, need });
         }
     }
-    let mut lists = vec![None; table.cells.len()];
-    for content in &made.contents {
-        let owner = made.piece.slots.get(content.slot as usize).filter(|slot| slot.owned());
-        if let Some(at) = owner.and_then(|slot| lists.get_mut(slot.cell as usize)) {
-            *at = Some(&content.list);
-        }
-    }
-    let mut cells = FromWhole { cells: EngineCells { cx, table, spec }, lists };
+    let mut cells = FromWhole { cells: EngineCells { cx, table, spec }, made };
     lay_table_with(cx, table, spec, carry, a, force, &mut cells)
 }
 

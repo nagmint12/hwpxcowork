@@ -174,6 +174,12 @@ pub(crate) enum FingerprintScope {
     /// (`compose_paragraph_for_metric_requests` 가 읽는 것)에서만 나오므로 문단 모양·스타일 번호와 줄의 좌표·높이·표시는 넣지
     /// 않는다 — 1,002쪽 문서 전체에 가운데 정렬을 주면 9,500 문단이 모두 새 문단이 되어 화면이 1.1~1.6초 멈췄다.
     MetricRequests,
+    /// [hwpx-cowork] 2026-12-28 문단 구성(`compose_paragraph_with_horizontal_shaping`)을 다시 지을지 가른다(`document_core::composed_reuse`).
+    /// `FlowExact` 와 같되 저장 줄의 세로 자리는 넣지 않는다 — 개체 없는 문단의 구성은 그 값을 읽지 않는다.
+    Composition,
+    /// [hwpx-cowork] 2026-12-28 줄 고리가 짓는 본문 문단의 줄(`inline_flow::rows_memo`). 번호 머리·탭·표지는 값으로 넣고, 줄의 세로 좌표는 첫 줄
+    /// 기준 상대값으로 넣는다 — 줄 짓기는 저장 줄의 세로 자리를 읽지 않으므로 앞 문단이 늘어 뒤가 통째로 밀려도 같은 줄이다.
+    BodyRows,
 }
 
 /// 문단 내용 지문. 기억하지 않는 문단은 `None`(무엇이 해당하는지는 `scope` 가 정한다).
@@ -248,7 +254,11 @@ pub(crate) fn paragraph_fingerprint(
         return None;
     }
     let metrics = scope == FingerprintScope::MetricRequests;
-    let flow = metrics || matches!(scope, FingerprintScope::FlowExact | FingerprintScope::FlowFormat);
+    let flow = metrics
+        || matches!(
+            scope,
+            FingerprintScope::FlowExact | FingerprintScope::FlowFormat | FingerprintScope::Composition | FingerprintScope::BodyRows
+        );
     if flow {
         // 번호를 아직 정하지 않은 문단은 배치가 자기 계수기로 번호를 만든다(문단 밖 상태).
         if matches!(numbering_marker, NumberingMarker::Unresolved) {
@@ -275,6 +285,8 @@ pub(crate) fn paragraph_fingerprint(
             seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
         })
         && !*layout_source_text_partition;
+    // [hwpx-cowork] 2026-12-28 줄 고리의 줄은 원본 줄이든 지은 줄이든 세로 좌표를 읽지 않는다.
+    let relative_vpos = relative_vpos || scope == FingerprintScope::BodyRows && !line_segs.is_empty();
     let vpos_base = if relative_vpos {
         line_segs[0].vertical_pos
     } else {
@@ -282,7 +294,7 @@ pub(crate) fn paragraph_fingerprint(
     };
     if flow {
         // 흐름 지문은 칸 지문과 섞이지 않게 하고, 칸 지문이 거절하던 값들을 내용으로 넣는다.
-        fp.put(&(if metrics { 2_u8 } else { 1_u8 }, relative_vpos));
+        fp.put(&(if metrics { 2_u8 } else if scope == FingerprintScope::BodyRows { 3_u8 } else { 1_u8 }, relative_vpos));
         fp.put(&range_tags.len());
         for tag in range_tags {
             let crate::model::paragraph::RangeTag { start, end, tag } = tag;
@@ -379,7 +391,7 @@ pub(crate) fn paragraph_fingerprint(
         fp.put(&(
             *text_start,
             // 합성 줄만 가진 문단(`FlowFormat`)은 첫 줄 기준 상대 좌표, 그 밖은 저장 좌표 그대로.
-            if scope == FingerprintScope::ListLines { 0 } else { vertical_pos.wrapping_sub(vpos_base) },
+            if matches!(scope, FingerprintScope::ListLines | FingerprintScope::Composition) { 0 } else { vertical_pos.wrapping_sub(vpos_base) },
             *line_height,
             *text_height,
             *baseline_distance,
@@ -418,12 +430,20 @@ pub(crate) fn paragraph_fingerprint(
         fp.put(cell_vpos_reset);
     }
     // [hwpx-cowork] 2026-12-23 파일 줄과 못 읽은 개체는 새 표 조판만 읽는다. 드물어서 열쇠에 넣지 않고 기억하지 않는다.
-    if scope == FingerprintScope::ListLines && (file_lines.is_some() || !unread_objects.is_empty()) {
+    if matches!(scope, FingerprintScope::ListLines | FingerprintScope::Composition) && (file_lines.is_some() || !unread_objects.is_empty()) {
         return None;
     }
     // [hwpx-cowork] 2026-12-23 줄 가운데 저장 줄로 읽는 수. 지금 길의 기억은 이 값을 모른다(넣으면 적중이 달라진다).
-    if scope == FingerprintScope::ListLines {
+    if matches!(scope, FingerprintScope::ListLines | FingerprintScope::Composition) {
         fp.put(file_rows);
+    }
+    // [hwpx-cowork] 2026-12-28 본문 줄은 앞쪽 몇 줄이 파일의 것인지(`file_segment_count`)를 읽는다. 못 읽은 개체가 있으면 기억하지 않는다.
+    if scope == FingerprintScope::BodyRows {
+        if !unread_objects.is_empty() {
+            return None;
+        }
+        fp.put(file_rows);
+        fp.put(&file_lines.is_some());
     }
     Some(fp.digest())
 }
@@ -451,6 +471,7 @@ pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
         tab_extended,
         frame_geometry,
         horizontal_shaping,
+        source: _, // 구성의 값이 아니라 지은 원문의 표지
     } = composed;
     let mut hasher = Fingerprint::new();
     // [hwpx-cowork]. 확정 격자 원점도 구성 결과의 일부다.

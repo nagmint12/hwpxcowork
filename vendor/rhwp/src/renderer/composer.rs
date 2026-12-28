@@ -276,9 +276,23 @@ pub struct ComposedParagraph {
     #[serde(with = "crate::renderer::page_pool::absent")] // 아직 쓰지 않는 값 — 들어 있으면 묶지 않는다.
     pub(crate) horizontal_shaping:
         Option<std::sync::Arc<crate::renderer::shaping_paragraph::HorizontalShapingLineOutcome>>,
+    /// [hwpx-cowork] 2026-12-28 이 구성을 지은 원문의 표지(`document_core::composed_reuse`). 구성의 값이 아니다.
+    #[serde(skip)]
+    pub(crate) source: ComposedSource,
 }
+
+/// [hwpx-cowork] 2026-12-28 문단 구성이 읽은 것(문단 지문·스타일 세대·탭 폭)의 표지. 같으면 다시 지어도 같은 구성이다. `None` = 모름 — 늘 다시 짓는다.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ComposedSource(pub(crate) Option<(u64, u64, u64)>);
+
+impl std::fmt::Debug for ComposedSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_") // 구성끼리 글로 견주는 곳에서 다른 값으로 보이지 않게
+    }
+}
+crate::storage::clone_copy!(ComposedSource);
 // [hwpx-cowork] cell_line_wrap_squeeze 도 복제한다(셀 한 줄로 입력 표시 상태).
-crate::storage::clone_fields!(ComposedParagraph, {grid_spacing, line_top_extra, cell_line_wrap_squeeze, lines, para_style_id, inline_controls, numbering_text, tac_controls, footnote_positions, tab_extended, frame_geometry, horizontal_shaping});
+crate::storage::clone_fields!(ComposedParagraph, {grid_spacing, line_top_extra, cell_line_wrap_squeeze, lines, para_style_id, inline_controls, numbering_text, tac_controls, footnote_positions, tab_extended, frame_geometry, horizontal_shaping, source});
 
 /// Renderer-session cache for the expensive stored single-line overflow probe.
 ///

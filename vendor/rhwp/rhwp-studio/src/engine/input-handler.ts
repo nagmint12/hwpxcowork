@@ -126,6 +126,8 @@ export class DocumentAgentRenderCommitError extends Error {
  * flush(undo/redo/navigation/blur/저장·인쇄)로 마감한다.
  */
 const DOCUMENT_PAGINATION_IDLE_FLUSH_PAGE_LIMIT = 30;
+/** [hwpx-cowork] 2026-12-28 셀 블록 강조: 표가 이만큼의 쪽을 넘어가면 보이는 쪽만 구한다(그보다 짧으면 종전처럼 한 번에 모두 그린다). */
+const CELL_SELECTION_ALL_PAGES_LIMIT = 4;
 
 /**
  * 두 위치가 같은 셀 컨테이너에 있는지 전체 경로로 판정한다(#4272).
@@ -285,6 +287,10 @@ export class InputHandler {
   private contextMenu: ContextMenu | null = null;
   private commandPalette: CommandPalette | null = null;
   private cellSelectionRenderer: CellSelectionRenderer | null = null;
+  /** [hwpx-cowork] 2026-12-28 여러 쪽 표의 셀 블록: 쪽마다 구한 칸 상자(null = 표의 모든 쪽을 그린 상태라 스크롤에 다시 그릴 것이 없다) */
+  private cellSelectionPageBoxes: Map<number, CellBbox[]> | null = null;
+  /** 위 상태에서 지금 강조를 그려 둔 쪽 */
+  private cellSelectionDrawnPages = new Set<number>();
   private tableObjectRenderer: TableObjectRenderer | null = null;
   private tableResizeRenderer: TableResizeRenderer | null = null;
   private pictureObjectRenderer: TableObjectRenderer | null = null;
@@ -708,6 +714,7 @@ export class InputHandler {
     // 이벤트를 rAF당 한 번으로 합치므로 여기서는 추가 프레임을 중첩하지 않는다.
     eventBus.on('viewport-scroll', () => {
       if (this.cursor.getHeaderFooterSelectionOrdered() || this.cursor.hasSelection()) this.updateSelection();
+      this.extendCellSelectionToViewport();
     });
     eventBus.on('viewport-resize', () => {
       // CanvasView가 같은 이벤트에서 VirtualScroll을 먼저 확정한 다음 그 좌표를 읽는다.
@@ -2716,33 +2723,36 @@ export class InputHandler {
       operationType: 'clearCellBlock',
       operation: (wasm) => {
         let changed = false;
-        for (const cellIdx of block.cellIndices) {
-          if (block.cellPath) {
-            const headJson = JSON.stringify(withCellPathTarget(block.cellPath, cellIdx));
-            const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, headJson);
-            const lastPara = Math.max(0, paraCount - 1);
-            const lastJson = JSON.stringify(withCellPathTarget(block.cellPath, cellIdx, lastPara));
-            const lastLen = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, lastJson);
-            if (paraCount <= 1 && lastLen === 0) continue;
-            const lastShape = paraCount > 1 ? wasm.getCellParaPropertiesAtByPath(block.sec, block.ppi, lastJson).paraShapeId : undefined;
-            wasm.deleteRangeInCellByPath(block.sec, block.ppi, headJson, 0, 0, lastPara, lastLen);
-            if (lastShape !== undefined) {
-              wasm.setCellParaShapeIdByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(block.cellPath, cellIdx, 0)), lastShape);
+        // [hwpx-cowork] 2026-12-28 칸마다 쪽을 나누지 않게 묶는다(끝에 한 번).
+        wasm.runInBatch(() => {
+          for (const cellIdx of block.cellIndices) {
+            if (block.cellPath) {
+              const headJson = JSON.stringify(withCellPathTarget(block.cellPath, cellIdx));
+              const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, headJson);
+              const lastPara = Math.max(0, paraCount - 1);
+              const lastJson = JSON.stringify(withCellPathTarget(block.cellPath, cellIdx, lastPara));
+              const lastLen = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, lastJson);
+              if (paraCount <= 1 && lastLen === 0) continue;
+              const lastShape = paraCount > 1 ? wasm.getCellParaPropertiesAtByPath(block.sec, block.ppi, lastJson).paraShapeId : undefined;
+              wasm.deleteRangeInCellByPath(block.sec, block.ppi, headJson, 0, 0, lastPara, lastLen);
+              if (lastShape !== undefined) {
+                wasm.setCellParaShapeIdByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(block.cellPath, cellIdx, 0)), lastShape);
+              }
+            } else {
+              const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
+              const lastPara = Math.max(0, paraCount - 1);
+              const lastLen = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, lastPara);
+              if (paraCount <= 1 && lastLen === 0) continue;
+              // [hwpx-cowork] 2026-12-10 한/글 2022 실측(셀 블록 지우기, 문단 둘인 칸): 남는 빈 문단은 **마지막** 문단의
+              // 문단 모양을 갖는다(가운데·왼쪽 여백 10pt 둘째 문단 → 비운 칸도 그 모양). 범위 지우기는 첫 문단 모양을 남긴다.
+              const lastShape = paraCount > 1
+                ? wasm.getCellParaPropertiesAt(block.sec, block.ppi, block.ci, cellIdx, lastPara).paraShapeId : undefined;
+              wasm.deleteRangeInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, lastPara, lastLen);
+              if (lastShape !== undefined) wasm.setCellParaShapeId(block.sec, block.ppi, block.ci, cellIdx, 0, lastShape);
             }
-          } else {
-            const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
-            const lastPara = Math.max(0, paraCount - 1);
-            const lastLen = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, lastPara);
-            if (paraCount <= 1 && lastLen === 0) continue;
-            // [hwpx-cowork] 2026-12-10 한/글 2022 실측(셀 블록 지우기, 문단 둘인 칸): 남는 빈 문단은 **마지막** 문단의
-            // 문단 모양을 갖는다(가운데·왼쪽 여백 10pt 둘째 문단 → 비운 칸도 그 모양). 범위 지우기는 첫 문단 모양을 남긴다.
-            const lastShape = paraCount > 1
-              ? wasm.getCellParaPropertiesAt(block.sec, block.ppi, block.ci, cellIdx, lastPara).paraShapeId : undefined;
-            wasm.deleteRangeInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, lastPara, lastLen);
-            if (lastShape !== undefined) wasm.setCellParaShapeId(block.sec, block.ppi, block.ci, cellIdx, 0, lastShape);
+            changed = true;
           }
-          changed = true;
-        }
+        });
         // [Task #2370] 이미 빈 칸만 골랐으면 문서가 그대로다 → 기록하지 않는다.
         if (!changed) return null;
         // 캐럿이 방금 비운 칸 안이면 그 칸의 시작으로 내린다. `moveTo` 는 클램프하지 않으므로
@@ -3225,9 +3235,38 @@ export class InputHandler {
     }
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-28 본문 짧은 글자 넣기·지우기의 되돌리기·다시 실행 — 글자를 넣을 때와 같은 길로 한다(`replaceBodyTextLocal`, 줄 수가
+   * 그대로면 쪽 배치는 밀린 일로 남긴다). 앞 글자의 밀린 배치를 먼저 끝내지 않고, 화면도 넣을 때처럼 그 쪽만 고친다. 했으면 true.
+   */
+  private replayTextLocally(direction: 'undo' | 'redo'): boolean {
+    const command = direction === 'undo' ? this.history.peekUndoTop?.() : this.history.peekRedoTop?.();
+    if (!command?.canReplayTextLocally || this.cursor.isInHeaderFooter() || this.cursor.isInFootnote()
+      || !command.canReplayTextLocally(this.wasm, direction)) return false;
+    const beforePos = this.cursor.getPosition();
+    const beforePageIndex = this.cursor.getRect()?.pageIndex;
+    let newPos: DocumentPosition | null;
+    try { newPos = direction === 'undo' ? this.history.undoTextLocally(this.wasm) : this.history.redo(this.wasm); }
+    catch (error) { this.handleCharFormatError(error); return true; }
+    if (!newPos) return true;
+    const boundaryHandled = this.prepareTextMutationBeforeCursor(this.history.consumeLastExecutionEffects());
+    this.clearTableResizeRuntimeCache();
+    this.resetDerivedStateAfterHistoryJump();
+    this.restoreEditContextAfterHistory(command, newPos);
+    this.caretLayoutReveal.requestFor(command.type);
+    // 캐럿이 다른 문단·다른 쪽에 있었으면 판정이 전체 갱신으로 보낸다(그때는 밀린 배치도 끝낸다).
+    this.refreshAfterOperation(undefined, 'auto', command.type, beforePos, newPos, {
+      ...command.getPageLocalTextEditOptions?.(),
+      beforePageIndex,
+      afterPageIndex: this.cursor.getRect()?.pageIndex,
+    }, boundaryHandled);
+    return true;
+  }
+
   /** Undo 처리 */
   private handleUndo(): void {
     this.withCommandErrorBoundary('undo', () => {
+      if (this.replayTextLocally('undo')) return;
       this.flushDeferredPaginationIfNeeded('before-undo', false);
       let newPos: DocumentPosition | null;
       try { newPos = this.history.undo(this.wasm); }
@@ -3253,6 +3292,7 @@ export class InputHandler {
   /** Redo 처리 */
   private handleRedo(): void {
     this.withCommandErrorBoundary('redo', () => {
+      if (this.replayTextLocally('redo')) return;
       this.flushDeferredPaginationIfNeeded('before-redo', false);
       let newPos: DocumentPosition | null;
       try { newPos = this.history.redo(this.wasm); }
@@ -3985,6 +4025,15 @@ export class InputHandler {
       || this.deferredPaginationRunner.hasPendingWork();
     this.cancelDeferredPaginationFlush();
     if (!shouldFlush) return false;
+    // [hwpx-cowork] 2026-12-28 글자를 되돌린 뒤(밀린 쪽 나눔이 남는다)의 문단 합치기 같은 편집은 제 쪽과 밀린 글 편집을 함께 짜고 뒤쪽만
+    // 미룬다. 여기서 '마저 끝내면' 미뤄 둔 뒤쪽 1,000쪽을 그 자리에서 다 짠다 — 남은 것이 뒤쪽뿐이면 쉬는 동안 잇는다.
+    if ((reason === 'before-full-edit' || reason === 'before-undo' || reason === 'before-redo') && this.wasm.onlyTypesetTailPending?.()) {
+      this.deferredPaginationRunner.cancel();
+      this.deferredPaginationPending = false;
+      this.cursor.invalidateFocusedCellCursorGeometry();
+      this.startTypesetTailIfPending();
+      return false;
+    }
     if (this.wasm.interactiveLayoutPending?.() && (
       reason === 'before-undo' || reason === 'before-redo' || reason === 'before-full-edit'
       || reason === 'input-blur' || reason === 'after-input-blur' || reason === 'idle-auto'
@@ -4393,9 +4442,40 @@ export class InputHandler {
     }
   }
 
-  /** F5 셀 선택 하이라이트를 갱신한다 */
-  private updateCellSelection(): void {
+  /** [hwpx-cowork] 2026-12-28 셀 블록 강조를 그릴 쪽 — 보이는 쪽과 그 앞뒤 한 줄(캔버스를 미리 그리는 쪽과 같다) */
+  private cellSelectionViewportPages(): number[] {
+    const { width, height } = this.viewportManager.getViewportSize();
+    return this.virtualScroll.getPrefetchPages(
+      this.viewportManager.getScrollY(), height, this.viewportManager.getScrollX(), width,
+    ).filter((page) => page < this.wasm.pageCount);
+  }
+
+  /** [hwpx-cowork] 2026-12-28 표를 품은 문단부터 다음 문단까지의 쪽 수가 많은가(쪽 나눔 결과만 읽어 싸다). 모르면 많다고 본다. */
+  private isManyPageTable(sec: number, ppi: number): boolean {
+    try {
+      const at = (para: number) => this.wasm.getPageOfPosition(sec, para) as { ok?: boolean; page?: number };
+      const first = at(ppi);
+      if (!first.ok || typeof first.page !== 'number') return true;
+      const next = ppi + 1 < this.wasm.getParagraphCount(sec) ? at(ppi + 1) : null;
+      const last = next?.ok && typeof next.page === 'number' ? next.page : this.wasm.pageCount - 1;
+      return last - first.page >= CELL_SELECTION_ALL_PAGES_LIMIT;
+    } catch {
+      return true;
+    }
+  }
+
+  /** [hwpx-cowork] 2026-12-28 스크롤해 아직 강조하지 않은 쪽이 보이면 그 쪽의 칸 상자만 더 구해 그린다. */
+  private extendCellSelectionToViewport(): void {
+    if (!this.cellSelectionPageBoxes || !this.cursor.isInCellSelectionMode()) return;
+    if (this.cellSelectionViewportPages().every((page) => this.cellSelectionDrawnPages.has(page))) return;
+    this.updateCellSelection(true);
+  }
+
+  /** F5 셀 선택 하이라이트를 갱신한다. `keepBoxes` = 선택·배치가 그대로인 스크롤이라 이미 구한 쪽의 칸 상자를 다시 쓴다 */
+  private updateCellSelection(keepBoxes = false): void {
     if (!this.cellSelectionRenderer) return;
+    const known = keepBoxes ? this.cellSelectionPageBoxes : null;
+    this.cellSelectionPageBoxes = null;
     const range = this.cursor.getSelectedCellRange();
     const ctx = this.cursor.getCellTableContext();
     if (!range || !ctx) {
@@ -4408,6 +4488,20 @@ export class InputHandler {
         // 중첩 표: 경로 기반 API 사용
         const pathJson = JSON.stringify(ctx.cellPath);
         bboxes = this.wasm.getTableCellBboxesByPath(ctx.sec, ctx.ppi, pathJson);
+      } else if (known || this.isManyPageTable(ctx.sec, ctx.ppi)) {
+        // [hwpx-cowork] 2026-12-28 표가 놓인 모든 쪽의 칸 상자를 구하면 그 쪽을 모두 그려 본다(1,001쪽 표에서 명령마다 3~4초).
+        // 보이는 쪽만 구하고 나머지는 스크롤할 때 `extendCellSelectionToViewport` 가 더한다.
+        const pageBoxes = known ?? new Map<number, CellBbox[]>();
+        const pages = this.cellSelectionViewportPages();
+        for (const page of pages) {
+          if (!pageBoxes.has(page)) {
+            pageBoxes.set(page, this.wasm.getTableCellBboxesAtPage(ctx.sec, ctx.ppi, ctx.ci, page)
+              .filter((box) => box.pageIndex === page));
+          }
+        }
+        bboxes = pages.flatMap((page) => pageBoxes.get(page) ?? []);
+        this.cellSelectionPageBoxes = pageBoxes;
+        this.cellSelectionDrawnPages = new Set(pages);
       } else {
         bboxes = this.wasm.getTableCellBboxes(ctx.sec, ctx.ppi, ctx.ci);
       }
@@ -7067,8 +7161,48 @@ export class InputHandler {
     end: DocumentPosition,
     props: Partial<CharProperties>,
   ): void {
+    // [hwpx-cowork] 2026-12-28 글자 모양 창의 [확인]도 Ctrl+B 와 같은 범위 서식 한 건으로 — 문단마다 부르면 문단마다 쪽을 나눴다.
+    if (this.applyDialogRangeIfSupported(start, end, props as Record<string, unknown>, 'applyCharFormat')) return;
     const cmd = new ApplyCharFormatCommand(start, end, props);
     this.executeOperation({ kind: 'command', command: cmd });
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-28 창(글자 모양·문단 모양)이 저장해 둔 본문 선택에 범위 서식 한 건을 건다. 쓸 수 없으면 false(문단마다 옛길).
+   * 머리말·꼬리말·각주 편집 중이거나 끝이 본문 문단 밖(미주 글)이면 옛길 그대로다.
+   */
+  private applyDialogRangeIfSupported(
+    start: DocumentPosition, end: DocumentPosition,
+    props: Record<string, unknown>, type: 'applyCharFormat' | 'applyParaFormat',
+  ): boolean {
+    if (this.cursor.isInHeaderFooter() || this.cursor.isInFootnote()) return false;
+    if (start.parentParaIndex !== undefined || end.parentParaIndex !== undefined) return false;
+    if (start.sectionIndex === end.sectionIndex && start.paragraphIndex === end.paragraphIndex) return false;
+    if (end.paragraphIndex >= this.wasm.getParagraphCount(end.sectionIndex)) return false;
+    if (type === 'applyParaFormat' && this.rangeHasSameLineSpacing(start, end, props)) return false;
+    return this.applyBodyRangeIfSupported({ start, end }, props, type);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-28 고를 줄 간격을 이미 가진 문단이 범위에 있는가. 문단 서식(`applyParaFormat`)은 그런 문단의 파일 줄을
+   * 그대로 두지만(#9784) 엔진의 범위 서식은 줄을 다시 나눈다 — 결과가 갈리므로 이때만 문단마다의 옛길로 간다.
+   */
+  private rangeHasSameLineSpacing(start: DocumentPosition, end: DocumentPosition, props: Record<string, unknown>): boolean {
+    const { lineSpacing, lineSpacingType } = props;
+    if (lineSpacing === undefined && lineSpacingType === undefined) return false;
+    for (let s = start.sectionIndex; s <= end.sectionIndex; s++) {
+      const first = s === start.sectionIndex ? start.paragraphIndex : 0;
+      const last = s === end.sectionIndex ? end.paragraphIndex : this.wasm.getParagraphCount(s) - 1;
+      for (let p = first; p <= last; p++) {
+        const now = this.wasm.getParaPropertiesAt(s, p);
+        const type = now.lineSpacingType ?? 'Percent';
+        if (lineSpacingType !== undefined && lineSpacingType !== type) continue;
+        // 조회 값은 비율이면 %, 그 밖은 px 다(px 는 반올림이 있어 1단위까지 같다고 본다).
+        const raw = type === 'Percent' ? now.lineSpacing ?? 160 : pxToRaw(now.lineSpacing ?? 0);
+        if (typeof lineSpacing !== 'number' || Math.abs(raw - lineSpacing) <= 1) return true;
+      }
+    }
+    return false;
   }
 
   /** 지정된 선택 범위에 문단 서식을 적용한다 (커맨드 시스템용) */
@@ -7078,6 +7212,8 @@ export class InputHandler {
     props: Partial<ParaProperties>,
   ): void {
     try {
+      // [hwpx-cowork] 2026-12-28 문단 모양 창의 [확인]도 도구 막대와 같은 범위 서식 한 건으로.
+      if (this.applyDialogRangeIfSupported(start, end, props as Record<string, unknown>, 'applyParaFormat')) return;
       const targets = this.getParaFormatTargetsForRange(start, end);
       this.executeParaFormatCommand(targets, props as Record<string, unknown>);
     } catch (err) {

@@ -13,7 +13,7 @@ use crate::renderer::composer::build_line::{
 use crate::renderer::composer::caption_height_px_in_context;
 use crate::renderer::layout_frame::{FrameLineGrid, LayoutFrame, PhysicalRow};
 use crate::renderer::line_pieces::{record_anchor_line_stays, AnchorList, CarveRecord};
-use crate::renderer::object_alignment::table_box_hu;
+use crate::renderer::object_alignment::table_box_of_width_hu;
 use crate::renderer::page_placement_list::control_common;
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::typeset::paragraph::grid::LineGridLine;
@@ -73,7 +73,8 @@ pub(super) fn lay_table_with(
     // 표 틀의 폭은 열 경계에서 나온다(조각마다 같다).
     let laid = lay_caption(cx, table, spec.col_edges.last().copied().unwrap_or(0));
     let caption_h = laid.h;
-    let b = table_box_hu(table, Some(0), Some(caption_h), false);
+    // [hwpx-cowork] 2026-12-28 둘레 몫(바깥 여백·캡션)만 읽는다 — 폭은 조각의 것을 쓰므로 표의 흐름 폭을 구하지 않는다.
+    let b = table_box_of_width_hu(table, 0, Some(0), Some(caption_h), false);
     let top = if carry.is_none_or(|c| c.k == 0) {
         b.caption_top
     } else {
@@ -134,7 +135,8 @@ pub(super) fn occupied_of(
 
 /// 놓인 조각의 틀 왼쪽 위(차지 상자 기준)와 차지 크기.
 fn occupied(table: &Table, caption_h: Hu, piece: &TablePiece) -> ((Hu, Hu), (Hu, Hu)) {
-    let b = table_box_hu(table, Some(0), Some(caption_h), false);
+    // [hwpx-cowork] 2026-12-28 둘레 몫(바깥 여백·캡션)만 읽는다 — 폭은 조각의 것을 쓰므로 표의 흐름 폭을 구하지 않는다.
+    let b = table_box_of_width_hu(table, 0, Some(0), Some(caption_h), false);
     let top = b.margin_top + if piece.k == 0 { b.caption_top } else { 0 };
     let bottom = b.margin_bottom + if piece.more { 0 } else { b.caption_bottom };
     let left = b.margin_left + b.caption_left;

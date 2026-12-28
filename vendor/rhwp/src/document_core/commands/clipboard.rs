@@ -524,6 +524,78 @@ fn clipboard_carries_section(clip: &ClipboardData) -> bool {
     clip.section_start
 }
 
+/// [hwpx-cowork] 2026-12-28 배치 결과를 한 번 훑어 얻은 문단의 쪽(문서 전체 번호).
+struct ParagraphPages {
+    first: u64,
+    last: u64,
+    /// 배치 항목이 모두 이 문단의 줄이고 첫 줄부터 빠짐없이 이어진다. 표·개체·어울림이 끼거나 빈 조각이 있으면 거짓이다.
+    lines_only: bool,
+    next_line: usize,
+}
+
+impl ParagraphPages {
+    /// 캐럿을 재지 않아도 첫 글자와 끝 글자의 쪽이 확실한가.
+    fn settles(&self, para: &Paragraph, hide_empty_line: bool) -> bool {
+        let plain = para.field_ranges.is_empty()
+            && para.controls.iter().all(|control| matches!(control, Control::SectionDef(_) | Control::ColumnDef(_)));
+        if !self.lines_only || !plain {
+            return false;
+        }
+        let shown = |c: char| !c.is_whitespace() && !c.is_control() && c != '\u{fffc}';
+        if self.first == self.last {
+            // 쪽이 하나면 줄이 그려지는지만 확실하면 된다.
+            return para.text.chars().any(shown)
+                || (para.text.is_empty() && para.controls.is_empty() && !hide_empty_line);
+        }
+        // 쪽을 넘는 문단은 첫 글자가 첫 줄에, 끝 글자가 끝 줄에 그려질 때만.
+        let ends = (para.text.chars().next(), para.text.chars().next_back());
+        matches!(ends, (Some(head), Some(tail)) if shown(head) && shown(tail))
+    }
+}
+
+/// [hwpx-cowork] 2026-12-28 문단 `first..=last` 이 놓인 첫 쪽과 끝 쪽. 문단마다 캐럿을 재면 그 쪽의 그림을 모두 만들었다
+/// (1,002쪽 전체 복사 8.3초 중 6.5초). 쪽의 첫 항목이 아니라 문단마다 모든 항목을 보며, `find_pages_for_paragraph` 와 같은 항목을 센다.
+/// 배치에 없는 문단은 None 이다.
+fn paragraph_page_spans(core: &DocumentCore, section_idx: usize, first: usize, last: usize) -> Vec<Option<ParagraphPages>> {
+    use crate::renderer::pagination::PageItem;
+    let mut spans: Vec<Option<ParagraphPages>> = Vec::new();
+    spans.resize_with(last - first + 1, || None);
+    let Some(result) = core.pagination.get(section_idx) else { return spans };
+    // 미룬 조판이 남았으면 쪽 목록의 줄 번호가 지금 글과 다를 수 있다 — 쪽 범위만 쓰고 글자의 쪽은 캐럿으로 잰다.
+    let settled = !core.interactive_layout.pending && !core.typeset_tail_pending();
+    let before: usize = core.pagination[..section_idx].iter().map(|result| result.pages.len()).sum();
+    let mut put = |para: usize, page: u64, lines: Option<(usize, usize)>| {
+        let Some(slot) = para.checked_sub(first).and_then(|at| spans.get_mut(at)) else { return };
+        let span = slot.get_or_insert(ParagraphPages { first: page, last: page, lines_only: settled, next_line: 0 });
+        span.last = page;
+        match lines {
+            Some((start, end)) if start == span.next_line && end > start => span.next_line = end,
+            _ => span.lines_only = false,
+        }
+    };
+    for (page, content) in (before as u64..).zip(&result.pages) {
+        for column in &content.column_contents {
+            for item in &column.items {
+                match item {
+                    PageItem::FullParagraph { para_index } => put(*para_index, page, Some((0, usize::MAX))),
+                    PageItem::PartialParagraph { para_index, start_line, end_line } => {
+                        put(*para_index, page, Some((*start_line, *end_line)));
+                    }
+                    PageItem::Table { para_index, .. }
+                    | PageItem::PartialTable { para_index, .. }
+                    | PageItem::Shape { para_index, .. } => put(*para_index, page, None),
+                    PageItem::EndnoteSeparator { .. } => {}
+                }
+            }
+            for wrapped in &column.wrap_around_paras {
+                put(wrapped.para_index, page, None);
+                put(wrapped.table_para_index, page, None);
+            }
+        }
+    }
+    spans
+}
+
 /// [hwpx-cowork] HTML 표시 사본에 쓸 화면의 자동 쪽 시작을 계산한다. 한글의 HTML 붙여넣기는
 /// 저장 LineSeg를 전달받지 않으므로 자동 쪽 경계를 다시 계산해 다음 쪽의 제목을
 /// 앞 쪽으로 당길 수 있다. 문단 처음에서 시작하는 쪽만 명시적 쪽 나눔으로 보낸다.
@@ -544,18 +616,29 @@ fn clipboard_page_starts(core: &DocumentCore, section_idx: usize, first: usize, 
         let json = core.get_cursor_rect_native(section_idx, para, offset).ok()?;
         serde_json::from_str::<serde_json::Value>(&json).ok()?.get("pageIndex")?.as_u64()
     };
+    let spans = paragraph_page_spans(core, section_idx, first, last);
     let mut previous_end: Option<u64> = None;
     for (index, para) in section.paragraphs.iter().enumerate().take(last + 1).skip(first) {
-        let Some(start) = page_at(index, 0) else { continue };
+        let span = spans.get(index - first).and_then(Option::as_ref);
+        // [hwpx-cowork] 2026-12-28 앞 문단이 끝난 쪽을 넘지 않는 문단은 재어 보아도 답이 달라지지 않는다.
+        if span.zip(previous_end).is_some_and(|(span, end)| span.last <= end) {
+            continue;
+        }
+        let (start, end) = match span.filter(|span| span.settles(para, section.section_def.hide_empty_line)) {
+            Some(span) => (span.first, span.last),
+            None => {
+                let Some(start) = page_at(index, 0) else { continue };
+                let has_table = para.controls.iter().any(|control| matches!(control, Control::Table(_)));
+                let end = match span {
+                    // 표가 여러 쪽에 걸치면 셀 밖 캐럿은 표의 첫 쪽에 남을 수 있다.
+                    Some(span) if has_table => span.last,
+                    _ => page_at(index, para.text.chars().count()).unwrap_or(start),
+                };
+                (start, end)
+            }
+        };
         if previous_end.is_some_and(|end| start > end) {
             starts.insert(index);
-        }
-        let mut end = page_at(index, para.text.chars().count()).unwrap_or(start);
-        // 표가 여러 쪽에 걸치면 셀 밖 캐럿은 표의 첫 쪽에 남을 수 있다.
-        if para.controls.iter().any(|control| matches!(control, Control::Table(_))) {
-            if let Ok(pages) = core.find_pages_for_paragraph(section_idx, index) {
-                if let Some(&last) = pages.last() { end = end.max(u64::from(last)); }
-            }
         }
         previous_end = Some(previous_end.map_or(end, |previous| previous.max(end)));
     }
@@ -1218,7 +1301,12 @@ impl DocumentCore {
             // 구역 정의를 싣는 whole_section 여부와 쪽 경계 보존은 별개다.
             let first = if s == start_section { start_para_idx } else { 0 };
             let last = if s == end_section { end_para_idx } else { section.paragraphs.len() - 1 };
-            let page_starts = clipboard_page_starts(self, s, first, last);
+            // [hwpx-cowork] 2026-12-28 구역 전체 복사는 아래에서 이 답을 쓰지 않으므로 구하지 않는다.
+            let page_starts = if whole_section {
+                std::collections::HashSet::new()
+            } else {
+                clipboard_page_starts(self, s, first, last)
+            };
             for i in first..=last {
                 let para = &section.paragraphs[i];
                 let from = if s == start_section && i == start_para_idx { start } else { (0, false) };

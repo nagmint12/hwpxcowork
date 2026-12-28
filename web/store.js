@@ -278,12 +278,12 @@ export function createDocStore(id, { onUnavailable } = {}) {
   async function refreshNow(what = ALL) {
     if (closed) return;
     const jobs = {
-      // 버전은 늘기만 한다 — 같이 돌던 문단 읽기가 더 새 정보를 이미 넣었으면 덮지 않는다
+      // 버전은 늘기만 한다 — 같이 돌던 문단 읽기가 더 새 정보를 이미 넣었으면 덮지 않는다(applyNewer)
       info: async () => {
         try {
-          const x = await api(base);
+          const x = await infoNow();
           if (firstStamp == null) firstStamp = stampOf(x);
-          if (!closed && (!s.info || (Number(x?.version) || 0) >= (Number(s.info.version) || 0))) applyInfo(x);
+          applyNewer(x);
         } catch (e) {
           if (!closed && onUnavailable && (e.status === 403 || e.status === 404)) onUnavailable(e.status === 404 ? 'deleted' : 'denied');
           else throw e;
@@ -299,15 +299,21 @@ export function createDocStore(id, { onUnavailable } = {}) {
       changes: async () => { s.changes = await api(`${base}/changes`); },
       requests: async () => { s.requests = (await api(`${base}/requests`)).filter((r) => !r.docId || r.docId === id); },
       attachments: async () => { try { s.attachments = await api(`${base}/attachments`); } catch (e) { if (e.status !== 404) throw e; s.attachments = []; } },
-      // 문단 목록이 어느 기준 버전의 것인지 같이 적는다(앞뒤 버전이 같을 때만 — 편집기가 '글이 같은 새 버전'을 가릴 때 쓴다, web/editor.js)
+      // 문단 목록이 어느 기준 버전의 것인지 같이 적는다(판이 확인된 것만 — 편집기가 '글이 같은 새 버전'을 가릴 때 쓴다, web/editor.js)
+      // [hwpx-cowork] 2026-12-28 지금 판(알림 뒤에 읽은 문서 정보)의 목록을 이미 가졌으면(편집기가 저장 뒤 받아 넣은 것 — storeParas) 다시 받지 않는다.
+      // 알림 전에 시작한 읽기에는 방금 바뀐 글이 없을 수 있어, 돌고 있는 읽기는 받은 판이 지금 판 이상일 때만 함께 쓴다(readParagraphs 의 min)
       paragraphs: async () => {
-        // 처음 읽을 때는 편집기가 미리 시작한 읽기가 있으면 그것을 함께 쓴다. 그 뒤(알림을 받고 다시 읽을 때)는 늘 새로 읽는다 —
-        // 알림 전에 시작한 읽기에는 방금 바뀐 글이 없을 수 있다
-        const { list, version, info } = await readParagraphs({ join: !s.loaded });
-        const v2 = Number(info?.version) || 0;
+        const force = paraForce; paraForce = false;
+        const now = await infoNow();
+        const want = verOf(now);
+        if (!force && want && s.paragraphs.length && want <= (Number(s.paraVersion) || 0)) { applyNewer(now); return; }
+        const { list, version, info } = await readParagraphs({ min: want, fresh: force || !want });
+        // 문단과 문서 정보(서식 판)를 같은 때에 넣는다 — 정보가 문단보다 옛것이면 편집기가 서식이 바뀐 판을 '글이 같은 판'으로 넘길 수 있다
+        const known = info || await infoAtLeast(version);
         // 편집기가 이미 더 새 판의 문단을 넣었으면(실시간 맞춤 — web/editor.js) 덮지 않는다
         if (!(version && version < (Number(s.paraVersion) || 0))) { s.paragraphs = list; s.paraVersion = version; }
-        if (!s.info || (Number(s.info.version) || 0) <= v2) applyInfo(info);
+        if (paraLast && paraLast.version <= (Number(s.paraVersion) || 0)) paraLast = null;   // 화면이 가졌다 — 옛 목록을 붙들지 않는다
+        applyNewer(known);
       },
       history: async () => { s.history = await api(`${base}/history`); },
       crs: async () => {
@@ -322,14 +328,49 @@ export function createDocStore(id, { onUnavailable } = {}) {
     await Promise.all(what.filter((w) => jobs[w]).map((w) => jobs[w]().catch((e) => console.warn(w, e))));
     s.loaded = true;
   }
+  // [hwpx-cowork] 2026-12-28 문서 정보 읽기 하나를 문서 화면과 편집기가 함께 쓴다(저장 한 번에 같은 정보를 5~8번 물었다).
+  // 마지막 다시 읽기 요청(refresh — 알림을 받은 때) **뒤에 시작한** 읽기만 함께 쓴다: 그 전에 시작한 것에는 방금 바뀐 것이 없을 수 있다.
+  // 실시간 밀어 넣기 알림은 바뀐 것이 그 판의 글뿐이라, 때 대신 판으로 가린다(infoMin — 그 판 이상을 담은 정보면 다시 묻지 않는다)
+  const verOf = (x) => Number(x?.version) || 0;
+  let infoTick = 0; let infoAsk = 0; let infoMin = 0;
+  let infoRead = null;   // 마지막으로 시작한 읽기 { at, run }
+  function startInfo() {
+    infoRead = { at: ++infoTick, run: api(base) };
+    return infoRead.run;
+  }
+  async function infoNow() {
+    for (let r = infoRead; r && r.at > infoAsk; r = infoRead) {
+      const x = await r.run.catch(() => null);
+      if (x && verOf(x) >= infoMin) return x;
+      if (infoRead === r) break;
+    }
+    return startInfo();
+  }
+  /** 기록 v 이상의 문서 정보 — 이미 가졌으면 묻지 않는다 */
+  async function infoAtLeast(v) {
+    if (s.info && verOf(s.info) >= v) return toRaw(s.info);
+    const x = await infoNow();
+    return verOf(x) >= v ? x : startInfo();
+  }
+  function applyNewer(x) {
+    if (!closed && x && x !== toRaw(s.info) && (!s.info || verOf(x) >= verOf(s.info))) applyInfo(x);
+  }
   // 문단 목록 읽기 하나를 문서 화면과 편집기가 함께 쓴다(2026-11-24 — 문서를 열 때 같은 목록을 따로 두 번 받았다. 큰 문서는 수 MB).
-  // → { list, version(앞뒤 문서 정보의 기록 번호가 같을 때 그 번호 — 목록이 그 기록의 것임이 확인된 것, 아니면 0), info(뒤 문서 정보) }
+  // → { list, version(목록이 그 기록의 것임이 확인된 번호, 모르면 0), info(함께 읽은 문서 정보 — 없으면 null) }
+  // [hwpx-cowork] 2026-12-28 판은 응답 머리글 X-Doc-Version(목록과 같은 문서 큐에서 읽은 값 — server/routes/documents.js)으로 안다.
+  // 머리글이 없는 서버면 종전처럼 앞뒤 문서 정보의 판을 견준다. 주소는 늘 ?view=final 하나 — 브라우저의 ETag 기억을 나눠 쓴다
   let paraRead = null;   // 지금 돌고 있는 읽기
+  let paraLast = null;   // 마지막으로 끝난 읽기(판이 확인된 것) — 편집기가 받아 기준을 맞추는 사이(아직 s.paragraphs 에 넣기 전) 화면이 또 받지 않게
+  let paraForce = false; // 다음 다시 읽기는 판이 같아도 목록을 새로 받는다(끊겼다 다시 붙음)
   async function fetchParagraphs() {
+    let version = 0;
+    const url = `${base}/paragraphs?view=final`;
+    const first = await api(url, { onHeaders: (hs) => { version = Number(hs?.get('X-Doc-Version')) || 0; } });
+    if (version) return { list: first, version, info: null };
     let out = null;
     for (let k = 0; k < 3; k++) {
       const v1 = Number((await api(base))?.version) || 0;
-      const list = await api(`${base}/paragraphs`);
+      const list = await api(url);
       const info = await api(base);
       const v2 = Number(info?.version) || 0;
       out = { list, version: v1 === v2 ? v2 : 0, info };
@@ -337,19 +378,45 @@ export function createDocStore(id, { onUnavailable } = {}) {
     }
     return out;
   }
-  /** join: 돌고 있는 읽기가 있으면 그것을 함께 쓴다(편집기 — 받은 기록 번호를 제 것과 견준다). false 면 늘 새로 읽는다 */
-  function readParagraphs({ join = true } = {}) {
-    if (join && paraRead) return paraRead;
+  /**
+   * 돌고 있는 읽기가 있으면 그것을 함께 쓴다 — 받은 판이 min 보다 옛것이거나 실패했으면 새로 읽는다(min 이 0 이면 부른 쪽이 판을 견준다).
+   * fresh 면 늘 새로 읽는다
+   */
+  async function readParagraphs({ min = 0, fresh = false } = {}) {
+    if (!fresh && min && paraLast && paraLast.version >= min) return paraLast;
+    for (let cur = fresh ? null : paraRead; cur; cur = paraRead) {
+      const got = await cur.catch(() => null);
+      if (got && (!min || got.version >= min)) return got;
+      if (paraRead === cur) break;
+    }
     const run = fetchParagraphs();
     paraRead = run;
     const clear = () => { if (paraRead === run) paraRead = null; };
-    run.then(clear, clear);
+    run.then((got) => { clear(); if (got.version && got.version >= (paraLast?.version || 0)) paraLast = got; }, clear);
     return run;
   }
-  /** 짧은 시간 안의 요청을 묶어서 한 번에 */
+  /**
+   * [hwpx-cowork] 2026-12-28 편집기 기준 맞추기용: 기록 min 이상의 문단 목록 하나 → { version, paragraphs } | null(판을 확인하지 못함).
+   * 문서 화면이 이미 가졌거나 받는 중이면 그것을 쓴다. ask 이거나 min 을 모르면 서버의 지금 판을 먼저 묻는다.
+   * 문서 정보도 그 판 이상으로 맞춰 둔다(서식 판 formatVersion 을 글과 어긋나게 보지 않게)
+   */
+  async function readCurrent({ min = 0, ask = false } = {}) {
+    let want = Number(min) || 0;
+    if (ask || !want) want = Math.max(want, verOf(await startInfo()));
+    const infoJob = infoAtLeast(want); infoJob.catch(() => { /* 아래에서 기다릴 때 다룬다 */ });
+    const held = Number(s.paraVersion) || 0;
+    const got = want && held >= want && s.paragraphs.length ? { list: toRaw(s.paragraphs), version: held } : await readParagraphs({ min: want, fresh: !want });
+    if (!got.version || got.version < want) return null;
+    let info = got.info || await infoJob;
+    if (verOf(info) < got.version) info = await infoAtLeast(got.version);
+    applyNewer(info);
+    return { version: got.version, paragraphs: got.list };
+  }
+  /** 짧은 시간 안의 요청을 묶어서 한 번에. seen = 이 판 이상을 담은 문서 정보면 새로 묻지 않아도 된다(실시간 밀어 넣기 알림의 판) */
   let waiters = [];
-  function refresh(what = ALL) {
+  function refresh(what = ALL, { seen = 0 } = {}) {
     if (closed) return Promise.resolve();
+    if (what.includes('info') || what.includes('paragraphs')) { if (seen > 0) infoMin = Math.max(infoMin, seen); else infoAsk = ++infoTick; }
     for (const w of what) pending.add(w);
     clearTimeout(timer);
     return new Promise((resolve) => {
@@ -1217,7 +1284,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     ws.onopen = () => {
       retryMs = 1500;
       // 끊겼다 다시 붙으면 그사이 놓친 알림이 있을 수 있다 → 전체 다시 읽기(v0.2 의 빠진 부분)
-      if (dropped) { dropped = false; appliedMotion.reset(); refresh().then(() => emit('reconnect', {})); }
+      if (dropped) { dropped = false; appliedMotion.reset(); paraForce = true; refresh().then(() => emit('reconnect', {})); }
       // 처음 붙을 때도: 편집기를 연 뒤 붙기 전까지 놓친 내 수정본 변화를 편집기가 확인한다(web/editor.js)
       else {
         emit('ws-open', {});
@@ -1252,7 +1319,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
         // PC 폴더 문서의 파일 맞춤 상태(저장됨·쓰기 대기·읽기 실패)·함께 검토 보냄: 문서 정보만 다시 읽는다(web/local.js)
         else if (msg.action === 'local') add('info');
         // 문서 이름이 바뀜: 상단 제목만 곧바로 맞춘다
-        else if (msg.action === 'renamed') { if (s.info && typeof msg.title === 'string') s.info.title = msg.title; }
+        else if (msg.action === 'renamed') { infoAsk = ++infoTick; if (s.info && typeof msg.title === 'string') s.info.title = msg.title; }
         // 실시간 편집에서 겹쳐 내 글 일부가 덮였다(§2.3) — 그 사람(to)에게만 알림. 글은 함께 오는 'changed' 가 맞춘다
         else if (msg.action === 'live-overwrite') {
           if (msg.to && msg.to === myName() && msg.by && !isMe(msg.by)) toast(`${msg.by} 님이 같은 곳을 동시에 고쳐 내 글 일부가 바뀌었습니다(이력 탭에서 되돌릴 수 있음)`, { kind: 'warn', ms: 7000 });
@@ -1280,7 +1347,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
       // 기준 버전이 바뀌었으면(메모·요청 메모도 버전을 만든다) 문단·변경 요청 상태도 — 편집기가 기준을 맞춘다(web/editor.js)
       // (실시간 밀어 넣기는 진행 중 변경 요청이 있을 때만 그 상태(뒤처짐 수)를 다시 읽는다 — 타이핑마다 오므로)
       if (bump) add('info', 'paragraphs', ...(msg.live && !(s.crs || []).some((c) => c.status === 'draft' || c.status === 'open') ? [] : ['crs']));
-      if (want.size) refresh([...want]);
+      if (want.size) refresh([...want], { seen: msg.type === 'doc' && msg.live ? ver : 0 });
       // 다른 사람이 한 일만 짧게 알린다(서버 AI 가 내 요청을 처리하며 생긴 알림은 결과 창이 보여 주므로 뺀다).
       // 변경 요청 반영은 반영·문서 바뀜·기록 메모 알림이 잇달아 오므로 반영 하나만 알린다
       const human = msg.by && !mine && !/AI/.test(msg.by) && !msg.by.includes('(') && msg.by !== '예시 답변';   // 튜토리얼 6 의 준비된 답변도 AI 쪽
@@ -1401,7 +1468,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     refreshCrs, crDetail, submitCr, patchCr, reviewCr, addThread, replyThread, resolveThread, mergeCr, closeCr, reopenCr,
     rebaseMine, discardMine, saveDraftNow, adoptProposal, undoAdoptFormat, loadFormatting, downloadHangul,
     // v0.4
-    applyInfo, readParagraphs, realtime, setView, requestHidden, proposalHidden, collapseDrafts, canDecide, patchSettings, listUsers, mergeLeftover,
+    applyInfo, readParagraphs, readCurrent, realtime, setView, requestHidden, proposalHidden, collapseDrafts, canDecide, patchSettings, listUsers, mergeLeftover,
     activityOf, loadActivity,
   };
   // d.me = 내 이름, d.editor = 편집기 손잡이(없으면 null) — 읽을 때마다 지금 값

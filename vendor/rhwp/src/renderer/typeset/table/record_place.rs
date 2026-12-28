@@ -7,7 +7,7 @@
 //! 겹침 피하기를 쓴다 — 그림자가 한/글과 견준 답이 그대로 제품의 답이다.
 use super::super::controls::paragraph_flow::TableParagraphInput;
 use super::super::state::record_notes::RecordNote;
-use super::super::state::record_queue::QueuedInput;
+use super::super::state::record_queue::{FloatFacts, QueuedInput};
 use super::super::{fit_boundary::body_fits_below, inline_flow::row_bottom, TypesetEngine, TypesetState};
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
@@ -17,9 +17,10 @@ use crate::renderer::height_measurer::MeasuredTable;
 use crate::renderer::inline_flow::InlineFlowPlan;
 use crate::renderer::line_pieces::{record_anchor_line_stays, AnchorList};
 use crate::renderer::list_layout::{
-    can_split, candidate, lay_page_piece, layer_object, placed_before, table_spec, tally, Halt, Hu,
+    candidate, lay_page_piece, layer_object, placed_before, table_spec, tally, Halt, Hu,
     NestedTable, PageSite, Seating, TableCarry, TableOut, TablePieceRecord, RESUMED,
 };
+use crate::renderer::object_alignment::{table_box_of_width_hu, ObjectBox};
 use crate::renderer::page_placement_list::{PagePlacementList, PlacementCandidate};
 use crate::renderer::pagination::{PageItem, PlacedPiece};
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -40,6 +41,14 @@ struct Float<'a> {
     table: &'a Table,
     measured: &'a MeasuredTable,
     styles: &'a ResolvedStyleSet,
+    facts: &'a FloatFacts,
+}
+
+impl Float<'_> {
+    /// 표의 차지 상자 — `object_box_hu(표, None, false)` 와 같다. 흐름 폭은 한 번만 구한다.
+    fn object_box(&self) -> Option<ObjectBox> {
+        (!self.table.common.treat_as_char).then(|| table_box_of_width_hu(self.table, self.facts.flow_width(self.table), None, None, false))
+    }
 }
 
 /// 이어 놓는 표가 어디서 왔는가.
@@ -105,13 +114,13 @@ impl TypesetEngine {
         let whole = it.measured.whole.as_deref().ok_or(Halt::PIECE_STALLED)?;
         let lists = self.record_styles(it.styles);
         let styles = &*lists;
-        let made;
-        let spec = match &it.measured.spec {
-            Some(spec) => &**spec,
+        let spec = match (&it.measured.spec, it.facts.spec.get()) {
+            (Some(spec), _) => &**spec,
+            (None, Some(spec)) => spec,
             // 작업자에게서 받은 측정에는 바뀌지 않는 입력이 없다.
-            None => {
-                made = table_spec(it.table, styles)?;
-                &made
+            (None, None) => {
+                let made = table_spec(it.table, styles)?;
+                it.facts.spec.get_or_init(|| made)
             }
         };
         let cx = whole.setup.cx(styles, self.dpi);
@@ -159,7 +168,7 @@ impl TypesetEngine {
         // 나눌 수 없는 표는 A 를 받지 않는다. 이어 놓는 조각의 A 는 단 전체다.
         let limit = self.record_hu(if common.flow_with_text { site.limited } else { site.full });
         let whole = carry.is_none() && st.band_keeps_table_whole((it.para_idx, it.control));
-        let budget = (can_split(it.table) && !whole).then(|| (limit - 1 - if force { 0 } else { at }).max(0));
+        let budget = (it.facts.can_split(it.table) && !whole).then(|| (limit - 1 - if force { 0 } else { at }).max(0));
         let Ok(TableOut::Placed { w, h, table: made, next, .. }) = self.lay_record_piece(it, carry, budget, force) else {
             return Ok(Placement::Deferred);
         };
@@ -168,7 +177,7 @@ impl TypesetEngine {
         let setup = it.measured.whole.as_deref().map(|whole| whole.setup).unwrap_or_default();
         let cx = setup.cx(&lists, self.dpi);
         let object = &it.host.controls[it.control];
-        let own = candidate(&cx, it.host, (it.para_idx, it.control), object, site, Some(it.measured));
+        let own = candidate(&cx, it.host, (it.para_idx, it.control), object, site, Some(it.measured), Some(it.facts.flow_width(it.table)));
         // 앞 개체에 걸리면 그 아래로. A 는 밀리기 전 자리로 이미 정해졌다.
         let y = own.as_ref().map_or(at, |own| {
             // [hwpx-cowork] 2026-12-25 이어지는 조각은 겹쳐도 단 위끝이다(한/글 2022 시험지 `t5_rest` k1-push-sq·tb).
@@ -222,7 +231,7 @@ impl TypesetEngine {
         match seated {
             // [hwpx-cowork] 2026-12-25 다단의 자리차지: 단보다 넓은 표는 옆 단의 줄도 막는다 — 단 폭 띠 대신 차지 상자 그대로.
             Some(seated) => st.list_seated_box(&seated),
-            None => st.register_record_box(key, &it.host.controls[it.control], across, down, line_bottom),
+            None => st.register_record_box(key, &it.host.controls[it.control], it.object_box(), across, down, line_bottom),
         }
         Ok(())
     }
@@ -306,6 +315,7 @@ impl TypesetEngine {
     fn queued_input(&self, it: Float<'_>, paragraphs: &[Paragraph]) -> Arc<QueuedInput> {
         let lead = |p: &Paragraph| it.styles.para_styles.get(usize::from(p.para_shape_id)).map_or(0.0, |s| s.spacing_before.max(0.0));
         Arc::new(QueuedInput {
+            facts: FloatFacts::default(),
             host: it.host.clone(),
             measured: it.measured.clone(),
             styles: self.record_styles(it.styles),
@@ -332,7 +342,7 @@ impl TypesetEngine {
             }
             let (para_idx, control, own) = (entry.para_index, entry.control_index, entry.own);
             let Some(Control::Table(table)) = own.host.controls.get(control) else { continue };
-            let it = Float { para_idx, control, host: &own.host, table, measured: &own.measured, styles: &own.styles };
+            let it = Float { para_idx, control, host: &own.host, table, measured: &own.measured, styles: &own.styles, facts: &own.facts };
             let carry = entry.carry.map(Arc::unwrap_or_clone);
             let done = self.run_record_pieces(st, it, carry, false, entry.pushed, entry.line, Input::Queued(&own), &crate::storage::Unbounded);
             let bottom = match done {
@@ -382,7 +392,7 @@ impl TypesetEngine {
         let top = st.current_height;
         for (control, object) in para.controls.iter().enumerate() {
             let (Control::Table(table), Some(measured)) = (object, measured_of(measured_tables, para_idx, control)) else { continue };
-            self.seat_first_piece(st, Float { para_idx, control, host: para, table, measured, styles }, self.record_hu(top), self.record_hu(top), paragraphs_all);
+            self.seat_first_piece(st, Float { para_idx, control, host: para, table, measured, styles, facts: &FloatFacts::default() }, self.record_hu(top), self.record_hu(top), paragraphs_all);
         }
         self.stack_composed_lines(st, input, storage)?;
         for (control_index, object) in para.controls.iter().enumerate() {

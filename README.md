@@ -12,7 +12,7 @@
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[0.9.7 APK `HwpxCowork-Android-0.9.7-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Android 휴대폰(64비트 ARM) | **[0.9.8 APK `HwpxCowork-Android-0.9.8-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.8-20261228)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 
 ### (1) Windows 설치
@@ -118,6 +118,16 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 ```
 
 `setx` 뒤에는 터미널을 새로 엽니다. 이 PC의 서버에 연결할 때는 `--url`을 뺍니다.
+
+### ChatGPT·Codex에서 쓰기
+
+앱을 설치하지 않고 ChatGPT·Codex 대화에서 한글 문서(HWPX·HWP)를 읽고, 고치고, 새로 만드는 플러그인입니다.
+
+1. [codex-plugin 릴리스](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)에서 `hwpx-cowork-editor-codex-<판>.zip`을 받습니다. 압축은 풀지 않습니다.
+2. ChatGPT 웹의 [**Plugins**] → [**+**] → [**Add ZIP file**]로 그 파일을 올립니다.
+3. 새 대화에서 `@Hwpx Cowork Editor`를 고르고 한글 파일을 첨부해 부탁합니다. 원본은 그대로 두고 새 파일로 저장합니다.
+
+작업을 시작할 때 편집 엔진(약 20MB)을 GitHub에서 받으므로 작업 환경이 github.com에 닿아야 합니다. 실제 ChatGPT 웹 대화에서는 아직 확인하지 못했습니다. Codex CLI·데스크톱 앱과 워크스페이스 관리자가 연결하는 방법은 [플러그인 설명서](plugins/hwpx-cowork-editor/README.md)에 있습니다.
 
 자세한 안내: [운영·AI 연결 매뉴얼](docs/DEPLOYMENT_AND_AI_GUIDE.md) · [개인 에이전트 연결](docs/AGENT_SETUP.md) · [API 실행기](docs/API_MCP_AGENT.md) · [문서함 권한](docs/LIBRARY_SPEC.md)
 

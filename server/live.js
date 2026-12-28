@@ -20,7 +20,7 @@
 // 모두 서비스 _tx 한 번 = 기록 하나(note '실시간 편집', 이정표 없음). 바꿀 것이 없으면 커밋하지 않는다.
 // 옛 기준에서 다시 보낸 문서(편집기는 치는 동안 기준을 옮기지 않는다 §2.4-1 · 응답을 못 받은 재시도)는 같은 고침을 또 담고 있다 — 덩어리를 그대로
 // 다시 넣으면 문단이 두 번 들어가거나(문단 추가), 남이 그새 바로 옆에 친 글이 지워지거나, 같은 글(빈 문단 등)이 여럿인 곳에서 다른 문단에 들어간다.
-// 그래서 liveTouch[ref] 에 ins = { by, base, text, v }(넣은 문단)·pushed[사람] = { base, ref: 기준 ref, h: 보낸 글 지문 }(보낸 문단)를 적어 두고
+// 그래서 liveTouch[ref] 에 ins = { by, win, base, text, v }(넣은 문단)·pushed[사람] = { base, ref: 기준 ref, h: 보낸 글 지문 }(보낸 문단)를 적어 두고
 // (30분, 문단 넣기·지우기를 따라감) 기준 뒤에 넣은 문단은 기준 문단의 짝에서 빼며(newSince·freshAwareMap), 같은 창이 넣은 문단은 그 문단에 맞추고,
 // 같은 기준에서 같은 글을 다시 보낸 문단은 건너뛴다. (2026-11-03) 옛 기준 뒤 기록이 모두 이 창(seq 천 단위 머리 = 편집기 창)의 앞선 밀어 넣기면
 // 그 마지막 기록을 기준으로 본다(ownBase — 전체를 잘라 낸 뒤 같은 글을 다시 붙인 글이 '바뀐 것 없음'으로 버려지던 것). 남는 한계: 그 사이에
@@ -194,20 +194,22 @@ function cmpRef(a, b) {
 }
 
 /**
- * 기준 기록(n) 뒤에 실시간으로 넣은 문단(지금 문서 번호, 구역 → Set) — liveTouch[ref].ins = { by, base, text, v }(넣은 사람·그때 편집기 기준 기록·
+ * 기준 기록(n) 뒤에 실시간으로 넣은 문단(지금 문서 번호, 구역 → Set) — liveTouch[ref].ins = { by, win, base, text, v }(넣은 사람·창·그때 편집기 기준 기록·
  * 그 사람이 마지막에 보낸 글·그 문단을 넣은 기록)로 알아본다(30분 — liveTouch 와 같이 잊음).
  *  - fresh: ins.v > n — 기준(n)에 없는 문단이라 기준 문단의 짝이 될 수 없다. planBody 는 바뀐 덩어리에서 수가 같으면 차례로 짝지으므로, 빼지 않으면
  *    이미 지워진 기준 문단(남이 지움·이 창이 앞서 지움)의 덩어리가 그 자리에 남이 새로 넣은 문단에 짝지어 그 문단을 지우거나 덮어쓴다
- *  - own: 그중 이 창이 같은 기준(n)에서 넣은 것(by·base) — 편집기는 치는 동안 기준을 옮기지 않으므로(§2.4-1 — clean 이 아닌 응답 뒤 맞추기 전,
+ *  - own: 그중 이 창이 같은 기준(n)에서 넣은 것(by·win·base) — 편집기는 치는 동안 기준을 옮기지 않으므로(§2.4-1 — clean 이 아닌 응답 뒤 맞추기 전,
  *    응답을 못 받은 재시도도) 다시 보낸 문서에도 그 문단이 '새 문단'으로 들어 있다 → 다시 넣지 않고 그 문단에 맞춘다
  */
-function newSince(touch, ce, by, n) {
+function newSince(touch, ce, by, n, win = null) {
   const fresh = new Map(); const own = new Map();
   const add = (map, s, j) => { if (!map.has(s)) map.set(s, new Set()); map.get(s).add(j); };
   for (const [k, v] of Object.entries(touch || {})) {
     const m = BODY_RE.exec(k); const ins = v?.ins;
     if (!m || !ins) continue;
-    const mine = ins.by === by && ins.base === n;
+    // [hwpx-cowork] 2026-12-28 같은 사람의 다른 창이 넣은 문단은 남의 것이다 — 사람만 보면 둘째 창의 새 문단이 첫 창의 문단에 맞춰져 그 글을 덮었다.
+    // 창을 모르는 것(win 없는 옛 표식 · seq 없는 밀어 넣기)은 전처럼 사람으로 본다
+    const mine = ins.by === by && ins.base === n && (win == null || ins.win == null || ins.win === win);
     if (!mine && !(Number.isInteger(ins.v) && ins.v > n)) continue;
     const s = Number(m[1]); const j = Number(m[2]);
     if (!ce[s]?.[j]) continue;
@@ -1058,6 +1060,8 @@ export class LiveEditor {
     const by = user.name; const seqNo = parseSeq(seq);
     // ?loaded= 편집기 문서를 연 판(메모 맞추기 — _memoKnown), win = 이 창(seq 의 천 단위 — ownBase 와 같음)
     const loadedV = parseSeq(loaded) || null; const win = seqNo != null ? Math.floor(seqNo / 1000) : null;
+    // 넣은 문단의 임자(ins.win — newSince)로 볼 창. 되돌리기·다시 실행은 seq 가 없어 그 창 번호를 undo.win 으로 받는다(sent 몫·메모는 전처럼 win)
+    const insBy = win ?? undo?.win ?? null;
     let memoHead = null;
 
     const out = await svc._tx(id, async () => {
@@ -1162,7 +1166,7 @@ export class LiveEditor {
       const be = n === meta.version ? ce : secs ? diff.flatBase.bodyEntries() : await crs._versionEntries(id, n);
       // 옛 기준에서 보낸 문서: 기준 뒤에 넣은 문단은 기준 문단의 짝에서 빼고(fresh), 같은 창이 앞서 넣은 문단(own)은 다시 넣지 않고 그 문단을
       // 고친다(아니면 문단이 두 번 들어간다)
-      const { fresh, own } = n === meta.version ? { fresh: new Map(), own: new Map() } : newSince(touch, ce, by, n);
+      const { fresh, own } = n === meta.version ? { fresh: new Map(), own: new Map() } : newSince(touch, ce, by, n, insBy);
       const map = cellAwareMap(fresh.size ? freshAwareMap(crs, be, ce, fresh) : crs._refMap(be, ce), be, ce);
       const imgs = new Map();   // 구역 → 기준 문단의 짝인 지금 번호(오름차순) — 문단 넣을 틈의 끝
       const gapEnd = (sec, after) => {
@@ -1917,7 +1921,7 @@ export class LiveEditor {
       }
 
       // 4) 마지막 작성자 기억(§2.3) — 글이 남은 문단만(통째로 지운 문단의 것은 _remapRefs 가 버렸다). 이 창이 넣은(또는 다시 맞춘) 문단은
-      //    ins = { by, base, text, v }(v = 그 문단을 넣은 기록 — 이 커밋이 만들 기록은 meta.version + 1; newSince), 남이 넣은 문단을 고치면 그 ins 는 그대로
+      //    ins = { by, win, base, text, v }(v = 그 문단을 넣은 기록 — 이 커밋이 만들 기록은 meta.version + 1; newSince), 남이 넣은 문단을 고치면 그 ins 는 그대로
       const lt = meta.liveTouch || (meta.liveTouch = {});
       const made = meta.version + 1;
       for (const r of recs) {
@@ -1925,7 +1929,8 @@ export class LiveEditor {
         const old = lt[r.ref] || r.keepTouch;
         const who = r.keepAuthor || by;
         const when = r.keepAt || at;
-        const insOf = () => ({ by: who, base: n, text: r.insText, v: r.kind === 'inserted' ? made : (Number.isInteger(old?.ins?.v) ? old.ins.v : made) });
+        const insWin = who === by ? insBy : old?.ins?.win;
+        const insOf = () => ({ by: who, ...(insWin != null ? { win: insWin } : {}), base: n, text: r.insText, v: r.kind === 'inserted' ? made : (Number.isInteger(old?.ins?.v) ? old.ins.v : made) });
         if (r.kind === 'touch') { if (old) lt[r.ref] = { ...old, ins: insOf() }; continue; }
         const ins = r.insText != null ? insOf() : old?.ins;
         lt[r.ref] = { by: who, at: when, ...(ins ? { ins } : {}), ...(old?.pushed ? { pushed: old.pushed } : {}), ...(old?.sent ? { sent: old.sent } : {}) };

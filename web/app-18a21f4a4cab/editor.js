@@ -1206,7 +1206,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (v > 0 && Number(s.paraVersion) === v && Array.isArray(s.paragraphs)) return toRaw(s.paragraphs);
     if (v > 0 && typeof d.readParagraphs === 'function') {
       try {
-        const got = await d.readParagraphs();
+        const got = await d.readParagraphs({ min: v });
         if (got && Number(got.version) === v && Array.isArray(got.list)) return got.list;
       } catch { /* 아래에서 직접 받는다(오류도 거기서 난다) */ }
     }
@@ -1734,7 +1734,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     // 서식 판을 맞춰 다시 열지 않는다(그림 크기를 바꾼 사람의 화면이 1초 뒤 다시 열리던 것)
     if (v && Number(res?.formatVersion) === v) loadedFormatVersion = Math.max(loadedFormatVersion, v);
     if (!v || v <= base.version) return;   // 바꿀 것이 없었다(커밋 없음)
-    const rb = await readBase();
+    const rb = await readBase({ min: v });
     if (gen !== loadGen || destroyed) return;
     if (rb && rb.version === v) { await setBaseTo(rb.version, rb.paragraphs); storeParas(rb.version, rb.paragraphs); return; }
     // 그새 다른 사람이 또 고쳤다(판이 움직임) — 맞춘다
@@ -1782,21 +1782,11 @@ export function mountEditor(el, d, { foreground = true } = {}) {
 
   // ───────── v0.4 실시간 수정: 맞추기(따라가기, §2.4) ─────────
 
-  /** 지금 기준 문단을 같은 판으로 읽는다(앞뒤 문서 정보의 판이 같을 때 — V3 §5.2-1) → { version, paragraphs } | null */
-  async function readBase() {
-    for (let k = 0; k < 3; k++) {
-      const a = await api(d.base);
-      const paragraphs = await api(`${d.base}/paragraphs?view=final`);
-      const b = await api(d.base);
-      const v1 = Number(a?.version) || 0; const v2 = Number(b?.version) || 0;
-      if (v1 === v2) {
-        if (!s.info || v2 >= (Number(s.info.version) || 0)) d.applyInfo?.(b);
-        return { version: v2, paragraphs };
-      }
-      if (destroyed) return null;
-    }
-    return null;
-  }
+  /**
+   * 기록 min 이상의 기준 문단을 판과 함께 읽는다(V3 §5.2-1) → { version, paragraphs } | null. ask = 서버의 지금 판을 먼저 묻는다(판을 몰라도 확인할 때).
+   * [hwpx-cowork] 2026-12-28 문서 화면과 같은 읽기 하나를 쓴다(store.js readCurrent) — 저장마다 같은 목록을 따로 두 번 받고 앞뒤로 문서 정보를 물었다
+   */
+  const readBase = (opts) => d.readCurrent(opts);
   /** 편집기 기준을 그 판·문단으로(플러그인 setBase) */
   async function setBaseTo(version, paragraphs) {
     await cw.setBase({ version, paragraphs: toRaw(paragraphs) });
@@ -1901,7 +1891,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
         requeue({ version: 0, since: Date.now(), by: new Map(), last: null, force: true, memos: true }, left + 50);
       }
       // ② 지금 기준 문단(같은 판 읽기)
-      const rb = await readBase();
+      const rb = await readBase({ min: w.version, ask: !!w.force });
       if (gen !== loadGen || destroyed) return;
       if (!rb) { requeue(w, 500); return; }
       if (rb.version <= base.version) return;   // 이미 맞음(내 밀어 넣기가 기준을 옮겼다)
@@ -2339,12 +2329,14 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   }
   /** 서버 메모를 한 판에서 읽는다(앞뒤 문서 정보의 판이 같을 때) → { version, ids } | null */
   async function readServerMemos() {
+    // [hwpx-cowork] 2026-12-28 앞 판은 이미 아는 문서 정보의 것을 쓴다 — 기록 번호는 늘기만 하므로 받은 뒤의 판이 그것과 같으면 그 사이 커밋이 없었다
+    let v1 = Number(s.info?.version) || 0;
     for (let k = 0; k < 3; k++) {
-      const a = await api(d.base);
       const list = await api(`${d.base}/memos`);
       const b = await api(d.base);
-      const v1 = Number(a?.version) || 0; const v2 = Number(b?.version) || 0;
+      const v2 = Number(b?.version) || 0;
       if (v1 === v2) return { version: v2, ids: serverMemoIds(list) };
+      v1 = v2;
       if (destroyed) return null;
     }
     return null;

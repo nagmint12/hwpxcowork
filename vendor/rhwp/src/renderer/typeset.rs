@@ -148,6 +148,8 @@ pub struct TypesetEngine {
     record_list_styles: std::cell::RefCell<Option<((usize, u64), std::sync::Arc<ResolvedStyleSet>)>>,
     // [hwpx-cowork] 2026-12-24 새 길 표의 칸 안 각주를 재는 구역 스타일(같은 열쇠).
     record_note_styles: std::cell::RefCell<Option<((usize, u64), std::sync::Arc<ResolvedStyleSet>)>>,
+    // [hwpx-cowork] 2026-12-28 문서가 쥔 본문 문단 줄의 기억(`inline_flow::rows_memo`).
+    body_rows_memo: Option<std::sync::Arc<crate::renderer::inline_flow::rows_memo::BodyRowsMemo>>,
 }
 
 /// Native HWP로 저장·재파싱한 뒤에도 남는 "1열 셀을 1×2로 분할"한 표 구조.
@@ -570,7 +572,14 @@ impl TypesetEngine {
             render_normalization,
             record_list_styles: Default::default(),
             record_note_styles: Default::default(),
+            body_rows_memo: None,
         }
+    }
+
+    /// [hwpx-cowork] 2026-12-28 본문 문단 줄의 기억을 쓴다(`DocumentCore::shared_body_rows`).
+    pub(crate) fn with_body_rows_memo(mut self, memo: Option<std::sync::Arc<crate::renderer::inline_flow::rows_memo::BodyRowsMemo>>) -> Self {
+        self.body_rows_memo = memo;
+        self
     }
 
     pub(crate) fn with_section_column_spacing_hu(self, spacing: i32) -> Self {

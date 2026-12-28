@@ -59,6 +59,7 @@ mod text_editing;
 // [hwpx-cowork] 2026-11-28 칸 문단 목록 하나의 vpos 사다리 — 표 칸 범위 서식(`range_format::cells`)도 쓴다.
 pub(super) use text_editing::ladder_cell_format_vpos;
 pub(crate) use text_editing::PageBreakUndo; // [hwpx-cowork] 쪽 나누기 전용 선형 실행 취소
+pub(crate) use text_editing::SharedCellMetrics; // [hwpx-cowork] 2026-12-28 명령 하나 동안 나눠 쓰는 칸 폭
 // [hwpx-cowork] 글상자 높이 자동 늘림(한/글 protect=0 규칙) — 조판 준비 때 한 번
 mod textbox_autogrow;
 // [hwpx-cowork] 묶음 조판 높이 = 자식 범위(한/글 실측)

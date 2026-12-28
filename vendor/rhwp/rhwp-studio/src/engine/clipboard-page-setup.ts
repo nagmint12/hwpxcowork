@@ -77,15 +77,62 @@ function tables(doc: any): Array<{ sec: number; para: number; control: number; w
   return result;
 }
 
+/** [hwpx-cowork] 2026-12-28 조각의 용지·표 폭만 읽거나 용지만 바꿀 때는 쪽 배치 없이 연다(그 길이 없는 옛 엔진은 보통 열기). */
+function openFragment(Document: any, bytes: Uint8Array): any {
+  return typeof Document.openWithoutLayout === 'function' ? Document.openWithoutLayout(bytes) : new Document(bytes);
+}
+
+// [hwpx-cowork] 2026-12-28 한 번의 붙여넣기에서 조각을 한 번만 연다.
+// 용지 알아보기(inspect) → 용지 바꿔 내보내기(prepare) → 첫 문단 서식 읽기(studio/build/native-paste.mjs)가 저마다 같은 조각을 열었다.
+// 저장 줄이 없는 조각은 열 때마다 모든 문단의 줄을 다시 나눠, 1,002쪽 조각은 한 번에 2.2초씩 세 번이 들었다.
+// 알아볼 때 연 문서를 이번 작업(task)이 끝날 때까지 들고 있다가 내보내기가 이어 쓰고, 첫 문단 서식은 연 김에 읽어 그 바이트에 붙여 둔다.
+// 알아보기는 읽기만 하므로 이어 쓰는 문서는 새로 연 것과 같다.
+// 용지를 묻는 창처럼 작업이 끊기면 그때 놓고 종전대로 다시 연다 — 붙일 문서를 오래 들고 있지 않는다.
+type FragmentFormat = { brush: any; info: any };
+const formats: WeakMap<Uint8Array, FragmentFormat> = ((globalThis as any).__hwpxFragmentFormats ??= new WeakMap());
+let held: { bytes: Uint8Array; doc: any } | null = null;
+
+/** 들고 있던 조각 문서를 놓는다. `only` 를 주면 그 문서일 때만. */
+function releaseHeld(only?: any): void {
+  if (!held || (only && held.doc !== only)) return;
+  const doc = held.doc;
+  held = null;
+  try { doc.free(); } catch { /* 이미 놓은 문서 */ }
+}
+
+/** 이 바이트의 첫 문단 서식을 적어 둔다. 읽지 못하면 붙일 때 종전대로 연다. */
+function noteFormat(bytes: Uint8Array, doc: any): void {
+  try { formats.set(bytes, { brush: doc.exportFormatBrush(0, 0, '[]', 0), info: JSON.parse(doc.getFormatBrushInfo(0, 0, '[]', 0)) }); }
+  catch { formats.delete(bytes); }
+}
+
 export function inspectClipboardDocument(Document: any, bytes: Uint8Array): { page: PageDef; width: number } {
-  const doc = new Document(bytes);
-  try { return { page: JSON.parse(doc.getPageDef(0)), width: Math.max(0, ...tables(doc).map(t => t.width)) }; }
-  finally { doc.free(); }
+  releaseHeld();
+  const doc = openFragment(Document, bytes);
+  let read = false;
+  try {
+    const result = { page: JSON.parse(doc.getPageDef(0)), width: Math.max(0, ...tables(doc).map(t => t.width)) };
+    noteFormat(bytes, doc);
+    read = true;
+    return result;
+  } finally {
+    if (read) { held = { bytes, doc }; setTimeout(() => releaseHeld(doc), 0); }
+    else doc.free();
+  }
 }
 
 /** Modify an isolated source fragment; cancellation never changes the target. */
 export function prepareClipboardDocument(Document: any, bytes: Uint8Array, mode: ClipboardPageMode, target: PageDef, tail: boolean): Uint8Array {
-  const doc = new Document(bytes);
+  return prepareFragment(Document, bytes, mode, target, tail).bytes;
+}
+
+/** [hwpx-cowork] 2026-12-28 붙일 바이트와 그 첫 구역의 용지를 함께 돌려준다 — 용지를 알려고 다시 열지 않는다. */
+function prepareFragment(Document: any, bytes: Uint8Array, mode: ClipboardPageMode, target: PageDef, tail: boolean): { bytes: Uint8Array; page: PageDef } {
+  // 표 칸 크기 바꾸기('fit')는 배치 결과를 읽으므로 보통 열기를 쓴다.
+  // 알아볼 때 연 같은 조각이 아직 있으면 그 문서를 이어 쓴다(쪽 배치 없이 연 문서).
+  const kept = mode !== 'fit' && held?.bytes === bytes ? held.doc : null;
+  if (kept) held = null; else releaseHeld();
+  const doc = kept ?? (mode === 'fit' ? new Document(bytes) : openFragment(Document, bytes));
   try {
     if (mode === 'landscape' || mode === 'fit' || mode === 'destination') {
       for (let s = 0; s < doc.getSectionCount(); s++) {
@@ -117,7 +164,10 @@ export function prepareClipboardDocument(Document: any, bytes: Uint8Array, mode:
       // table-only fragment whose visible text length is zero.
       doc.splitParagraph(s, p, doc.getLogicalLength(s, p));
     }
-    return doc.exportHwpx();
+    const prepared = { page: JSON.parse(doc.getPageDef(0)) as PageDef, bytes: doc.exportHwpx() as Uint8Array };
+    // 붙이는 쪽이 이 바이트를 다시 열어 첫 문단 서식을 읽지 않게, 내보낸 그 문서에서 읽어 둔다.
+    noteFormat(prepared.bytes, doc);
+    return prepared;
   } finally { doc.free(); }
 }
 
@@ -127,20 +177,31 @@ export function prepareClipboardDocument(Document: any, bytes: Uint8Array, mode:
  */
 export function pasteClipboardWithPage(Document: any, doc: any, sec: number, para: number, path: string, offset: number,
   bytes: Uint8Array, mode: ClipboardPageMode, paste = (...args: any[]) => doc.pasteDocumentFragment(...args)): string {
-  if (path !== '[]') return paste(sec, para, path, offset, bytes);
+  // 용지를 바꾸지 않는 길은 알아볼 때 연 문서를 쓰지 않는다 — 붙이는 동안 들고 있지 않게 먼저 놓는다.
+  if (path !== '[]') { releaseHeld(); return paste(sec, para, path, offset, bytes); }
   const targetPage: PageDef = JSON.parse(doc.getPageDef(sec));
   const empty = doc.canAdoptDocumentFragment(sec, para, path, offset);
   const ownSection = !empty && (mode === 'source' || mode === 'landscape');
   const hasTail = ownSection && (para + 1 < doc.getParagraphCount(sec) || offset < doc.getLogicalLength(sec, para));
-  const prepared = prepareClipboardDocument(Document, bytes, mode, targetPage, hasTail);
+  // [hwpx-cowork] 2026-12-28 빈 문서에 원본 용지 그대로 붙이면 바꿀 것이 없다. 엔진이 그 문서를 보통 열기로 들이므로 받은 바이트를 그대로 준다.
+  if (empty && mode === 'source') releaseHeld();
+  const { bytes: prepared, page: preparedPage } = empty && mode === 'source'
+    ? { bytes, page: targetPage } : prepareFragment(Document, bytes, mode, targetPage, hasTail);
+  let batch = false;
   if (ownSection) {
     if (para !== 0 || offset !== 0) {
       const split = JSON.parse(doc.splitSection(sec, para, offset));
       sec = split.section; para = split.para; offset = split.charOffset;
+      // [hwpx-cowork] 2026-12-28 새로 나눈 구역의 용지 바꾸기와 붙이기를 한 번에 배치한다.
+      batch = typeof Document.openWithoutLayout === 'function';
     }
-    doc.setPageDef(sec, JSON.stringify(inspectClipboardDocument(Document, prepared).page));
+    if (batch) doc.beginBatch();
   }
-  const result = JSON.parse(paste(sec, para, path, offset, prepared));
+  let result: any;
+  try {
+    if (ownSection) doc.setPageDef(sec, JSON.stringify(preparedPage));
+    result = JSON.parse(paste(sec, para, path, offset, prepared));
+  } finally { if (batch) doc.endBatch(); }
   if (!result.ok) throw new Error(result.error || '붙여넣기 실패');
   if (hasTail) {
     const pastedSection = result.secIdx ?? sec;

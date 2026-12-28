@@ -717,7 +717,9 @@ impl ResolvedStyleSet {
             && *forbidden_words == old.forbidden_words
             && *source_hwp3_native == old.source_hwp3_native
             && debug_eq(script_metrics, &old.script_metrics)
-            && std::sync::Arc::ptr_eq(native_pua_fonts, &old.native_pua_fonts)
+            // [hwpx-cowork] 2026-12-28 주소가 달라도 내용이 같으면 같은 글꼴이다 — 문서를 열 때와 그 뒤의 빈 표가 서로 다른
+            // 주소라, 연 뒤 첫 서식이 줄·표·측정 기억을 모두 버렸다(1,002쪽 1.5초). 프로그램은 지문으로 견준다.
+            && (std::sync::Arc::ptr_eq(native_pua_fonts, &old.native_pua_fonts) || **native_pua_fonts == *old.native_pua_fonts)
             && *char_overlap_size_bounds == old.char_overlap_size_bounds
             && resolved_dpi.map(f64::to_bits) == old.resolved_dpi.map(f64::to_bits)
             && debug_eq(isolated_jamo_font, &old.isolated_jamo_font)

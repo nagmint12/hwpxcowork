@@ -14,11 +14,17 @@ import { virtualScrollOf } from './internals';
 export interface CurPoint extends CurPara { offset: number }
 export interface ContentBox { left: number; top: number; width: number; height: number }
 export const CAPTION_CELL = 65534;
+/** 표가 이만큼의 쪽을 넘어가면 문단 띠를 첫 쪽·끝 쪽·보이는 쪽만 구한다 */
+const BAND_ALL_PAGES_LIMIT = 4;
+/** 여러 쪽 표만 든 문단의 띠 — 아직 구하지 않은 쪽은 `visiblePages()` 가 그 쪽이 보일 때 채운다 */
+interface TableBand { sec: number; para: number; controls: number; first: number; last: number; pages: Set<number>; band: SelectionRect[] }
 
 export class Geometry {
   private pageInfos = new Map<number, PageInfo>();
   /** (구역, 본문 문단) → 그 문단이 시작하는 전역 쪽 — 쪽 배치가 바뀌면 비운다 */
   private paraPages = new Map<number, number>();
+  /** 여러 쪽 표만 든 문단의 띠(문단마다 하나, 부른 쪽이 기억한 배열과 같은 배열) — 쪽 배치가 바뀌면 비운다 */
+  private tableBands = new Map<number, TableBand>();
 
   constructor(private readonly services: () => CommandServices | null) {}
 
@@ -36,7 +42,7 @@ export class Geometry {
   }
 
   /** 쪽 배치가 바뀌었다(쪽 정보·문단 쪽 기억 지움) */
-  invalidate(): void { this.pageInfos.clear(); this.paraPages.clear(); }
+  invalidate(): void { this.pageInfos.clear(); this.paraPages.clear(); this.tableBands.clear(); }
 
   pageCount(): number { return this.wasm()?.pageCount ?? 0; }
 
@@ -83,8 +89,17 @@ export class Geometry {
     return { left: vs.getPageLeftResolved(page, cw), top: vs.getPageOffset(page), width: vs.getPageWidth(page), height: vs.getPageHeight(page) };
   }
 
-  /** 지금 보이는 쪽(가상 스크롤과 같은 판정) */
+  /**
+   * 지금 보이는 쪽(가상 스크롤과 같은 판정). [2026-12-28] 그리기 전에 늘 이것을 먼저 부르므로, 여러 쪽 표의 띠 가운데 아직 구하지 않은
+   * 쪽이 보이면 여기서 채운다(컨트롤러는 띠를 기억해 두고 스크롤 때 다시 구하지 않는다).
+   */
   visiblePages(): number[] {
+    const pages = this.pagesInView();
+    for (const t of this.tableBands.values()) this.fillTableBand(t, pages);
+    return pages;
+  }
+
+  private pagesInView(): number[] {
     const vs = this.vs(); const vm = this.services()?.getViewportManager();
     if (!vs || !vm) return [];
     const { width, height } = vm.getViewportSize();
@@ -177,6 +192,53 @@ export class Geometry {
     } catch { return null; }
   }
 
+  /** 띠에 그 쪽들의 조각을 더한다(이미 구한 쪽·표가 없는 범위는 건너뛴다). 배열은 쪽 차례를 지킨다 */
+  private fillTableBand(t: TableBand, pages: readonly number[]): void {
+    const w = this.wasm(); if (!w) return;
+    let added = false;
+    for (const page of pages) {
+      if (page < t.first || page > t.last || t.pages.has(page)) continue;
+      t.pages.add(page);
+      const rects: SelectionRect[] = [];
+      for (let ci = 0; ci < t.controls; ci++) {
+        try {
+          for (const b of w.getTableCellBboxesAtPage(t.sec, t.para, ci, page)) {
+            if (b.pageIndex === page) rects.push({ pageIndex: page, x: b.x, y: b.y, width: b.w, height: b.h });
+          }
+        } catch { /* 표 아님 */ }
+      }
+      const merged = mergeByPage(rects);
+      if (merged.length) { t.band.push(...merged); added = true; }
+    }
+    if (added) t.band.sort((a, b) => a.pageIndex - b.pageIndex);
+  }
+
+  /**
+   * [2026-12-28] 여러 쪽에 걸친 표의 띠 — 표가 놓인 모든 쪽의 칸 상자를 구하면 그 쪽을 모두 그려 본다(1,001쪽 표에서 명령마다 3~4초).
+   * 부르는 쪽이 첫 조각(이름표·삭제 자리)이나 끝 조각(문단 추가 줄)만 쓰기도 하므로 첫 쪽·끝 쪽은 늘 구하고, 나머지는 보이는 쪽만 구한다.
+   * 몇 쪽뿐인 표이거나 첫 쪽·끝 쪽을 확실히 알 수 없으면 null(종전처럼 모두 구한다).
+   */
+  private manyPageTableBand(cur: CurPara, controls: number): SelectionRect[] | null {
+    const w = this.wasm(); if (!w || !controls) return null;
+    const start = this.paragraphPage(cur.sec, cur.para);
+    if (start < 0) return null;
+    // 구역의 끝 문단이면 다음 구역의 첫 쪽, 문서의 끝 문단이면 마지막 쪽까지다
+    const next = cur.para + 1 < w.getParagraphCount(cur.sec) ? this.paragraphPage(cur.sec, cur.para + 1)
+      : cur.sec + 1 < w.getSectionCount() ? this.paragraphPage(cur.sec + 1, 0) : w.pageCount - 1;
+    if (next - start < BAND_ALL_PAGES_LIMIT) return null;
+    const t: TableBand = { sec: cur.sec, para: cur.para, controls, first: start, last: Math.min(next + 1, w.pageCount - 1), pages: new Set(), band: [] };
+    // 표 앞 글 때문에 첫 조각이 다음 쪽일 수 있고, 다음 문단은 표의 끝 쪽이나 그다음 쪽에서 시작한다
+    this.fillTableBand(t, [start, start + 1, next - 1, next, next + 1]);
+    const has = (page: number) => t.band.some((r) => r.pageIndex === page);
+    if (!(has(start) || has(start + 1)) || !(has(next - 1) || has(next)) || has(next + 1)) return null;
+    this.fillTableBand(t, this.pagesInView());
+    // 이 문단의 띠를 이미 기억한 쪽도 새 값을 보도록 같은 배열에 담는다
+    const key = cur.sec * 1048576 + cur.para; const old = this.tableBands.get(key);
+    if (old) { old.band.splice(0, old.band.length, ...t.band); t.band = old.band; }
+    this.tableBands.set(key, t);
+    return t.band;
+  }
+
   /**
    * 문단이 차지하는 띠(쪽마다 하나, 쪽 좌표): 글이 있으면 줄 사각형들의 합, 표만 있는 문단이면 칸 상자들의 합,
    * 빈 문단이면 커서 사각형 높이.
@@ -188,6 +250,8 @@ export class Geometry {
     if (!rects.length && !cur.cell) {
       try {
         const ctrls = w.getControlTextPositions(cur.sec, cur.para);
+        const many = this.manyPageTableBand(cur, ctrls.length);
+        if (many) return many;
         for (let ci = 0; ci < ctrls.length; ci++) {
           try { for (const b of w.getTableCellBboxes(cur.sec, cur.para, ci)) rects.push({ pageIndex: b.pageIndex, x: b.x, y: b.y, width: b.w, height: b.h }); } catch { /* 표 아님 */ }
         }
@@ -197,15 +261,7 @@ export class Geometry {
       const c = this.caretRect({ ...cur, offset: 0 }, 0);
       if (c) rects = [{ pageIndex: c.pageIndex, x: c.x, y: c.y, width: 1, height: c.height }];
     }
-    const byPage = new Map<number, SelectionRect>();
-    for (const r of rects) {
-      const b = byPage.get(r.pageIndex);
-      if (!b) { byPage.set(r.pageIndex, { pageIndex: r.pageIndex, x: r.x, y: r.y, width: r.width, height: r.height }); continue; }
-      const x1 = Math.min(b.x, r.x); const y1 = Math.min(b.y, r.y);
-      const x2 = Math.max(b.x + b.width, r.x + r.width); const y2 = Math.max(b.y + b.height, r.y + r.height);
-      Object.assign(b, { x: x1, y: y1, width: x2 - x1, height: y2 - y1 });
-    }
-    return [...byPage.values()].sort((a, b) => a.pageIndex - b.pageIndex || a.y - b.y);
+    return mergeByPage(rects);
   }
 
   /** iframe client 좌표 → 쪽·쪽 좌표·hitTest(우클릭 처리기 onContextMenu 와 같은 계산) */
@@ -250,4 +306,17 @@ export class Geometry {
     const kind = pos.isTextBox ? 'shape' : cell === CAPTION_CELL ? 'caption' : 'cell';
     return { sec: pos.sectionIndex, para: pos.parentParaIndex, offset: pos.charOffset ?? 0, cell: { ci, cell, cpara, kind } };
   }
+}
+
+/** 사각형들을 쪽마다 하나로 합친다(쪽 차례) */
+function mergeByPage(rects: readonly SelectionRect[]): SelectionRect[] {
+  const byPage = new Map<number, SelectionRect>();
+  for (const r of rects) {
+    const b = byPage.get(r.pageIndex);
+    if (!b) { byPage.set(r.pageIndex, { pageIndex: r.pageIndex, x: r.x, y: r.y, width: r.width, height: r.height }); continue; }
+    const x1 = Math.min(b.x, r.x); const y1 = Math.min(b.y, r.y);
+    const x2 = Math.max(b.x + b.width, r.x + r.width); const y2 = Math.max(b.y + b.height, r.y + r.height);
+    Object.assign(b, { x: x1, y: y1, width: x2 - x1, height: y2 - y1 });
+  }
+  return [...byPage.values()].sort((a, b) => a.pageIndex - b.pageIndex || a.y - b.y);
 }

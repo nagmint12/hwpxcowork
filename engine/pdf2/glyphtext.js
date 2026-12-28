@@ -262,6 +262,9 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false, m
     if (k.row.lone) { stat.found++; continue; }   // 글자 없는 줄의 윤곽(한글 제목)은 영문 견줌표와 견주지 않는다 — 그림으로
     stat.found++;
     const { y, S } = k.row, tpl = styleOf(k), hs = (tpl.hscale || 100) / 100;
+    // [hwpx-cowork] 2026-12-28 위·아래로 선 세모(증감 표시 ▲▼): 글꼴 견줌에 넘기면 'Y' 로 읽혔다(카드뉴스 4쪽 '▼0.01' → 'Y0.01'). 글에 붙은 것만 그 기호 글자로(아래 단순 도형 규칙), 아니면 도형 그대로
+    const tri = triangleOf(k.p);
+    if (tri) { k.tpl = tpl; k.hs = hs; if (k.box.y1 - k.box.y0 >= 0.3 * S && k.box.x1 - k.box.x0 <= 1.1 * S) { k.ch = tri; k.self = { size: (k.box.x1 - k.box.x0) / hs, y, lb: 0, adv: k.box.x1 - k.box.x0 }; } continue; }
     const polys = pathPolys(k.p).map(pts => pts.map(([x, yy]) => [(x - k.box.x0) / (S * hs), (y - yy) / S]));
     const ft = glyphFeature(polys, !!k.p.even);
     if (!ft) continue;
@@ -394,6 +397,18 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false, m
   stat.self = selfGot.length;
   stat.left = stat.found - stat.made;
   return stat;
+}
+// 가로 밑변(또는 윗변)이 있는 이등변 세모 → '▲' | '▼' | null
+function triangleOf(p) {
+  if (p.subs.length !== 1 || p.subs[0].segs.some(g => g.t !== 'L')) return null;
+  const pts = [];
+  for (const g of p.subs[0].segs) for (const q of [g.a, g.b]) if (!pts.some(o => Math.hypot(o[0] - q[0], o[1] - q[1]) < 5)) pts.push(q);
+  if (pts.length !== 3) return null;
+  const w = p.box.x1 - p.box.x0, h = p.box.y1 - p.box.y0, [a, b, c] = pts.sort((u, v) => u[1] - v[1]), mid = (p.box.x0 + p.box.x1) / 2;
+  if (!(w > 0 && h > 0.4 * w && h < 1.6 * w)) return null;
+  if (Math.abs(b[1] - c[1]) < 0.05 * h && Math.abs(a[0] - mid) < 0.08 * w) return '▲';
+  if (Math.abs(a[1] - b[1]) < 0.05 * h && Math.abs(c[0] - mid) < 0.08 * w) return '▼';
+  return null;
 }
 function dilate(bm, N) {
   const out = new Uint8Array(N * N);

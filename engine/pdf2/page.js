@@ -304,8 +304,15 @@ export function paragraphs(lines, x0, x1, opt = {}) {
  *  · 같은 색으로 맞닿은 상자 조각 = 한 상자(합이 직사각형일 때)
  *  · 나중에 그린 불투명 상자에 가려진 선 토막은 뺀다
  */
-export function tidy(rules, boxes) {
+export function tidy(rules, boxes, images = []) {
   const E = 80;
+  // [hwpx-cowork] 2026-12-28 두 상자 사이 차례에 그 자리를 절반 넘게 덮는 그림이 있으면 합치지 않는다 — '흰 바탕 → 사진 → 테두리' 를 한 상자로 합치면
+  //   흰 채움이 테두리 차례로 올라가 사진을 덮는다(시험 문서 13·37쪽)
+  const between = (a, b) => images.some(im => {
+    if (!(im.z > Math.min(a.z, b.z) && im.z < Math.max(a.z, b.z))) return false;
+    const q = im.box, w = Math.min(q.x1, a.x1) - Math.max(q.x0, a.x0), h = Math.min(q.y1, a.y1) - Math.max(q.y0, a.y0);
+    return w > 0 && h > 0 && w * h >= 0.5 * (a.x1 - a.x0) * (a.y1 - a.y0);
+  });
   const bs = boxes.map(b => ({ ...b }));
   // 같은 자리 두 번
   for (let i = 0; i < bs.length; i++) for (let j = bs.length - 1; j > i; j--) {
@@ -316,11 +323,12 @@ export function tidy(rules, boxes) {
     const lineOnly = o => o.stroke && !o.fill, fillOnly = o => o.fill && !o.stroke;
     const ring = lineOnly(a) && fillOnly(b) ? a : lineOnly(b) && fillOnly(a) ? b : null;
     const T = E + (ring ? ring.lw / 2 : 0);
-    if (Math.abs(a.x0 - b.x0) <= T && Math.abs(a.y0 - b.y0) <= T && Math.abs(a.x1 - b.x1) <= T && Math.abs(a.y1 - b.y1) <= T) {
+    if (Math.abs(a.x0 - b.x0) <= T && Math.abs(a.y0 - b.y0) <= T && Math.abs(a.x1 - b.x1) <= T && Math.abs(a.y1 - b.y1) <= T && !between(a, b)) {
       const top = b.z > a.z ? b : a, low = top === a ? b : a;
       const geo = ring && ring.lw > 2 * E ? { x0: ring.x0, y0: ring.y0, x1: ring.x1, y1: ring.y1 } : {};
       bs[i] = { ...a, ...geo, fill: top.fill || low.fill, stroke: top.stroke || low.stroke, lw: top.stroke ? top.lw : low.lw, dash: top.stroke ? top.dash : low.dash,
-        radius: Math.max(a.radius || 0, b.radius || 0), round: a.round || b.round, alpha: top.fill ? top.alpha : low.alpha, z: Math.max(a.z, b.z) };
+        radius: Math.max(a.radius || 0, b.radius || 0), round: a.round || b.round, alpha: top.fill ? top.alpha : low.alpha, z: Math.max(a.z, b.z),
+        ...(top.fill && low.fill ? { src: top.src } : {}) };   // 그림으로 구울 때 위 상자의 색으로
       bs.splice(j, 1);
     }
   }
@@ -420,7 +428,7 @@ export function structure(page) {
   const segs = [];
   for (const l of lines) for (const s of l.segs) segs.push({ l, s, x0: s.x0, x1: s.x1, y: l.y, size: l.size, cx: (s.x0 + s.x1) / 2, cy: l.y - 0.35 * l.size });
   const floats = [];
-  let { rules, boxes } = tidy(page.rules, page.boxes);
+  let { rules, boxes } = tidy(page.rules, page.boxes, page.images);
   const takenSeg = new Set();
   // [hwpx-cowork] 2026-12-18 흰 바탕 위에 홀로 뜬 흰 채움 상자(선 없음)는 보이지 않는다 — 뺀다.
   //   한/글 문단 테두리/배경(흰 채움, 선 없음)은 문단 글 뒤에 흰 사각형으로 찍힌다. 시험 문서 26쪽 한 표: 칸 안 문단마다
@@ -455,19 +463,45 @@ export function structure(page) {
       if (gone.size) { page.images = page.images.filter(im => !gone.has(im)); page.hiddenImages = (page.hiddenImages || 0) + gone.size; }
     }
     const tops = page.images.filter(im => im.bin?.opaque && (im.alpha ?? 1) >= 0.999).map(im => ({ z: im.z, ...seen(im) }));
+    // [hwpx-cowork] 2026-12-28 네모를 채운 불투명 그러데이션도 덮는 것으로 본다. 흰 상자는 90% 넘게 덮이면 뺀다 — 남기면 칸 바탕이 되어 그 위에 그린 사진·그러데이션을 가린다
+    //   밑에 그린 것이 없는 흰 상자는 종이색이라 빼도 같으므로 절반 넘게 덮였으면 뺀다(시험 문서 54쪽: 슬라이드 흰 바탕의 오른쪽 78% 에 사진)
+    for (const a of page.arts) if (a.grad && !a.grad.mask && !a.subs?.length && !a.clipSubs && (a.alpha ?? 1) >= 0.999) tops.push({ z: a.z, ...a.box });
+    const white = c => /^#F[EF]F[EF]F[EF]$/i.test(c || '');
+    const lap = (b, q) => Math.min(b.x1, q.x1) - Math.max(b.x0, q.x0) > 100 && Math.min(b.y1, q.y1) - Math.max(b.y0, q.y0) > 100;
+    const onPaper = b => !page.boxes.some(q => q !== b && q.z < b.z && q.fill && !white(q.fill) && lap(b, q)) && !page.images.some(q => q.z < b.z && lap(b, seen(q))) &&
+      !page.shapes.some(q => q.z < b.z && lap(b, q.box)) && !page.arts.some(q => q.z < b.z && lap(b, q.box));
+    //   다른 선·상자와 변이 맞닿은 흰 상자는 표의 칸이다 — 그대로 둔다(pdf변환테스트 11쪽 사진 표 4×3 이 둘로 갈라지던 것)
+    const side = (c, d, a0, a1, b0, b1) => Math.abs(c - d) <= 60 && Math.min(a1, b1) - Math.max(a0, b0) >= 0.3 * Math.min(a1 - a0, b1 - b0);
+    const alone = b => !boxes.some(q => q !== b && !(Math.abs(q.x0 - b.x0) <= 60 && Math.abs(q.y0 - b.y0) <= 60 && Math.abs(q.x1 - b.x1) <= 60 && Math.abs(q.y1 - b.y1) <= 60) &&
+        ([q.y0, q.y1].some(v => side(v, b.y0, q.x0, q.x1, b.x0, b.x1) || side(v, b.y1, q.x0, q.x1, b.x0, b.x1)) ||
+          [q.x0, q.x1].some(v => side(v, b.x0, q.y0, q.y1, b.y0, b.y1) || side(v, b.x1, q.y0, q.y1, b.y0, b.y1)))) &&
+      !rules.some(q => (q.h ? side(q.y0, b.y0, q.x0, q.x1, b.x0, b.x1) || side(q.y0, b.y1, q.x0, q.x1, b.x0, b.x1) : side(q.x0, b.x0, q.y0, q.y1, b.y0, b.y1) || side(q.x0, b.x1, q.y0, q.y1, b.y0, b.y1)));
     if (tops.length) boxes = boxes.filter(b => {
       if (!b.fill || b.stroke || b.x1 - b.x0 < 200 || b.y1 - b.y0 < 200) return true;
       const over = tops.filter(t => t.z > b.z);
       if (!over.length) return true;
+      let bare = 0;
+      const room = white(b.fill) && alone(b) ? (onPaper(b) ? 32 : 6) : 0;          // 65점 가운데 덮이지 않아도 되는 점
       for (let i = 0; i < 13; i++) for (let j = 0; j < 5; j++) {
         const x = b.x0 + 20 + (b.x1 - b.x0 - 40) * i / 12, y = b.y0 + 20 + (b.y1 - b.y0 - 40) * j / 4;
-        if (!over.some(t => x >= t.x0 && x <= t.x1 && y >= t.y0 && y <= t.y1)) return true;
+        if (!over.some(t => x >= t.x0 - 100 && x <= t.x1 + 100 && y >= t.y0 - 100 && y <= t.y1 + 100) && ++bare > room) return true;   // 그림이 1pt 까지 작아도 덮은 것으로
       }
       page.hiddenBoxes = (page.hiddenBoxes || 0) + 1;
       return false;
     });
   }
 
+  // [hwpx-cowork] 2026-12-28 그림·도형 위에 얹은 반투명 채움 상자(글 읽기 좋게 깐 막)는 칸이 아니라 투명 사각형 개체로 — 칸 채움에는 투명도가 없어 밑의 사진을 가린다
+  {
+    const lap = (p, q) => { const w = Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0), h = Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0); return w > 0 && h > 0 ? w * h : 0; };
+    const under = [...page.images.map(o => ({ z: o.z, b: o.clip || o.box })), ...page.arts.map(o => ({ z: o.z, b: o.vis || o.box }))];
+    for (const b of [...boxes]) {
+      if (!b.fill || b.stroke || !((b.alpha ?? 1) < 0.95 && b.alpha > 0.02)) continue;
+      if (!under.some(o => o.z < b.z && lap(o.b, b) >= 0.3 * (b.x1 - b.x0) * (b.y1 - b.y0))) continue;
+      b.veil = true;                                             // 칸 모양은 그대로 두고 칠만 뗀다(아래에서 그 칸의 바탕을 비운다)
+      floats.push({ kind: 'rect', ...b, seeThrough: true });
+    }
+  }
   // 0) 글자 바탕(형광펜)·밑줄: 한 줄짜리 낮은 상자, 글 바로 아래의 가는 선
   for (const b of [...boxes]) {
     if (b.stroke || !b.fill || b.radius) continue;
@@ -564,6 +598,35 @@ export function structure(page) {
   rules = rules.filter(r => !tinyRules.includes(r));
   const items = [...boxes.map(b => ({ ...b, _b: b })), ...rules.map(r => ({ x0: r.x0 - (r.h ? 0 : r.lw / 2), x1: r.x1 + (r.h ? 0 : r.lw / 2), y0: r.y0 - (r.h ? r.lw / 2 : 0), y1: r.y1 + (r.h ? r.lw / 2 : 0), _r: r }))];
   let comps = clusters(items, 160).map(list => ({ boxes: list.filter(i => i._b).map(i => i._b), rules: list.filter(i => i._r).map(i => i._r), ...bbox(list) }));
+  // [hwpx-cowork] 2026-12-28 가로줄 없는 통계표(머리글 칸과 세로줄만 있고 본문은 글줄이 열에 맞춰 늘어섬): 표로 인정받지 못해
+  //   짧은 숫자가 많은 '차트' 그림 한 장이 되고 글이 모두 사라졌다. 세로줄이 이어지는 덩이(소제목 띠에서 끊긴 것)를 하나로 묶고, 네 조각 넘는 글줄이 여섯 줄 넘게
+  //   이어지는데 가로줄이 그 1/3 도 안 되면 통계표로 본다. 끄기: PDF2_STAT_TABLE=0
+  if (process.env.PDF2_STAT_TABLE !== '0') {
+    const vx = c => c.rules.filter(r => !r.h).map(r => r.x0);
+    const linked = (a, b) => {
+      const va = vx(a), vb = vx(b);
+      if (!va.length || !vb.length || Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1) > 2500) return false;
+      const [s, l] = va.length <= vb.length ? [va, vb] : [vb, va];
+      return s.every(x => l.some(y => Math.abs(x - y) <= 40));
+    };
+    const left = [...comps], groups = [];
+    while (left.length) {
+      const g = [left.shift()];
+      for (let more = true; more;) { more = false; for (const c of [...left]) if (g.some(o => linked(o, c))) { g.push(c); left.splice(left.indexOf(c), 1); more = true; } }
+      groups.push(g);
+    }
+    for (const g of groups) {
+      const area = bbox(g), rs = g.flatMap(c => c.rules);
+      if (rs.filter(r => !r.h).length < 2 || area.x1 - area.x0 < 15000) continue;
+      const inText = segs.filter(t => inside(area, t.cx, t.cy, 0)), byLine = new Map();
+      for (const t of inText) { if (!byLine.has(t.l)) byLine.set(t.l, []); byLine.get(t.l).push(t); }
+      const data = [...byLine.values()].filter(v => v.length >= 4);
+      const hl = new Set(rs.filter(r => r.h && r.x1 - r.x0 >= 0.5 * (area.x1 - area.x0)).map(r => Math.round(r.y0 / 200)));
+      if (data.length < 6 || hl.size > data.length / 3 || data.reduce((n, v) => n + v.length, 0) < 0.6 * inText.length) continue;
+      comps = comps.filter(c => !g.includes(c));
+      comps.push({ boxes: g.flatMap(c => c.boxes), rules: rs, ...area, stat: data });
+    }
+  }
   // [hwpx-cowork] 2026-12-18 AE 진단: PDF2_STRUCT_DEBUG=<쪽 번호> — 그 쪽의 선·상자·덩이·글 조각과 찾은 열린 상자를 stderr 로
   const DBG = process.env.PDF2_STRUCT_DEBUG && Number(process.env.PDF2_STRUCT_DEBUG) === (page.index ?? -2) + 1;
   if (DBG) {
@@ -623,7 +686,7 @@ export function structure(page) {
     if (w < 1500 || h < 800) return false;
     const t = textIn(c);
     if (!t.length) return false;
-    if (c.band) return true;
+    if (c.band || c.stat) return true;
     const hr = c.rules.filter(r => r.h).length, vr = c.rules.length - hr;
     if (c.boxes.some(b => (b.fill || b.stroke) && b.y1 - b.y0 >= 900 && t.some(q => inside(b, q.cx, q.cy)))) return true;
     return hr >= 2 && (vr >= 2 || hr >= 3);
@@ -685,33 +748,73 @@ export function structure(page) {
       let end = spans[0][1];
       spans.forEach(([a, b], k) => { if (k && a - end > 400 && !markOnly(spans.slice(0, k))) soft.push({ x: (a + end) / 2, y0: cell.y0, y1: cell.y1 }); end = Math.max(end, b); });
     }
-    if (soft.length) g = buildGrid({ ...args, softX: soft }) || g;
+    if (c.stat) {
+      // 통계표: 여러 줄이 든 칸(본문)을 글줄마다 한 행으로, 열은 자료 줄들이 모두 비켜 가는 틈으로 나눈다
+      const lineOfT = t => t.l, tall = g.cells.filter(k => new Set(k.texts.map(lineOfT)).size >= 4);
+      if (tall.length) {
+        const y0 = Math.min(...tall.map(k => k.y0)), y1 = Math.max(...tall.map(k => k.y1));
+        const ls = [...new Set(texts.filter(t => t.cy > y0 && t.cy < y1).map(lineOfT))].sort((p, q) => p.y - q.y);
+        const softY = [];
+        for (let i = 1; i < ls.length; i++) {
+          const up = ls[i - 1].y + 0.2 * ls[i - 1].size, dn = topOf(ls[i]);
+          if (ls[i].y - ls[i - 1].y > 0.5 * ls[i].size) softY.push({ y: Math.round((up + dn) / 2) });
+        }
+        const spans = c.stat.flat().filter(t => t.cy > y0 && t.cy < y1).map(t => [t.x0, t.x1]).sort((p, q) => p[0] - q[0]), cuts = [];
+        let end = spans[0]?.[1];
+        for (const [a, b] of spans) { if (a - end > 200) cuts.push((a + end) / 2); end = Math.max(end, b); }
+        // 자료 줄(네 조각 넘는 줄)에서만 열을 나눈다 — 소제목 줄('개 방 교 육 원')은 통째로 한 칸
+        const softX = soft.filter(q => q.y1 <= y0 + 100);
+        ls.forEach((l, i) => {
+          if (!c.stat.some(v => v[0].l === l)) return;
+          const a = i ? softY.findLast(q => q.y < l.y)?.y ?? y0 : y0, b = softY.find(q => q.y > l.y)?.y ?? y1;
+          for (const x of cuts) softX.push({ x, y0: a, y1: b });
+        });
+        g = buildGrid({ ...args, softX, softY }) || g;
+        g.stat = true;
+      }
+    } else if (soft.length) g = buildGrid({ ...args, softX: soft }) || g;
     const placed = g.cells.reduce((n, k) => n + k.texts.length, 0);
     const framed = g.cells.filter(k => k.texts.length && (k.owner && !k.owner.pseudo || Object.values(k.borders).filter(Boolean).length >= 2)).reduce((n, k) => n + k.texts.length, 0);
-    if (!placed || framed < 0.5 * placed || g.cells.length > 3000) { others.push(c); continue; }
+    if (!placed || (framed < 0.5 * placed && !g.stat) || g.cells.length > 3000) { others.push(c); continue; }
     for (const d of g.used.diags) usedDiags.add(d);
     for (const h of g.used.hatches) usedHatches.add(h);
     for (const cell of g.cells) for (const t of cell.texts) takenSeg.add(t);
     tables.push(g);
   }
+  // [hwpx-cowork] 2026-12-28 흰 칸 바탕이 그 위에 나중에 그린 그림·도형을 가리는 것: 밑에 그린 것이 없는 흰 칸은 종이색과 같으므로 바탕을 비운다(시험 문서 89~96쪽 슬라이드의 사진·원그래프)
+  {
+    const isWhite = c => /^#F[EF]F[EF]F[EF]$/i.test(c || ''), lap = (p, q) => Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > 300 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > 300;
+    const things = [...page.images.map(o => ({ z: o.z, b: o.clip ? { x0: Math.max(o.box.x0, o.clip.x0), y0: Math.max(o.box.y0, o.clip.y0), x1: Math.min(o.box.x1, o.clip.x1), y1: Math.min(o.box.y1, o.clip.y1) } : o.box })),
+      ...page.shapes.map(o => ({ z: o.z, b: o.box })), ...page.arts.map(o => ({ z: o.z, b: o.vis || o.box }))];
+    if (things.length) for (const g of tables) for (const cell of g.cells) {
+      const o = cell.filler;
+      if (o?.veil) { cell.fill = null; continue; }
+      if (!o || !isWhite(cell.fill) || o.z == null || !things.some(t => t.z > o.z && lap(cell, t.b))) continue;
+      if (things.some(t => t.z < o.z && lap(cell, t.b)) || page.boxes.some(q => q.z < o.z && q.fill && !isWhite(q.fill) && lap(cell, q))) continue;
+      cell.fill = null;
+    }
+  }
   // 2) 남은 벡터 = 그리기 개체 / 그림 덩이
   const draw = [];
-  for (const b of tinyBoxes) draw.push({ kind: 'rect', ...b });
+  for (const b of tinyBoxes) if (!b.veil) draw.push({ kind: 'rect', ...b });
   // 둥근 사각형 틀은 도식 덩이(그림 한 장·차트)에 섞지 않고 제 개체로 둔다 — 안의 글은 본문 글 그대로
-  for (const b of roundBoxes) floats.push({ kind: 'rect', ...b });
+  for (const b of roundBoxes) if (!b.veil) floats.push({ kind: 'rect', ...b });
   for (const r of tinyRules) draw.push({ kind: 'line', ...r });
   for (const o of others) {
-    for (const b of o.boxes) draw.push({ kind: 'rect', ...b });
+    for (const b of o.boxes) if (!b.veil) draw.push({ kind: 'rect', ...b });
     for (const r of o.rules) draw.push({ kind: 'line', ...r, x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 });
   }
   for (const d of page.diags) if (!usedDiags.has(d)) draw.push({ kind: 'line', ...d, bx0: Math.min(d.x0, d.x1), bx1: Math.max(d.x0, d.x1), by0: Math.min(d.y0, d.y1), by1: Math.max(d.y0, d.y1) });
   for (const h of page.hatches) if (!usedHatches.has(h)) draw.push({ kind: 'rect', x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1, fill: null, hatch: { style: h.style, color: h.color }, stroke: null, lw: 0, z: h.z });
   for (const s of page.shapes) draw.push({ kind: s.kind, ...s, x0: s.box.x0, y0: s.box.y0, x1: s.box.x1, y1: s.box.y1 });
-  const artItems = page.arts.map(a => ({ kind: 'art', x0: a.box.x0, y0: a.box.y0, x1: a.box.x1, y1: a.box.y1, z: a.z, path: a }));
+  const artItems = page.arts.map(a => ({ kind: 'art', x0: (a.vis || a.box).x0, y0: (a.vis || a.box).y0, x1: (a.vis || a.box).x1, y1: (a.vis || a.box).y1, z: a.z, path: a }));
   const norm = d => (d.kind === 'line' && d.bx0 != null ? { ...d, _x0: d.bx0, _y0: d.by0, _x1: d.bx1, _y1: d.by1 } : { ...d, _x0: d.x0, _y0: d.y0, _x1: d.x1, _y1: d.y1 });
   const pool = [...draw.map(norm), ...artItems.map(norm)].map(d => ({ x0: d._x0, y0: d._y0, x1: d._x1, y1: d._y1, d }));
   const figures = [];
-  for (const grp of clusters(pool, 250)) {
+  // [hwpx-cowork] 2026-12-28 투명 막을 사이에 두고 앞뒤로 그린 것은 한 그림으로 묶지 않는다(묶으면 막 위의 원그래프가 막 밑으로 간다)
+  const sheets = floats.filter(f => f.seeThrough).map(f => f.z).sort((a, b) => a - b), layer = d => sheets.filter(z => z < (d.z ?? 0)).length;
+  const layers = sheets.length ? [...Array(sheets.length + 1).keys()].map(k => pool.filter(i => layer(i.d) === k)).filter(l => l.length) : [pool];
+  for (const grp of layers.flatMap(l => clusters(l, 250))) {
     const g = bbox(grp), ds = grp.map(i => i.d);
     const hasArt = ds.some(d => d.kind === 'art');
     const small = g.x1 - g.x0 <= 9000 && g.y1 - g.y0 <= 9000;
@@ -964,6 +1067,11 @@ export function structure(page) {
       //   [hwpx-cowork] 2026-12-18 고침 cell-col: 열 경계를 되찾은 칸은 글 시작이 칸 x + 여백 − [0, 12) — 한/글이 버림으로 찍으므로 여백 값 그대로 둔다
       if (cellGrid && cl.length) cell.sideL = cell.side - free >= 0 && cell.side - free < 12 ? cell.side : ox - cell.x0;
       cell.paras = paragraphs(cl, ox, cell.x1 - cell.side, { grid: cellGrid, cell: cellGrid, cx0: cell.x0, cx1: cell.x1, midOff });
+      // 통계표의 숫자: 오른쪽 끝에 더 가까운 한 줄은 오른쪽 맞춤 — 한/글은 좁은 칸에서 큰 왼쪽 여백을 따르지 않아 숫자가 왼쪽에 붙는다
+      if (g.stat) for (const p of cell.paras) {
+        const l = p.lines[0], a = l.x0 - cell.x0, b = cell.x1 - l.x1;
+        if (p.lines.length === 1 && p.align === 'LEFT' && a > b + 100) { p.align = 'RIGHT'; p.left = 0; p.indent = 0; p.rightGap = Math.max(0, Math.round(b - cell.side)); }
+      }
     }
   }
   return { tables, lines: rest, floats };

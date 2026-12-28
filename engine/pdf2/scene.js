@@ -6,6 +6,18 @@ import { recoverPua } from './puaglyph.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { fontDescriptors, weightOf } from './pdfdesc.js';
+import { CMAPS } from './cmaps.js';
+
+// [hwpx-cowork] 2026-12-28 한국어 CID 글꼴의 글자 대응표(cMap — cmaps.js). 유니코드 표(ToUnicode)가 없는 Adobe-Korea1 글꼴(카드뉴스 제목 글꼴)은 이것이 없으면
+//   pdf.js 가 글자를 돌려주지 않아 제목이 통째로 빠졌다. 파일 경로가 아니라 모듈로 넘겨 설치 앱·Pages 에서도 같다.
+class KoreanCMaps {
+  async fetch({ kind, filename }) {
+    const b64 = kind === 'cMapUrl' ? CMAPS[String(filename).replace(/\.bcmap$/, '')] : null;
+    if (!b64) throw new Error(`no data: ${kind} ${filename}`);
+    return typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(b64, 'base64')) : Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  }
+}
+const CMAP_OPTIONS = { cMapPacked: true, useWorkerFetch: false, BinaryDataFactory: KoreanCMaps };
 
 const MOVE = 0, LINE = 1, CURVE = 2, QUAD = 3, CLOSE = 4;
 const ID = [1, 0, 0, 1, 0, 0];
@@ -119,7 +131,7 @@ function ellipseSubs(b) {
 export async function openGlyphs(bytes) {
   const { getDocumentProxy, OPS } = await pdfjs();
   let doc = null, used = 0;
-  const open = async () => { doc = await getDocumentProxy(new Uint8Array(bytes).slice(), { isEvalSupported: false, useSystemFonts: false, disableFontFace: true, fontExtraProperties: true, verbosity: 0 }); used = 0; };
+  const open = async () => { doc = await getDocumentProxy(new Uint8Array(bytes).slice(), { isEvalSupported: false, useSystemFonts: false, disableFontFace: true, fontExtraProperties: true, verbosity: 0, ...CMAP_OPTIONS }); used = 0; };
   const shut = async () => { if (doc) { try { await doc.loadingTask.destroy(); } catch { /* 무시 */ } doc = null; } };
   return {
     async page(index) {
@@ -157,7 +169,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
   // 글꼴 얼굴을 켠 채 받아 주는 빈 받침(FontFace·document.fonts)을 주면 윤곽을 만들지 않는다 — 글자·폭·글꼴 정보는 같다.
   globalThis.FontFace ??= class { constructor(family) { this.family = family; this.loaded = Promise.resolve(this); } };
   const doc = await getDocumentProxy(data, {
-    isEvalSupported: false, useSystemFonts: false, disableFontFace: false, fontExtraProperties: true, verbosity: 0,
+    isEvalSupported: false, useSystemFonts: false, disableFontFace: false, fontExtraProperties: true, verbosity: 0, ...CMAP_OPTIONS,
     ownerDocument: { fonts: { add() {}, delete() {} } },
   });
   const FILLS = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
@@ -175,11 +187,34 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
       let z = 0, tob = 0;   // tob: 글자 객체(BT·Tm) 번호 — text.js 굵은 글자 자리(AB)
       let ctm = base.slice();
       let clip = null, pendingClip = false, clipEllipse = null;
+      let clipSubs = [], clipEven = false, maskGrad = null, maskImage = null;   // [hwpx-cowork] 2026-12-28 네모가 아닌 오림 경로들(그러데이션·디자인 쪽 그림을 그 모양으로 오린다) · 투명 가림(SMask)으로 쓴 그러데이션
       let st = { font: null, fontId: '', size: 0, fontMatrix: [0.001, 0, 0, 0.001, 0, 0], dir: 1, h: 1, cs: 0, ws: 0, rise: 0, leading: 0,
-        tm: ID.slice(), x: 0, y: 0, lx: 0, ly: 0, fill: '#000000', stroke: '#000000', lw: 1, fa: 1, sa: 1, mode: 0, dash: null, fillPattern: false };
+        tm: ID.slice(), x: 0, y: 0, lx: 0, ly: 0, fill: '#000000', stroke: '#000000', lw: 1, fa: 1, sa: 1, mode: 0, dash: null, fillPattern: false, fillGrad: null, fillTile: null, bm: null, groupBm: null, inMask: false, smask: null, smaskImage: null, ga: 1 };
       const stack = [];
-      const push = () => stack.push({ ctm: ctm.slice(), clip, clipEllipse, st: { ...st, tm: st.tm.slice() } });
-      const pop = () => { const s = stack.pop(); if (s) { ctm = s.ctm; clip = s.clip; clipEllipse = s.clipEllipse; st = s.st; } };
+      const push = () => stack.push({ ctm: ctm.slice(), clip, clipEllipse, clipSubs, st: { ...st, tm: st.tm.slice() } });
+      const pop = () => { const s = stack.pop(); if (s) { ctm = s.ctm; clip = s.clip; clipEllipse = s.clipEllipse; clipSubs = s.clipSubs; st = s.st; } };
+      // [hwpx-cowork] 2026-12-28 그러데이션(축·원) → { kind, stops, p0, p1, r0, r1, m(그러데이션 자리 → 쪽 HU) }. 그물 꼴 등 그 밖은 null(예전대로)
+      const gradOf = (id, m) => {
+        let ir = null;
+        try { ir = (String(id).startsWith('g_') ? pg.commonObjs : pg.objs).get(id); } catch { return null; }
+        if (!Array.isArray(ir) || ir[0] !== 'RadialAxial' || !ir[3]?.length) return null;
+        return { kind: ir[1], stops: ir[3].map(q => [q[0], q[1]]), p0: Array.from(ir[4]), p1: Array.from(ir[5]), r0: ir[6] || 0, r1: ir[7] || 0, m: m.slice() };
+      };
+      // [hwpx-cowork] 2026-12-28 무늬(타일) 채우기 안에 사진 한 장만 든 것 = 그 사진을 도형 모양으로 오려 놓은 것(파워포인트 '그림 채우기' — 시험 문서 96·101쪽. 예전엔 회색으로 칠했다)
+      const tileOf = a => {
+        const l = a[2], m0 = a[3];
+        if (!l?.fnArray || !m0) return null;
+        let m = mul(base, Array.from(m0)), found = null;
+        const keep = [];
+        for (let i = 0; i < l.fnArray.length; i++) {
+          const fn = l.fnArray[i], v = l.argsArray[i];
+          if (fn === OPS.save) keep.push(m); else if (fn === OPS.restore) m = keep.pop() || m;
+          else if (fn === OPS.transform) m = mul(m, v.length === 6 ? v : v[0]);
+          else if (fn === OPS.paintImageXObject) { if (found) return null; found = { id: v[0], m, pm: mul(base, Array.from(m0)), xs: Math.abs(a[5]) || 0, ys: Math.abs(a[6]) || 0 }; }
+          else if (fn !== OPS.setGState && fn !== OPS.dependency && fn !== OPS.setRenderingIntent) return null;
+        }
+        return found;
+      };
       const fontOf = id => {
         let f = null;
         try { f = pg.commonObjs.get(id); } catch { f = null; }
@@ -212,6 +247,8 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           let text = g.unicode ?? '';
           // [hwpx-cowork] 2026-12-17 한/글 PDF 는 평면 15 사용자 영역 글자를 U+F000 으로 적는다 — 윤곽이 '네모 + 숫자'면 rhwp 와 같은 네모 번호 코드로(puaglyph.js)
           if (text === '\uF000') text = recoverPua(font, g.fontChar) || text;
+          // [hwpx-cowork] 2026-12-28 Adobe-Korea1 표준(0~18351) 밖의 번호를 글꼴이 제 글자에 쓴 것: 표는 한자를 돌려주지만 폭이 반 칸이다(한자는 늘 온 칸) — 카드뉴스 제목의 가운뎃점
+          if (/^\p{Script=Han}$/u.test(text) && g.width > 0 && g.width * adv < 0.5 * st.size && (g.originalCharCode ?? 0) >= 18352) text = '·';
           const visible = st.mode !== 3 && (clip ? p[0] >= clip.x0 - size && p[0] <= clip.x1 + size && p[1] >= clip.y0 - size && p[1] <= clip.y1 + size : true);
           if (visible && text) {
             chars.push({ c: text, x: p[0], y: p[1], w: Math.abs(gw * d) * sxLen, size, font: font.name || st.fontId, fontId: st.fontId, g: g.fontChar,
@@ -231,10 +268,11 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           const b = bboxOf(subs);
           if (b) clip = meet(clip, b);
           clipEllipse = b ? regionEllipse(subs, b) : null;
+          if (b && !(subs.length === 1 && subs[0].segs.length <= 5 && subs[0].segs.every(q => q.t === 'L' && (Math.abs(q.a[0] - q.b[0]) < 1 || Math.abs(q.a[1] - q.b[1]) < 1)))) clipSubs = [...clipSubs, { subs, even: clipEven }];
           pendingClip = false;
         }
         if (!fill && !stroke) return;
-        if (paths.length >= maxPathsPerPage) return;
+        if (paths.length >= maxPathsPerPage || st.inMask) return;
         let subs = pathSegments(dataArr, ctm);
         let box = bboxOf(subs);
         if (!box) return;
@@ -243,12 +281,34 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           box.x0 <= clipEllipse.x0 + 40 && box.y0 <= clipEllipse.y0 + 40 && box.x1 >= clipEllipse.x1 - 40 && box.y1 >= clipEllipse.y1 - 40) {
           subs = ellipseSubs(clipEllipse); box = { ...clipEllipse };
         }
+        if (fill && st.fillPattern && st.fillTile && !st.inMask) {
+          const { id, pm, xs, ys } = st.fillTile, v = meet(box, clip);
+          // 무늬는 걸음(xs, ys)마다 되풀이된다 — 도형을 가장 많이 덮는 한 장을 고른다
+          let m = st.fillTile.m, ib = null, best = -1;
+          for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+            const dx = pm[0] * i * xs + pm[2] * j * ys, dy = pm[1] * i * xs + pm[3] * j * ys, t = st.fillTile.m, q = [t[0], t[1], t[2], t[3], t[4] + dx, t[5] + dy];
+            const c = [apply(q, 0, 0), apply(q, 1, 0), apply(q, 0, 1), apply(q, 1, 1)];
+            const b = { x0: Math.min(...c.map(u => u[0])), y0: Math.min(...c.map(u => u[1])), x1: Math.max(...c.map(u => u[0])), y1: Math.max(...c.map(u => u[1])) };
+            const got = Math.max(0, Math.min(b.x1, v.x1) - Math.max(b.x0, v.x0)) * Math.max(0, Math.min(b.y1, v.y1) - Math.max(b.y0, v.y0));
+            if (got > best + 1) { best = got; m = q; ib = b; }
+          }
+          // 사진 한 장이 도형을 다 덮을 때만(되풀이되는 무늬는 예전대로)
+          if (ib && best >= 0.95 * (v.x1 - v.x0) * (v.y1 - v.y0)) {
+            const plain = subs.length === 1 && subs[0].segs.length <= 5 && subs[0].segs.every(q => q.t === 'L' && (Math.abs(q.a[0] - q.b[0]) < 20 || Math.abs(q.a[1] - q.b[1]) < 20));
+            images.push({ box: ib, m, id, inline: null, clip: v, alpha: st.fa * st.ga, z: z++, ...(plain ? {} : { shape: { subs, even: paint === OPS.eoFill || paint === OPS.eoFillStroke } }) });
+            if (!stroke) return;
+            const sc = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]));
+            paths.push({ subs, box, fill: null, pattern: 0, stroke: st.stroke, lw: st.lw * sc, dash: st.dash?.length ? st.dash.map(q => q * sc) : null, alpha: st.sa * st.ga, clip, even: false, z: z++ });
+            return;
+          }
+        }
         const scale = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]));
         const lw = stroke ? Math.max(st.lw * scale, 0) : 0;
         if (clip && (box.x0 - lw > clip.x1 || box.x1 + lw < clip.x0 || box.y0 - lw > clip.y1 || box.y1 + lw < clip.y0)) return;   // 오림 밖
         paths.push({ subs, box, fill: fill ? (st.fillPattern ? null : st.fill) : null, pattern: fill && st.fillPattern ? 1 : 0,
           stroke: stroke ? st.stroke : null, lw, dash: stroke && st.dash?.length ? st.dash.map(v => v * scale) : null,
-          alpha: fill ? st.fa : st.sa, clip, even: paint === OPS.eoFill || paint === OPS.eoFillStroke || paint === OPS.closeEOFillStroke, z: z++ });
+          alpha: (fill ? st.fa : st.sa) * st.ga, clip, even: paint === OPS.eoFill || paint === OPS.eoFillStroke || paint === OPS.closeEOFillStroke, z: z++,
+          ...(fill && st.fillPattern && st.fillGrad ? { grad: st.fillGrad } : {}), ...(clipSubs.length ? { clipSubs } : {}) });
       };
       const addImage = (id, inline) => {
         const m = ctm.slice();
@@ -256,7 +316,9 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
         const c = [apply(m, 0, 0), apply(m, 1, 0), apply(m, 0, 1), apply(m, 1, 1)];
         const box = { x0: Math.min(...c.map(p => p[0])), y0: Math.min(...c.map(p => p[1])), x1: Math.max(...c.map(p => p[0])), y1: Math.max(...c.map(p => p[1])) };
         if (clip && (box.x0 > clip.x1 || box.x1 < clip.x0 || box.y0 > clip.y1 || box.y1 < clip.y0)) return;
-        images.push({ box, m, id, inline, clip, alpha: st.fa, z: z++ });
+        if (st.inMask) { maskImage = { id, inline, m }; return; }   // [hwpx-cowork] 2026-12-28 투명 가림(SMask)의 내용은 보이는 그림이 아니다(카드뉴스 9쪽 상자 그림자가 검은 네모로)
+        images.push({ box, m, id, inline, clip, alpha: st.fa * st.ga, z: z++, ...(st.bm === 'luminosity' || st.groupBm === 'luminosity' ? { gray: true } : {}),
+          ...(st.smaskImage && st.smaskImage.m.every((v, k) => Math.abs(v - m[k]) < 100) ? { mask: st.smaskImage } : {}) });   // 같은 자리에 놓인 가림 그림
       };
 
       for (let i = 0; i < fnArray.length; i++) {
@@ -275,9 +337,9 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
             }
             break;
           case OPS.paintFormXObjectEnd: pop(); break;
-          case OPS.beginGroup: push(); if (Array.isArray(a?.[0]?.matrix)) ctm = mul(ctm, a[0].matrix); break;
+          case OPS.beginGroup: push(); if (st.bm && st.bm !== 'source-over') st.groupBm = st.bm; st.ga *= st.fa; if (a?.[0]?.smask) { st.inMask = true; maskGrad = null; maskImage = null; } if (Array.isArray(a?.[0]?.matrix)) ctm = mul(ctm, a[0].matrix); break;
           case OPS.endGroup: pop(); break;
-          case OPS.clip: case OPS.eoClip: pendingClip = true; break;
+          case OPS.clip: case OPS.eoClip: pendingClip = true; clipEven = fn === OPS.eoClip; break;
           case OPS.constructPath: addPath(a[0], a); break;
           case OPS.endPath: pendingClip = false; break;
           case OPS.beginText: st.tm = ID.slice(); st.x = st.y = st.lx = st.ly = 0; tob++; break;
@@ -303,7 +365,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           case OPS.nextLineShowText: st.x = st.lx; st.y = st.ly += st.leading; show(a[0]); break;
           case OPS.setFillRGBColor: st.fill = hex(a[0]); st.fillPattern = false; break;
           case OPS.setStrokeRGBColor: st.stroke = hex(a[0]); break;
-          case OPS.setFillColorN: st.fill = null; st.fillPattern = true; break;       // 무늬·음영 채우기
+          case OPS.setFillColorN: st.fill = null; st.fillPattern = true; st.fillTile = a[0] === 'TilingPattern' ? tileOf(a) : null; st.fillGrad = a[0] === 'Shading' ? gradOf(a[1], Array.isArray(a[2]) ? mul(base, a[2]) : base) : null; break;       // 무늬·음영 채우기
           case OPS.setStrokeColorN: st.stroke = null; break;
           case OPS.setFillGray: case OPS.setFillColor: case OPS.setFillCMYKColor: st.fillPattern = false; break;
           case OPS.setLineWidth: st.lw = a[0]; break;
@@ -312,6 +374,8 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
             for (const [k, v] of a[0] || []) {
               if (k === 'ca') st.fa = v;
               else if (k === 'CA') st.sa = v;
+              else if (k === 'BM') st.bm = v;
+              else if (k === 'SMask') { st.smask = v ? maskGrad : null; if (v) st.smaskImage = maskImage; else if (v === false && !(a[0].length === 1 && fnArray[i + 1] === OPS.paintImageXObject)) st.smaskImage = null; }
               else if (k === 'LW') st.lw = v;
               else if (k === 'D') st.dash = Array.isArray(v?.[0]) && v[0].length ? Array.from(v[0]) : null;
               else if (k === 'Font') { st.fontId = v[0]; st.font = fontOf(v[0]); st.size = Math.abs(v[1]); st.dir = v[1] < 0 ? -1 : 1; st.fontMatrix = st.font?.fontMatrix || st.fontMatrix; }
@@ -323,7 +387,10 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           case OPS.paintImageXObjectRepeat: addImage(a[0], null); break;
           case OPS.shadingFill: {
             // 음영(그러데이션)으로 오림 영역을 칠한다 — 영역은 오림 상자
-            if (clip) paths.push({ subs: [], box: { ...clip }, fill: null, pattern: 2, stroke: null, lw: 0, dash: null, alpha: st.fa, clip, z: z++ });
+            const grad = gradOf(a[0], ctm);
+            if (st.inMask) { maskGrad = grad; break; }                       // 보이는 것이 아니라 다음 개체의 가림 값
+            if (clip) paths.push({ subs: [], box: { ...clip }, fill: null, pattern: 2, stroke: null, lw: 0, dash: null, alpha: st.fa, clip, z: z++,
+              ...(grad ? { grad: st.smask ? { ...grad, mask: st.smask } : grad } : {}), ...(clipSubs.length ? { clipSubs } : {}) });
             break;
           }
           default: break;
@@ -347,7 +414,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
         }
         return obj || null;
       };
-      for (const im of images) im.get = () => getImage(im);
+      for (const im of images) { im.get = () => getImage(im); if (im.mask) { const q = im.mask; im.getMask = () => getImage(q); } }
       // 그림 자료는 쪽을 정리하면 사라진다 — 쓰는 쪽이 끝낼 때 release 를 부른다.
       return { index, width: vp.width, height: vp.height, chars, paths, images, release: () => { try { pg.cleanup(); } catch { /* 이미 정리됨 */ } } };
     } catch (e) {

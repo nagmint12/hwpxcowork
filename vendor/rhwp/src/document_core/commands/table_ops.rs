@@ -3743,6 +3743,7 @@ impl DocumentCore {
         let depth = path.len() - 1;
         let mut inner_path: Vec<(usize, usize, usize)> = path[..depth].to_vec();
         inner_path.push((control_idx, 0, 0));
+        let shared = self.share_cell_metrics(); // [hwpx-cowork] 2026-12-28 폭은 위에서 이미 다 바꿨다
         for (cell_idx, para_count) in result.reflow {
             for cell_para_idx in 0..para_count {
                 inner_path[depth] = (control_idx, cell_idx, cell_para_idx);
@@ -3754,6 +3755,7 @@ impl DocumentCore {
                 );
             }
         }
+        self.restore_cell_metrics(shared);
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
@@ -6481,6 +6483,32 @@ mod table_frame_reflow_batch_tests {
             "one owner-width plan must serve all {} changed-cell paragraphs",
             usize::from(ROWS) * usize::from(COLUMNS) * PARAGRAPHS_PER_CELL,
         );
+    }
+
+    /// [hwpx-cowork] 2026-12-28 표 전체 서식도 칸마다 모든 칸의 폭을 다시 구하지 않는다.
+    #[test]
+    fn whole_table_format_reflows_all_cells_from_one_owner_width_plan() {
+        let mut core = core_with_two_by_two_table();
+        core.begin_batch_native().expect("begin batch");
+        let cells = usize::from(ROWS) * usize::from(COLUMNS);
+        Table::reset_paragraph_frame_owner_widths_calls_for_test();
+
+        core.apply_cell_range_format(0, 0, 0, (0..cells).collect(), r#"{"fontSize":1400}"#, 0, None)
+            .expect("format 2x2 table");
+
+        assert_eq!(Table::paragraph_frame_owner_widths_calls_for_test(), 1);
+    }
+
+    /// 칸 하나만 묻는 폭은 모두 구한 폭과 같다.
+    #[test]
+    fn single_owner_width_matches_the_whole_plan() {
+        for core in [core_with_two_by_two_table(), core_with_residual_owner_width_table()] {
+            let Control::Table(table) = &core.document.sections[0].paragraphs[0].controls[0] else {
+                unreachable!("fixture host must contain a table");
+            };
+            let one: Vec<_> = (0..table.cells.len()).filter_map(|i| table.paragraph_frame_owner_width(i)).collect();
+            assert_eq!(one, table.paragraph_frame_owner_widths());
+        }
     }
 
     #[test]

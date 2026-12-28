@@ -105,6 +105,7 @@ impl DocumentCore {
             measure_frame_memo,
             metric_request_memo,
             list_memo,
+            body_rows_memo,
             only_text_edits_pending,
             interactive_layout,
             progressive_open_completed,
@@ -277,6 +278,39 @@ impl DocumentCore {
         Ok(id)
     }
 
+    /// [hwpx-cowork] 2026-12-28 되살린 문단부터만 고쳐도 되는 조각인가 — 되살릴 문단과 지금 그 자리의 문단에 글만 있고, 밀린 서식·쪽 나눔이 없다.
+    /// 개체·각주·필드·번호·나누기가 있으면 문단 밖(번호 셈·단·구역)까지 바뀌므로 전체를 새로 짠다.
+    fn fragment_lays_out_locally(&self, frag: &DeleteFragment) -> bool {
+        use crate::model::paragraph::{ColumnBreakType, NumberingMarker, Paragraph};
+        let plain = |p: &Paragraph| {
+            p.controls.is_empty()
+                && p.field_ranges.is_empty()
+                && p.orphan_field_ends.is_empty()
+                && p.layout_field_values.is_empty()
+                && p.unread_objects.is_empty()
+                && p.title_marks.is_empty()
+                && p.layout_cell_grid.is_none()
+                && p.numbering_restart.is_none()
+                && !matches!(p.numbering_marker, NumberingMarker::Text(..))
+                && matches!(p.column_type, ColumnBreakType::None)
+                && !p.interactive_format_dirty
+                && !p.cell_format_vpos_dirty
+                && self.styles.para_styles.get(usize::from(p.para_shape_id))
+                    .is_some_and(|style| style.head_type == crate::model::style::HeadType::None)
+        };
+        let paragraphs = &self.document.sections[frag.section_idx].paragraphs;
+        !self.batch_mode
+            && !self.interactive_layout.pending
+            && self.interactive_layout.format_cursor.is_none()
+            && !self.progressive_open_pending()
+            && !self.pending_cell_format_vpos
+            && self.deferred_pagination_descriptor.is_none()
+            && self.composed.get(frag.section_idx).is_some_and(|composed| composed.len() == paragraphs.len())
+            && self.pagination.len() == self.document.sections.len()
+            && paragraphs.get(frag.start_para).is_some_and(plain)
+            && frag.captured_paras.iter().all(plain)
+    }
+
     /// 조각을 원래 자리에 되돌려 끼운다 — 삭제의 참 역연산.
     ///
     /// 범위 앞뒤는 그대로 두고 `[start..=end]` 자리에 캡처 원본을 다시 끼우고,
@@ -302,6 +336,7 @@ impl DocumentCore {
                 frag_id, frag.section_idx
             )));
         }
+        let local = self.fragment_lays_out_locally(&frag);
         let section = &mut self.document.sections[frag.section_idx];
         // 전제 검증 — 삭제가 적용된 직후 형태(잔여 1문단 병합)인지 확인한다.
         // 캡처 후 삭제가 실패했거나 다른 편집이 끼었으면 여기서 거부해 무음 중복 삽입을 막는다.
@@ -356,7 +391,15 @@ impl DocumentCore {
         // 파생 상태 재구성 — 스냅샷 복원과 동일 경로(compose·paginate·캐시 비움).
         // 여기서 recalculate_section_vpos 를 다시 돌리지 않는다 — 원본 캐시 좌표가
         // 이미 조각으로 복원됐으므로 재계산은 오히려 바이트를 어긋나게 한다.
-        self.rebuild_derived_state();
+        // [hwpx-cowork] 2026-12-28 글만 든 조각은 되살린 문단부터 고치고 뒤쪽 쪽 배치는 글 편집처럼 미룬다. 종전에는 문단 하나를 되살려도
+        // 문서 전체를 새로 짰다(1,002쪽에서 2.7초).
+        if local {
+            self.recompose_from(frag.section_idx, frag.start_para);
+            self.layout_after_change();
+            self.sync_loaded_frame_text_balance();
+        } else {
+            self.rebuild_derived_state();
+        }
 
         // 성공한 경우에만 조각을 소비한다. 앞선 전제 오류에서는 저장소 항목을
         // 보존해 CommandHistory 가 동일 ID로 재시도하거나 명시적으로 discard 할 수 있다.

@@ -111,7 +111,7 @@ impl DocumentCore {
         if start == end {
             return Ok("{\"ok\":true}".into());
         }
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let section = &self.document.sections[sec];
         let columns = Self::find_initial_column_def(&section.paragraphs);
         let layout =

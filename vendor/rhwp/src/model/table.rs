@@ -1019,6 +1019,32 @@ impl Table {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-28 칸 하나의 문단 프레임 폭 — `paragraph_frame_owner_widths()[index]` 와 같은 값. 칸 하나를 고치는 길이 모든 칸의
+    /// 폭 목록을 만들지 않게 한다. 여러 칸을 이어 고치는 길은 목록을 한 번 구해 나눠 쓴다(`DocumentCore::share_cell_metrics`).
+    pub(crate) fn paragraph_frame_owner_width(&self, index: usize) -> Option<i32> {
+        let cell = self.cells.get(index)?;
+        if self.has_direct_cell_widths() {
+            return Some(cell.width as i32);
+        }
+        if self.common.hwpx_size_rule {
+            if let Some(bounds) = self.hancom_column_boundaries_hu() {
+                return Some(self.hancom_owner_width(cell, &bounds));
+            }
+        }
+        self.paragraph_frame_owner_widths().get(index).copied()
+    }
+
+    /// 한/글 열 경계 `bounds` 에서 칸의 문단 소유 폭.
+    fn hancom_owner_width(&self, cell: &Cell, bounds: &[i64]) -> i32 {
+        let start = usize::from(cell.col);
+        let end = start.saturating_add(usize::from(cell.col_span.max(1)));
+        if cell.col_span > 0 && end < bounds.len() {
+            (bounds[end] - bounds[start] - i64::from(self.cell_spacing)).clamp(0, i64::from(i32::MAX)) as i32
+        } else {
+            cell.width.min(i32::MAX as u32) as i32
+        }
+    }
+
     pub(crate) fn paragraph_frame_owner_widths_with_storage<S: crate::storage::Storage>(
         &self,
         storage: &S,
@@ -1033,17 +1059,7 @@ impl Table {
         // 모든 칸의 문단 소유 폭 `B[col+span] - B[col] - spacing` 을 직접 얻는다(측정·배치·리플로우 공통).
         if self.common.hwpx_size_rule {
             if let Some(bounds) = self.hancom_column_boundaries_hu_with_storage(storage)? {
-                let spacing = i64::from(self.cell_spacing);
-                let n = bounds.len().saturating_sub(1);
-                return storage.collect(self.cells.iter().map(|cell| {
-                    let start = usize::from(cell.col);
-                    let end = start.saturating_add(usize::from(cell.col_span.max(1)));
-                    if cell.col_span > 0 && end <= n {
-                        (bounds[end] - bounds[start] - spacing).clamp(0, i64::from(i32::MAX)) as i32
-                    } else {
-                        cell.width.min(i32::MAX as u32) as i32
-                    }
-                }));
+                return storage.collect(self.cells.iter().map(|cell| self.hancom_owner_width(cell, &bounds)));
             }
         }
         let mut owners = self.fallback_paragraph_frame_owner_widths_with_storage(storage)?;

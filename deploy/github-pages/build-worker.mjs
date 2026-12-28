@@ -110,7 +110,7 @@ function adapt(relative, contents) {
     // Vector art → PNG uses resvg: the installed server reads its wasm from node_modules; here it comes from the site (build-personal copies it).
     const start = contents.indexOf('let resvgPromise = null;'), end = contents.indexOf('/** SVG 글 → PNG', start);
     if (start < 0 || end < 0) throw Error('PDF 엔진의 그림 엔진 읽기 코드를 확인하세요: ' + relative);
-    return contents.slice(0, start) + `import { resvg as __resvg } from ${JSON.stringify(posix(shim('resvg.js')))};\nexport const resvgClass = async () => { await __resvg.initWasm(); return __resvg.Resvg; };\n` + contents.slice(end);
+    return contents.slice(0, start) + `import { resvg as __resvg } from ${JSON.stringify(posix(shim('resvg.js')))};\nconst resvg = async () => { await __resvg.initWasm(); return __resvg.Resvg; };\nexport const resvgClass = () => resvg();\n` + contents.slice(end);
   }
   if (relative === 'server/mcp2/preview.js') {
     contents = once(contents, ENTRY_LINE, '', relative);

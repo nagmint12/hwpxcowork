@@ -567,7 +567,7 @@ impl DocumentCore {
             Some(cell_idx),
             false,
         )?;
-        self.flush_deferred_pagination();
+        self.settle_formula_layout();
 
         let cells: Vec<_> = refs
             .into_iter()
@@ -581,6 +581,13 @@ impl DocumentCore {
             "cells": cells,
         })
         .to_string())
+    }
+
+    /// [hwpx-cowork] 2026-12-28 밀린 쪽 배치를 끝낸다. 묶음(`beginBatch`) 안에서는 `endBatch` 가 한 번에 한다 — 계산식은 칸의 글만 읽는다.
+    fn settle_formula_layout(&mut self) {
+        if !self.batch_mode {
+            self.flush_deferred_pagination();
+        }
     }
 
     /// 셀의 계산식 필드를 지우고 결과 글은 일반 글로 남긴다(한/글 12.30 계산식 지우기: 결과 6이
@@ -648,7 +655,7 @@ impl DocumentCore {
             }
         }
         if removed > 0 {
-            self.flush_deferred_pagination();
+            self.settle_formula_layout();
         }
         Ok(serde_json::json!({"ok": true, "removed": removed}).to_string())
     }
@@ -722,7 +729,7 @@ impl DocumentCore {
             }
         }
         if paginate && !changed_cells.is_empty() {
-            self.flush_deferred_pagination();
+            self.settle_formula_layout();
         }
         Ok(serde_json::json!({
             "ok": true,

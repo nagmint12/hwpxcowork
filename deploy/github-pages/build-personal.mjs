@@ -106,6 +106,8 @@ export async function buildPersonal(out, base) {
   for (const [file, family] of [['NotoSansKR-Regular', 'Noto Sans KR'], ['NotoSansKR-Bold', 'Noto Sans KR'], ['NotoSerifKR-Regular', 'Noto Serif KR'], ['NotoSerifKR-Bold', 'Noto Serif KR']])
     fs.writeFileSync(dest('fonts', file + '.ttf'), renameFamily(woff2ToSfnt(fs.readFileSync(from('studio/dist/fonts', file + '.woff2'))), family));
   fs.copyFileSync(path.join(here,'browser/personal.css'), dest('personal.css'));
+  // 제3자 고지(PDF 변환의 Adobe cMap 등) — 서비스 워커는 줄여 묶여 소스 머리의 고지가 남지 않는다. 공개 저장소에서는 루트에, 개발 폴더에서는 deploy/github/ 에 있다
+  fs.copyFileSync([from('NOTICE.md'), from('deploy/github/NOTICE.md')].find((p) => fs.existsSync(p)), dest('NOTICE.md'));
   for (const name of ['about.html', 'privacy.html', 'terms.html', 'site.css', 'hwpx-cowork-logo-purple.png', 'google9ca4ee124be68f95.html']) {
     fs.copyFileSync(path.join(here, name), dest(name));
   }

@@ -12,7 +12,6 @@
 //! 새 편집 함수는 `recompose_section`·`rebuild_section`·`mark_section_dirty` 를 직접 부르지 않는다
 //! (`tests::edits_declare_what_changed` 가 막는다).
 use super::DocumentCore;
-use crate::renderer::composer::compose_paragraph_with_horizontal_shaping;
 
 /// 편집이 바꾼 것. 문단 번호는 편집을 마친 뒤 구역 안의 본문 문단 번호다(표 칸·글상자·머리말은 그것을 품은 문단).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +34,27 @@ pub(crate) fn first_change_per_section(
         *slot = para.min(*slot);
     }
     first
+}
+
+/// [hwpx-cowork] 2026-12-28 구역 정의에서 다른 문단·구역의 조판에 번지는 값. 바꾸기 앞뒤를 견준다.
+#[derive(Clone, Copy)]
+pub(crate) struct SectionDefInputs {
+    /// 문단 구성이나 표 칸의 측정에 드는 값: 기본 탭, 줄·글자 격자, 원고지 정서법(flags bit 22), 단 간격, 그림·표·수식 시작 번호.
+    measured: (u32, i16, i16, u32, i16, [u16; 3]),
+    /// 뒤 구역이 이어 받는 쪽 번호와 그 종류.
+    pages: (u16, u8),
+    outline: u16,
+}
+
+impl SectionDefInputs {
+    pub(crate) fn of(def: &crate::model::document::SectionDef) -> Self {
+        let objects = [def.picture_num, def.table_num, def.equation_num];
+        Self {
+            measured: (def.default_tab_spacing, def.line_grid, def.char_grid, def.flags & (1 << 22), def.column_spacing, objects),
+            pages: (def.page_num, def.page_num_type),
+            outline: def.outline_numbering_id,
+        }
+    }
 }
 
 impl DocumentCore {
@@ -147,6 +167,87 @@ impl DocumentCore {
         self.reshaped_sections.push(section_idx);
     }
 
+    /// [hwpx-cowork] 2026-12-28 구역 정의·단·번호 정의가 바뀌었으나 본문 줄은 그대로인 구역. 측정과 쪽 나눔만 앞에서부터 다시 한다.
+    /// 문단 구성은 스타일이 풀린 값이 달라졌을 때만 `recompose` 로 새로 만든다.
+    pub(crate) fn redefine_section(&mut self, section_idx: usize, recompose: bool) {
+        let paragraphs = self.document.sections[section_idx].paragraphs.len();
+        if recompose || self.composed.get(section_idx).is_none_or(|composed| composed.len() != paragraphs) {
+            self.recompose_changed(section_idx, LayoutChange::Section);
+            return;
+        }
+        self.remeasure_section(section_idx);
+        self.reshaped_sections.push(section_idx);
+    }
+
+    /// 구성은 두고 모든 문단을 다시 재어 처음부터 짜게 한다. 앞 구역의 번호를 잇는 뒤 구역에도 쓴다 — 미루는 조건은 묻지 않는다.
+    fn remeasure_section(&mut self, section_idx: usize) {
+        self.mark_section_dirty(section_idx);
+        if let Some(bits) = self.dirty_paragraphs.get_mut(section_idx) {
+            *bits = None;
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-28 구역 정의를 바꾼 뒤의 조판. `before` 는 바꾸기 전의 값(구역, [`SectionDefInputs`])이다.
+    /// 종전에는 어느 값이 바뀌었든 문서 전체를 다시 구성하고 끝까지 짠 뒤에 돌아왔다(1,002쪽 문서 1.6초 이상).
+    pub(crate) fn layout_after_section_def(&mut self, before: &[(usize, SectionDefInputs)]) {
+        let now: Vec<_> =
+            before.iter().map(|&(index, _)| SectionDefInputs::of(&self.document.sections[index].section_def)).collect();
+        if before.iter().zip(&now).any(|((_, old), new)| old.measured != new.measured) {
+            // 종전 길은 표 칸의 지난 측정을 그대로 쓴다(표 문서에 줄 격자를 주면 다시 연 문서와 쪽 수가 다르다).
+            // 여기서 다시 재면 결과가 달라지므로 그 값은 아직 종전대로 둔다.
+            self.recompose_and_paginate();
+            return;
+        }
+        let hwpx = self.source_format == crate::parser::FileFormat::Hwpx;
+        let mut later: Option<usize> = None;
+        for (&(section_idx, old), new) in before.iter().zip(&now) {
+            self.redefine_section(section_idx, false);
+            // 쪽 번호는 뒤 구역으로 이어진다. HWPX 가 아니면 쪽 나눔이 다시 짜지 않는 구역의 번호를 옮기지 않는다.
+            if !hwpx || new.pages != old.pages {
+                later = Some(later.map_or(section_idx, |from| from.min(section_idx)));
+            }
+        }
+        for section_idx in later.map_or(0..0, |from| from..self.document.sections.len()) {
+            if !self.reshaped_sections.contains(&section_idx) {
+                self.remeasure_section(section_idx);
+            }
+        }
+        if before.iter().zip(&now).any(|((_, old), new)| old.outline != new.outline) {
+            // 보는 쪽은 쪽 나눔 머리보다 먼저 그린다 — 번호 글을 지금 다시 센다.
+            self.refresh_numbering_markers();
+        }
+        self.layout_after_change();
+    }
+
+    /// [hwpx-cowork] 2026-12-28 번호 정의의 값만 바뀐 뒤의 조판. 본문의 저장 줄은 그대로이고, 구성이 번호를 읽는 것은 번호·개요 문단뿐이다.
+    /// 종전의 `rebuild_derived_state` 는 문서 전체의 파생 상태를 버리고 끝까지 짰다.
+    pub(crate) fn layout_after_numbering(&mut self) {
+        use crate::model::style::HeadType;
+        self.finish_range_source();
+        self.snapshot_layouts.clear();
+        self.rebuild_resolved_styles();
+        self.flush_cell_format_vpos();
+        for section_idx in 0..self.document.sections.len() {
+            let paragraphs = &self.document.sections[section_idx].paragraphs;
+            if self.composed.get(section_idx).is_some_and(|composed| composed.len() == paragraphs.len()) {
+                let numbered: Vec<usize> = paragraphs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, paragraph)| {
+                        let style = self.styles.para_styles.get(paragraph.para_shape_id as usize);
+                        style.is_some_and(|style| matches!(style.head_type, HeadType::Number | HeadType::Outline))
+                    })
+                    .map(|(para, _)| para)
+                    .collect();
+                for para in numbered {
+                    self.recompose_paragraph(section_idx, para);
+                }
+            }
+            self.redefine_section(section_idx, false);
+        }
+        self.layout_after_change();
+    }
+
     /// 편집을 마친 뒤의 쪽 나눔. 어디까지 지금 짤지는 여기서 정한다.
     /// - 자리를 아는 변경: 그 앞 체크포인트부터 편집한 쪽 근처까지 짜고 뒤쪽은 미룬다(`paginate`).
     /// - 구역 전체: 화면이 요청하는 쪽만 임시로 짜고(`visible_pages`) 정확한 쪽은 쉬는 동안 짠다.
@@ -187,20 +288,13 @@ impl DocumentCore {
     }
 
     /// `para` 앞의 구성·측정은 그대로 두고 그 뒤를 새로 만든다.
-    fn recompose_from(&mut self, section_idx: usize, para: usize) {
+    pub(super) fn recompose_from(&mut self, section_idx: usize, para: usize) {
         self.invalidate_page_tree_cache();
         let composed_before = self.composed[section_idx].as_ptr() as usize;
-        {
-            let section = &self.document.sections[section_idx];
-            let _tabs = self.styles.section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
-            let composed = &mut self.composed[section_idx];
-            composed.truncate(para);
-            composed.extend(
-                section.paragraphs[para..]
-                    .iter()
-                    .map(|paragraph| compose_paragraph_with_horizontal_shaping(paragraph, &self.styles)),
-            );
-        }
+        // [hwpx-cowork] 2026-12-28 원문이 그대로인 뒤 문단은 앞 구성을 그대로 쓴다.
+        let before = self.composed[section_idx].split_off(para);
+        let after = self.compose_reusing(section_idx, para, before);
+        self.composed[section_idx].extend(after);
         self.mark_section_dirty_from(section_idx, para);
         self.follow_typeset_checkpoint_lists(section_idx, composed_before);
         // `None` 은 이미 '모두 다시 잰다'이다.

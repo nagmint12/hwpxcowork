@@ -1009,7 +1009,8 @@ impl DocumentCore {
             self.dpi,
             self.render_normalization.overlay.clone(),
         )
-        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+        .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
+        .with_body_rows_memo(Some(self.shared_body_rows())); // [hwpx-cowork] 2026-12-28
         let breaks = Default::default();
         let input = SectionTypesetInput {
             paragraphs,

@@ -307,6 +307,8 @@ impl DocumentCore {
             .collect();
         let mut changed = false;
         if !targets.is_empty() {
+            // [hwpx-cowork] 2026-12-28 서식은 칸 폭을 바꾸지 않는다 — 여러 칸의 줄을 다시 지으면 폭을 한 번만 구한다.
+            let shared = (cells.size_hint().0 > 1).then(|| self.share_cell_metrics());
             for cell in cells {
                 for (i, span) in &targets {
                     let pass = &mut ranges[*i];
@@ -315,6 +317,9 @@ impl DocumentCore {
                         changed |= self.apply_cell_pass(pass, span, (section, para, control, cell));
                     }
                 }
+            }
+            if let Some(before) = shared {
+                self.restore_cell_metrics(before);
             }
         }
         // 방문하는 동안 새 명령이 들어올 수 없다(같은 문서의 단일 호출) — 그대로 되돌려 놓는다.
@@ -520,7 +525,7 @@ impl DocumentCore {
             self.document.doc_info.tab_defs.len(),
         ];
         if self.cell_reflow_styles.as_ref().is_none_or(|(s, _)| *s != stamp) {
-            self.cell_reflow_styles = Some((stamp, Arc::new(self.resolve_render_styles())));
+            self.cell_reflow_styles = Some((stamp, self.shared_render_styles())) /* [hwpx-cowork] 2026-12-28 */;
         }
     }
 

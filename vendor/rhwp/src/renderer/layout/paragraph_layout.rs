@@ -13238,6 +13238,7 @@ mod trailing_tac_width_tests {
             tab_extended: Vec::new(),
             horizontal_shaping: None,
             frame_geometry: None,
+            source: Default::default(),
         }
     }
 

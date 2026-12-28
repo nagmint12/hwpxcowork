@@ -285,7 +285,7 @@ impl DocumentCore {
             return Ok(());
         }
 
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let dpi = self.dpi;
         // 어느 저장 줄도 비우기 전에 모든 문단 상자를 검사한다. 문단 여백이 단 폭을
         // 넘는 요청은 기존 저장 줄을 잃거나 범위 일부만 바꾸지 않고 거절한다.
@@ -1299,7 +1299,7 @@ impl DocumentCore {
         // 텍스트 폭/높이에 영향을 주는 글자 모양 변경 시 LineSeg 재계산.
         // 장평/자간은 글꼴 크기처럼 줄나눔과 페이지네이션을 바꾼다.
         if char_shape_mods_affect_text_flow(&mods) {
-            let styles = self.resolve_render_styles();
+            let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
             let section = &self.document.sections[sec_idx];
             let page_def = &section.section_def.page_def;
             let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
@@ -1376,7 +1376,7 @@ impl DocumentCore {
         }
 
         let stored_end = paragraph_flow_end(&self.document.sections[sec_idx].paragraphs[para_idx]);
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let available_box = {
             let section = &self.document.sections[sec_idx];
             let page_def = &section.section_def.page_def;
@@ -1858,7 +1858,7 @@ impl DocumentCore {
         // 사용하므로). 줄간격뿐 아니라 여백/들여쓰기/줄나눔 단위도 사용 가능 폭·토큰
         // 경계를 바꾼다 — [#4324] para_shape_mods_affect_text_flow(:16 부근) 참고.
         if para_shape_mods_affect_text_flow(&mods) {
-            let styles = self.resolve_render_styles();
+            let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
             let section = &self.document.sections[sec_idx];
             let page_def = &section.section_def.page_def;
             let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
@@ -1885,7 +1885,7 @@ impl DocumentCore {
             || mods.spacing_before.is_some()
             || mods.spacing_after.is_some()
         {
-            let styles = self.resolve_render_styles();
+            let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
             let hwp3_layout = self.document.layout_profile().hwp3_layout();
             crate::renderer::composer::recalculate_section_vpos(
                 &mut self.document.sections[sec_idx].paragraphs,
@@ -1899,7 +1899,7 @@ impl DocumentCore {
         }
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false); // [hwpx-cowork] 2026-12-28 묶음이면 쪽은 끝에 한 번
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -1941,7 +1941,7 @@ impl DocumentCore {
             &self.document.doc_info.para_shapes[old_id as usize],
             &self.document.doc_info.para_shapes[para_shape_id as usize],
         );
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let available_box = {
             let section = &self.document.sections[sec_idx];
             let page_def = &section.section_def.page_def;
@@ -1984,7 +1984,7 @@ impl DocumentCore {
         );
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false); // [hwpx-cowork] 2026-12-28 묶음이면 쪽은 끝에 한 번
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2460,7 +2460,7 @@ impl DocumentCore {
             Some(para) => para.para_shape_id,
             None => return,
         };
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, sec_idx, para_shape_id, &styles);
         if let Some(para) = self
@@ -2492,7 +2492,7 @@ impl DocumentCore {
     /// 분할 1줄 그대로인 꼬리말이 본문을 절반으로 좁힌 뒤에도 렌더에서 386.7px 로 본문
     /// 오른쪽 끝(396.9px) 안에 들어온다 (samples/hwp3-sample19-hwp5.hwp).
     pub(crate) fn reflow_body_paragraphs_in_section(&mut self, sec_idx: usize) {
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let dpi = self.dpi;
         let wrap_width = self.body_wrap_width(sec_idx);
         let Some(section) = self.document.sections.get_mut(sec_idx) else {
@@ -2598,7 +2598,7 @@ impl DocumentCore {
 
             self.reflow_body_paragraph(sec_idx, para_idx);
             self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
+            self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false); // [hwpx-cowork] 2026-12-28 묶음이면 쪽은 끝에 한 번
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: sec_idx,
                 para: para_idx,
@@ -2637,7 +2637,7 @@ impl DocumentCore {
 
         self.reflow_body_paragraph(sec_idx, para_idx);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false); // [hwpx-cowork] 2026-12-28 묶음이면 쪽은 끝에 한 번
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,

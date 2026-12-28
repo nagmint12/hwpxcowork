@@ -423,12 +423,23 @@ pub(crate) fn table_box_hu(
     caption_height_hu: Option<i32>,
     extend_vert_limit: bool,
 ) -> ObjectBox {
+    table_box_of_width_hu(table, table.flow_width_hu() as i32, table_height_hu, caption_height_hu, extend_vert_limit)
+}
+
+/// [hwpx-cowork] 2026-12-28 이미 구한 흐름 폭으로. 흐름 폭은 표의 모든 칸을 읽으므로 쪽마다 다시 구하지 않는다.
+pub(crate) fn table_box_of_width_hu(
+    table: &crate::model::table::Table,
+    flow_width_hu: i32,
+    table_height_hu: Option<i32>,
+    caption_height_hu: Option<i32>,
+    extend_vert_limit: bool,
+) -> ObjectBox {
     use crate::renderer::float_placement::signed_hwpunit;
     box_from_parts(
         &table.common,
         table_margins(table),
         (
-            table.flow_width_hu() as i32,
+            flow_width_hu,
             table_height_hu.unwrap_or_else(|| signed_hwpunit(table.seat_height())),
         ),
         table.caption.as_ref(),

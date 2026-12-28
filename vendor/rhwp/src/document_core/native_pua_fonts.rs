@@ -20,11 +20,29 @@ pub struct NativePuaFontRequest {
     pub literal_figure_space: bool,
 }
 
+/// [hwpx-cowork] 2026-12-28 내장 글꼴 요청의 기억 — 편집마다 모든 글자 모양 × 7언어를 훑던 것(한 번에 약 5ms)을 새로 붙은
+/// 글자 모양만 본다. 앞 번호의 값이 바뀌면 `MetricRequestMemo::invalidate` 가 비운다(`ResolvedStyleSet::keeps_layout_of`).
+#[derive(Default)]
+pub(super) struct NativeOtfRequests {
+    scanned: usize,
+    requests: BTreeMap<(String, bool, bool, bool), NativePuaFontRequest>,
+}
+
 impl DocumentCore {
     /// HFT 표시 프로그램과 폭 표가 없는 원본 TrueType 프로그램을 구분해 요청한다.
     pub fn native_otf_font_requests(&self) -> Vec<NativePuaFontRequest> {
-        let mut requests = BTreeMap::new();
-        for (style_id, style) in self.styles.char_styles.iter().enumerate() {
+        let mut fresh = NativeOtfRequests::default();
+        let mut kept = self.metric_request_memo.native_otf.lock();
+        let known = if self.metric_request_memo.trusted() {
+            &mut *kept
+        } else {
+            &mut fresh
+        };
+        if known.scanned > self.styles.char_styles.len() {
+            *known = Default::default();
+        }
+        let NativeOtfRequests { scanned, requests } = known;
+        for (style_id, style) in self.styles.char_styles.iter().enumerate().skip(*scanned) {
             for lang in 0..crate::renderer::style_resolver::LANG_COUNT {
                 let source_ttf = style.source_ttf_for_lang(lang);
                 if !self.styles.allows_native_otf_metrics(style_id as u32, lang) {
@@ -56,7 +74,8 @@ impl DocumentCore {
                     });
             }
         }
-        requests.into_values().collect()
+        *scanned = self.styles.char_styles.len();
+        requests.values().cloned().collect()
     }
 
     /// 원본 HFT 슬롯에서 paint가 실제 선택한 OTF만 세션에 등록한다.

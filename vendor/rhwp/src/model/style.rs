@@ -56,7 +56,7 @@ pub enum NativeFontProgram {
 }
 
 /// 글꼴 정보 (HWPTAG_FACE_NAME)
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Font {
     /// 원본 레코드 바이트 (라운드트립 보존용)
     pub raw_data: Option<Vec<u8>>,
@@ -497,7 +497,7 @@ impl Eq for ParaShape {}
 /// HWPX `hh:paraHead` level 1~10).
 pub const NUMBERING_LEVELS: usize = 10;
 /// 문단 번호 정의 (HWPTAG_NUMBERING)
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Numbering {
     /// 원본 레코드 바이트 (라운드트립 보존용)
     pub raw_data: Option<Vec<u8>>,
@@ -517,7 +517,7 @@ pub struct Numbering {
 }
 
 /// 문단 머리 정보 (표 41)
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct NumberingHead {
     /// 속성 (정렬, 너비 따름, 자동 내어쓰기 등)
     pub attr: u32,
@@ -532,7 +532,7 @@ pub struct NumberingHead {
 }
 
 /// 글머리표 정의 (HWPTAG_BULLET, 표 44, 24바이트)
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Bullet {
     /// 원본 레코드 바이트 (라운드트립 보존용)
     pub raw_data: Option<Vec<u8>>,
@@ -643,7 +643,7 @@ impl PartialEq for TabDef {
 impl Eq for TabDef {}
 
 /// 스타일 (HWPTAG_STYLE)
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Style {
     /// 원본 레코드 바이트 (라운드트립 보존용)
     pub raw_data: Option<Vec<u8>>,
@@ -1050,7 +1050,7 @@ pub struct CharShapeMods {
     /// [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(HWPX charPr useFontSpace, HWP5 속성 비트 25) — 글자 모양 창 확장 탭(감사 D5)
     pub use_font_space: Option<bool>,
     /// [hwpx-cowork] 2026-12-10 글자 크기 한 걸음(HWPUNIT, 글자 크게·작게). 한/글 2022 실측(숨은 데스크톱 COM,
-    /// artifacts/cell-block-hangul-20261210): 블록(글자 끌기·셀 블록)이 걸친 글자는 저마다 제 크기에서 1pt 씩
+    /// 2026-12-10): 블록(글자 끌기·셀 블록)이 걸친 글자는 저마다 제 크기에서 1pt 씩
     /// 바뀐다(10→11, 15→16, 20→21pt) — 첫 글자 값으로 모두 맞추지 않는다. 바꾼 크기는 1pt~4096pt 안.
     pub base_size_step: Option<i32>,
     /// [hwpx-cowork] 2026-12-10 장평 한 걸음(%, 언어마다 제 값에서 — 한/글 실측 80→81·100→101). 50~200 안.
@@ -1234,7 +1234,7 @@ pub struct ParaShapeMods {
     pub border_connect: Option<bool>,
     pub border_ignore_margin: Option<bool>,
     /// [hwpx-cowork] 2026-12-10 줄 간격 한 걸음(줄 간격 늘리기·줄이기). 한/글 2022 실측(숨은 데스크톱 COM,
-    /// artifacts/cell-block-hangul-20261210): 블록이 걸친 문단마다 제 값에서 바뀌고(160→170·200→210) 종류는 그대로다.
+    /// 2026-12-10): 블록이 걸친 문단마다 제 값에서 바뀌고(160→170·200→210) 종류는 그대로다.
     /// 비율이면 이 값(%), 고정·여백만·최소면 1pt(모델 = 바이너리 단위 HWPUNIT 2배라 200 — 한/글 HWPX case 800→900·default 1600→1800, 줄이기 1600→1400). 비율은 5~500% 안, 그 밖은 0 아래로 내리지 않는다.
     pub line_spacing_step: Option<i32>,
     /// [hwpx-cowork] 2026-12-10 왼쪽 여백 한 걸음(모델 단위 = HWPUNIT 2배 — 한/글 실측 1pt = 200, 문단마다 제 값에서, 0 아래로도 간다(-1pt 실측)).

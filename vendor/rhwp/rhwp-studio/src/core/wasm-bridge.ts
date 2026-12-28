@@ -1239,6 +1239,12 @@ export class WasmBridge {
     return doc?.interactiveLayoutPending?.() ?? false;
   }
 
+  /** [hwpx-cowork] 2026-12-28 남은 일이 뒤쪽 조판뿐인가. 옛 엔진(함수 없음)이면 false — 종전대로 밀린 쪽 나눔을 끝낸다. */
+  onlyTypesetTailPending(): boolean {
+    const doc = this.doc as unknown as { onlyTypesetTailPending?: () => boolean } | null;
+    return doc?.onlyTypesetTailPending?.() ?? false;
+  }
+
   typesetTailPending(): boolean {
     const d = this.doc as unknown as { typesetTailPending?: () => boolean } | null;
     return !!d && typeof d.typesetTailPending === 'function' && d.typesetTailPending();

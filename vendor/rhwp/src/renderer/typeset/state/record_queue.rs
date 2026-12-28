@@ -71,10 +71,30 @@ impl PartialEq for KeptPiece {
         }
     }
 }
+/// [hwpx-cowork] 2026-12-28 놓는 동안 바뀌지 않는, 표의 모든 칸을 읽어야 아는 것. 쪽마다 다시 구하면 '쪽 수 × 칸 수'가 된다(1,001쪽 표의 칸 안 Enter
+/// 4.3초 중 2.9초). 표의 사본 하나에 묶여 있다 — 다른 표와 나누지 않는다.
+#[derive(Debug, Default)]
+pub(in crate::renderer::typeset) struct FloatFacts {
+    flow_width: std::sync::OnceLock<i32>,
+    splits: std::sync::OnceLock<bool>,
+    /// 측정에 `TableSpec` 이 없을 때(작업자에게서 받은 측정) 여기서 만든 것.
+    pub spec: std::sync::OnceLock<crate::renderer::list_layout::TableSpec>,
+}
+impl FloatFacts {
+    /// `Table::flow_width_hu` (HU).
+    pub(in crate::renderer::typeset) fn flow_width(&self, table: &crate::model::table::Table) -> i32 {
+        *self.flow_width.get_or_init(|| table.flow_width_hu() as i32)
+    }
+    /// `list_layout::can_split`.
+    pub(in crate::renderer::typeset) fn can_split(&self, table: &crate::model::table::Table) -> bool {
+        *self.splits.get_or_init(|| crate::renderer::list_layout::can_split(table))
+    }
+}
 /// 표를 놓는 데 드는 것 전부. 단은 글 문단을 나누는 가운데에도, 옛 표를 이어 놓는 가운데에도 바뀌고 거기서는 구역의 문단·측정·스타일을 모른다 —
 /// 대기열이 스스로 들고 있어야 어느 자리에서 단이 바뀌든 그 단의 첫 줄보다 먼저 놓인다.
 #[derive(Debug)]
 pub(in crate::renderer::typeset) struct QueuedInput {
+    pub facts: FloatFacts,
     pub host: Paragraph,
     pub measured: MeasuredTable,
     /// 목록 스타일(`ResolvedStyleSet::for_lists`).
@@ -493,10 +513,12 @@ impl TypesetState {
 
     /// 놓은 조각의 차지 상자(쪽 절대 HU)를 이 단의 쪽 배치 목록에 끼운다. 자리차지 표는 단 폭의 띠로 줄을 막는다. 남은 조각이 있는 표의 띠는 단
     /// 끝(`line_bottom`)까지다 — 그 띠에 걸린 줄은 띠 아래가 아니라 다음 단으로 간다.
+    /// `own` = 표의 차지 상자(크기는 이 조각의 것으로 바꿔 적는다).
     pub(in crate::renderer::typeset) fn register_record_box(
         &mut self,
         key: (usize, usize),
         control: &crate::model::control::Control,
+        own: Option<crate::renderer::object_alignment::ObjectBox>,
         horizontal: std::ops::Range<i32>,
         vertical: std::ops::Range<i32>,
         line_bottom: i32,
@@ -505,7 +527,7 @@ impl TypesetState {
         // 줄은 띠의 아래끝을 차지 상자 기록에서 읽는다. 그 기록을 나중에 채우는 자리(`fill_object_boxes`)는 조각마다 캡션 몫이 다른 것을 모르므로
         // (이어지는 조각에 위 캡션 몫까지 더해 줄을 밀었다 — `issue8141` 문단 500 이 173HU 아래) 여기서 이 조각의 값으로 적어 둔다.
         let end = vertical.end.max(line_bottom);
-        let own = crate::renderer::object_alignment::object_box_hu(control, None, false).map(|own| {
+        let own = own.map(|own| {
             crate::renderer::object_alignment::ObjectBox { height: end - vertical.start, width: horizontal.end - horizontal.start, ..own }
         });
         let column = self.inline_flow_column();

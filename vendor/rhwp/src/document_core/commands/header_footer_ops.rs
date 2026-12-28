@@ -1121,7 +1121,7 @@ impl DocumentCore {
         // 있어(margin_left/right 가 0.0 으로 폴백) 여백을 무시한 폭으로 리플로우해버린다.
         // formatting.rs 의 reflow_cell_paragraph(twin, text_editing.rs)와 동일하게
         // doc_info 에서 매번 새로 resolve 한다.
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
 
         // 문단 여백 적용
         let para_shape_id =

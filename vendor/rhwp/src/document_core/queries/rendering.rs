@@ -6,6 +6,7 @@ mod metafile_fonts;
 mod metafile_resources;
 
 use super::super::helpers::color_ref_to_css;
+use crate::document_core::layout_coordinator::SectionDefInputs;
 use crate::document_core::{
     header_footer_apply_from_u8, DeferredPaginationJobState, DeferredPaginationStepResult, DocumentCore,
 };
@@ -22,8 +23,7 @@ use crate::paint::{
 };
 use crate::renderer::canvas::CanvasRenderer;
 use crate::renderer::composer::{
-    compose_paragraph, compose_paragraph_with_horizontal_shaping,
-    compose_section_with_horizontal_shaping, ComposedParagraph,
+    compose_paragraph, ComposedParagraph,
 };
 use crate::renderer::height_measurer::MeasuredSection;
 use crate::renderer::html::HtmlRenderer;
@@ -1050,6 +1050,29 @@ impl DocumentCore {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // [hwpx-cowork] 2026-12-28 원문이 그대로인 문단은 앞 구성을 그대로 쓴다(되돌리기 하나에 9,496문단을 다시 지었다).
+        if S::UNBOUNDED {
+            // [hwpx-cowork] 2026-12-28 구역을 나누거나 합친 뒤(와 그것을 되돌린 뒤)에는 구성 목록의 구역 수가 문서와 다르다. 문단의 차례는 그대로이므로
+            // 한 줄로 이어 새 구역 크기대로 다시 나눈다 — 구역 나누기 하나에 뒤 문단 9,490개를 모두 다시 구성해 0.45초가 들었다. 문단 수가 달라
+            // 자리가 어긋나도 `compose_reusing` 은 표지가 같은 구성만 쓰므로 틀린 구성을 고르지 않는다(못 찾으면 다시 짓는다).
+            if self.composed.len() != self.document.sections.len() && !self.composed.is_empty() {
+                let mut flat = std::mem::take(&mut self.composed).into_iter().flatten().collect::<Vec<_>>();
+                // 문단 하나를 갈라(또는 합쳐) 나눈 경우: 앞 구역은 앞에서, 마지막 구역은 뒤에서 센 자리가 맞는다.
+                let sizes = self.document.sections.iter().map(|section| section.paragraphs.len()).collect::<Vec<_>>();
+                let mut lists = Vec::with_capacity(sizes.len());
+                for (index, size) in sizes.iter().enumerate().rev() {
+                    let keep = if index == 0 { 0 } else { flat.len().saturating_sub(*size) };
+                    lists.push(flat.split_off(keep));
+                }
+                lists.reverse();
+                self.composed = lists;
+            }
+            let mut before = std::mem::take(&mut self.composed).into_iter();
+            self.composed = (0..self.document.sections.len())
+                .map(|section| self.compose_reusing(section, 0, before.next().unwrap_or_default()))
+                .collect();
+            return Ok(());
+        }
         let mut sections = storage.vec(self.document.sections.len())?;
         for section in &self.document.sections {
             sections.push(
@@ -3290,7 +3313,7 @@ impl DocumentCore {
     }
 
     /// 재조판 + 재페이지네이션 수행
-    fn recompose_and_paginate(&mut self) -> u32 {
+    pub(crate) fn recompose_and_paginate(&mut self) -> u32 {
         self.rebuild_embedded_exact_font_sources();
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
@@ -3309,12 +3332,16 @@ impl DocumentCore {
             .sections
             .get(section_idx)
             .and_then(|section| section.section_def.cell_grid());
+        let before: Vec<_> = self.document.sections.get(section_idx).iter()
+            .map(|section| (section_idx, SectionDefInputs::of(&section.section_def))).collect();
         self.apply_section_def_json(section_idx, json)?;
         self.renumber_objects_for_section_def(json);
         // 구역 기본 탭은 composition/측정/배치가 현재 SectionDef에서 읽는다.
         // 공통 문단·글꼴 스타일을 다시 해소할 필요가 없다.
         self.refit_cell_grid(section_idx, grid_before);
-        let page_count = self.recompose_and_paginate();
+        // [hwpx-cowork] 2026-12-28 표 칸의 측정에 드는 값이 그대로면 용지 설정처럼 보는 쪽부터 짜고 나머지는 쉬는 동안 짠다.
+        self.layout_after_section_def(&before);
+        let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
     }
 
@@ -3368,6 +3395,8 @@ impl DocumentCore {
             .iter()
             .map(|section| section.section_def.cell_grid())
             .collect();
+        let before: Vec<_> = self.document.sections.iter().enumerate()
+            .map(|(idx, section)| (idx, SectionDefInputs::of(&section.section_def))).collect();
         for idx in 0..count {
             self.apply_section_def_json(idx, json)?;
         }
@@ -3376,7 +3405,8 @@ impl DocumentCore {
         for (idx, grid_before) in grids_before.into_iter().enumerate() {
             self.refit_cell_grid(idx, grid_before);
         }
-        let page_count = self.recompose_and_paginate();
+        self.layout_after_section_def(&before); // [hwpx-cowork] 2026-12-28
+        let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
     }
 
@@ -3472,6 +3502,9 @@ impl DocumentCore {
         use crate::document_core::helpers::{json_bool, json_i16, json_str, json_u32};
         use crate::model::page::{PageBorderBasis, PageBorderUiBasis};
 
+        // [hwpx-cowork] 2026-12-28 새 테두리 정의를 넣으면 스타일을 다시 풀며 그리기용 정규화본을 버린다. 있던 문서는 다시 짜야 한다.
+        let normalized = self.render_normalization.sections.iter().any(Option::is_some);
+        let generation = self.typeset_resume.layout_generation.get();
         let border_fill_id = self.create_border_fill_from_json(json);
         let section = self
             .document
@@ -3578,7 +3611,15 @@ impl DocumentCore {
         }
 
         section.raw_stream = None;
-        let page_count = self.recompose_and_paginate();
+        // [hwpx-cowork] 2026-12-28 쪽 테두리와 배경은 쪽을 그릴 때만 읽는다(여백도 테두리 상자의 자리일 뿐 본문 자리에 들지 않는다).
+        // 짜 놓은 쪽이 그대로 맞으면 그림만 다시 그린다. 미뤄 둔 조판은 그대로 이어진다.
+        let laid = self.interactive_layout_pending() || !self.dirty_sections.contains(&true);
+        let page_count = if laid && !normalized && self.typeset_resume.layout_generation.get() == generation {
+            self.invalidate_page_tree_cache();
+            self.page_count()
+        } else {
+            self.recompose_and_paginate()
+        };
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
     }
 
@@ -3717,7 +3758,8 @@ impl DocumentCore {
         // 셀 문단의 저장 분할은 여전히 유효하다.
         // 이 구역 전체를 새 용지로 다시 짠다. 다른 구역은 이어지는 쪽 번호만 쪽 나눔이 옮긴다.
         self.reshape_section(section_idx, self.body_wrap_width(section_idx) != wrap_width_before);
-        self.layout_after_change();
+        // [hwpx-cowork] 2026-12-28 묶음(batch) 안에서는 다른 편집처럼 쪽 나눔을 묶음 끝에 맡긴다.
+        self.paginate_if_needed();
 
         let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
@@ -4480,10 +4522,8 @@ impl DocumentCore {
     /// 구역을 재조판하고 dirty로 표시한다.
     pub(crate) fn recompose_section(&mut self, section_idx: usize) {
         self.invalidate_page_tree_cache();
-        self.composed[section_idx] = compose_section_with_horizontal_shaping(
-            &self.document.sections[section_idx],
-            &self.styles,
-        );
+        let before = std::mem::take(&mut self.composed[section_idx]);
+        self.composed[section_idx] = self.compose_reusing(section_idx, 0, before); // [hwpx-cowork] 2026-12-28 원문이 그대로인 문단은 다시 짓지 않는다.
         self.mark_section_dirty(section_idx);
         // 전체 문단 dirty (모두 재측정 필요)
         if section_idx < self.dirty_paragraphs.len() {
@@ -4604,9 +4644,12 @@ impl DocumentCore {
                 .default_tab_spacing,
             self.dpi,
         );
-        let para = &self.document.sections[section_idx].paragraphs[para_idx];
-        self.composed[section_idx][para_idx] =
-            compose_paragraph_with_horizontal_shaping(para, &self.styles);
+        self.composed[section_idx][para_idx] = self.compose_noted(section_idx, para_idx);
+        self.note_paragraph_recomposed(section_idx, para_idx);
+    }
+
+    /// 문단 하나를 다시 구성한 뒤 조판에 남기는 표시(`recompose_paragraph` 의 뒷부분).
+    pub(crate) fn note_paragraph_recomposed(&mut self, section_idx: usize, para_idx: usize) {
         let unchanged_before = self.typeset_unchanged_before.get(section_idx).copied(); // [hwpx-cowork]
         self.mark_section_dirty(section_idx);
         self.note_typeset_change(section_idx, unchanged_before, para_idx); // [hwpx-cowork]
@@ -4631,8 +4674,7 @@ impl DocumentCore {
                 .default_tab_spacing,
             self.dpi,
         );
-        let para = &self.document.sections[section_idx].paragraphs[para_idx];
-        let composed = compose_paragraph_with_horizontal_shaping(para, &self.styles);
+        let composed = self.compose_noted(section_idx, para_idx);
         let composed_before = self.composed[section_idx].as_ptr() as usize; // [hwpx-cowork]
         self.composed[section_idx].insert(para_idx, composed);
         let unchanged_before = self.typeset_unchanged_before.get(section_idx).copied(); // [hwpx-cowork]
@@ -4890,15 +4932,22 @@ impl DocumentCore {
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
     pub(crate) fn rebuild_derived_state(&mut self) {
         self.snapshot_layouts.clear(); // [hwpx-cowork] 외부 렌더 상태를 새로 구성한 경우 과거 조판의 소유권도 놓는다.
-        self.rebuild_snapshot_derived_state(None, false);
+        self.rebuild_snapshot_derived_state(None, None);
     }
 
     // [hwpx-cowork] 조판 환경이 같은 절대 스냅샷의 확정된 쪽·측정만 복원한다.
-    pub(in crate::document_core) fn rebuild_snapshot_derived_state(&mut self, snapshot: Option<&crate::document_core::SnapshotLayout>, restoring: bool) {
+    pub(in crate::document_core) fn rebuild_snapshot_derived_state(&mut self, snapshot: Option<&crate::document_core::SnapshotLayout>, restored: Option<&[Option<crate::document_core::snapshot_pages::ChangedSpan>]>) {
+        let restoring = restored.is_some();
+        // [hwpx-cowork] 2026-12-28 쪽 나눔이 밀린 채 되돌리면 지난 쪽은 고친 표에 맞춰 조각을 뺀 것이라 옮겨 쓰지 않는다 — 되살아난 표가 마저 짤
+        // 때까지 어느 쪽에도 안 보인다(`piece_fit`·`record_tables` 의 밀린 동안 되돌리기 시험).
+        let settled = !self.typeset_tail_pending();
         self.finish_range_source(); // [hwpx-cowork] 글꼴 환경 등 파생 상태 재구축 때 논리 편집 보존
         // [hwpx-cowork] 2026-12-22 되돌리기: 지난 쪽 목록이 되돌린 원문에도 들어맞으면 보던 쪽부터 짜고 나머지는 미룬다.
         if restoring {
             self.restore_laid_pages();
+            if settled {
+                self.carry_previous_pages(restored.unwrap_or_default()); // [hwpx-cowork] 2026-12-28 문단·개체가 늘거나 준 되돌리기
+            }
             self.clamp_previous_lines();
         }
         let previous = (restoring && self.previous_pages_fit()).then(|| self.measured_sections.iter().map(|section| section.paragraphs).collect::<Vec<_>>());
@@ -5195,6 +5244,7 @@ impl DocumentCore {
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
         // [hwpx-cowork] 2026-12-23 새 구조로 짜는 표: 이 쪽 나눔 동안 정규화와 구역 측정이 같은 측정을 쓴다.
         self.list_memo.begin_pass(layout_environment);
+        self.body_rows_memo.begin_pass(layout_environment); // [hwpx-cowork] 2026-12-28
         let _record_pass = self.record_pass_scope();
         // [#7436] 편집으로 문단이 늘거나 줄면 뒤 번호가 바뀐다. 측정·배치 전에 문서 순서로
         // 번호 문자열을 다시 정해 두 경로가 같은 값을 쓰게 한다.
@@ -5618,7 +5668,8 @@ impl DocumentCore {
                 let typesetter = TypesetEngine::new_with_render_normalization(
                     self.dpi,
                     std::sync::Arc::clone(&self.render_normalization.overlay),
-                ).with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+                ).with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
+                    .with_body_rows_memo(S::UNBOUNDED.then(|| self.shared_body_rows())); // [hwpx-cowork] 2026-12-28
                 // [hwpx-cowork] 2026-11-10 P2: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
                 // 예산을 채웠으면(경찰대학: 표지·차례 구역) 이 구역은 한 쪽만 짜고 멈춘다(step 의 쪽 예산은 최소 1).
                 // 미주를 앞 구역에서 모아 오는 마지막 구역(RenderAll)은 빌린 목록을 작업에 담을 수 없어 한 번에 짠다.

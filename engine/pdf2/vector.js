@@ -174,6 +174,18 @@ export function classify(paths, page) {
     if (!p.subs.length) continue;
     const out = { rules: [], boxes: [], diags: [], shapes: [] };
     let ok = true;
+    // [hwpx-cowork] 2026-12-28 네모 안에 네모를 뚫은 채움(짝홀 규칙 또는 반대로 감은 두 네모) = 속이 빈 테두리 — 둘을 따로 상자로 보면 속까지 칠한 네모가 되어 그림을 덮는다(시험 문서 68쪽 도식 테두리)
+    if (p.fill && p.subs.length === 2) {
+      const [u, v] = p.subs.map(rectOf), turn = s => s.segs.reduce((t, g) => t + g.a[0] * g.b[1] - g.b[0] * g.a[1], 0);
+      if (u && v) {
+        const [o, i] = u.box.x1 - u.box.x0 >= v.box.x1 - v.box.x0 ? [u.box, v.box] : [v.box, u.box];
+        const gaps = [i.x0 - o.x0, i.y0 - o.y0, o.x1 - i.x1, o.y1 - i.y1], wide = Math.max(...gaps);
+        if (Math.min(...gaps) >= -5 && wide > 0 && wide <= 600 && i.x1 - i.x0 > 3 * wide && i.y1 - i.y0 > 3 * wide && (p.even || turn(p.subs[0]) * turn(p.subs[1]) < 0)) {
+          boxes.push({ x0: (o.x0 + i.x0) / 2, y0: (o.y0 + i.y0) / 2, x1: (o.x1 + i.x1) / 2, y1: (o.y1 + i.y1) / 2, fill: null, stroke: p.fill, lw: Math.max(wide, p.stroke ? p.lw : 0, 10), dash: null, radius: 0, round: false, alpha: p.alpha, z: p.z, clip: p.clip, src: p });
+          continue;
+        }
+      }
+    }
     for (const s of p.subs) {
       const r = rectOf(s);
       if (r) {
@@ -236,6 +248,11 @@ export function classify(paths, page) {
         continue;
       }
       ok = false; break;
+    }
+    // [hwpx-cowork] 2026-12-28 오림으로 1/10 넘게 잘린 타원·다각형은 그 모양 개체로 내면 오림 밖까지 보인다 — 오린 그림으로(통계표 소제목 띠의 동심원 그러데이션). vis = 보이는 상자
+    if (ok && p.clip && out.shapes.length) {
+      const c = p.clip, b = p.box, v = { x0: Math.max(b.x0, c.x0), y0: Math.max(b.y0, c.y0), x1: Math.min(b.x1, c.x1), y1: Math.min(b.y1, c.y1) };
+      if ((b.x1 - b.x0) * (b.y1 - b.y0) > 0 && Math.max(0, v.x1 - v.x0) * Math.max(0, v.y1 - v.y0) < 0.9 * (b.x1 - b.x0) * (b.y1 - b.y0)) { if (v.x1 > v.x0 && v.y1 > v.y0) arts.push({ ...p, vis: v }); continue; }
     }
     if (!ok) { arts.push(p); continue; }
     for (const [k, list] of Object.entries(out)) for (const o of list) ({ rules, boxes, diags, shapes })[k].push({ ...o, z: p.z, clip: p.clip, src: p });
@@ -345,9 +362,31 @@ function pathData(p, ox, oy) {
 export function artSvg(paths, box, extra = '') {
   const w = Math.max(1, n(box.x1 - box.x0)), h = Math.max(1, n(box.y1 - box.y0));
   let body = '', defs = '', k = 0;
+  // [hwpx-cowork] 2026-12-28 그러데이션 정의 — 자리 행렬(쪽 HU)을 이 그림의 pt 로
+  const gradDef = g => {
+    const id = 'g' + (k++), m = g.m, t = [m[0] / 100, m[1] / 100, m[2] / 100, m[3] / 100, (m[4] - box.x0) / 100, (m[5] - box.y0) / 100].map(v => +v.toFixed(5)).join(' ');
+    let { p0, p1, r0, r1, stops } = g;
+    if (g.kind === 'radial' && r0 > r1) { [p0, p1, r0, r1] = [p1, p0, r1, r0]; stops = stops.map(([o, c]) => [1 - o, c]).reverse(); }
+    const st = stops.map(([o, c]) => `<stop offset="${+(g.kind === 'radial' && r1 > 0 ? (r0 + (r1 - r0) * o) / r1 : o).toFixed(4)}" stop-color="${c}"/>`).join('');
+    defs += g.kind === 'radial'
+      ? `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${p1[0]}" cy="${p1[1]}" r="${r1}" fx="${p0[0]}" fy="${p0[1]}" gradientTransform="matrix(${t})">${st}</radialGradient>`
+      : `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${p0[0]}" y1="${p0[1]}" x2="${p1[0]}" y2="${p1[1]}" gradientTransform="matrix(${t})">${st}</linearGradient>`;
+    return `url(#${id})`;
+  };
+  const rectAt = b => `x="${n(b.x0 - box.x0)}" y="${n(b.y0 - box.y0)}" width="${n(b.x1 - b.x0)}" height="${n(b.y1 - b.y0)}"`;
   for (const p of [...paths].sort((a, b) => a.z - b.z)) {
-    if (!p.subs.length) continue;
-    const fill = p.fill || (p.pattern ? '#DDDDDD' : 'none');
+    const wrap = s => {                                                      // 네모가 아닌 오림 모양(그러데이션·디자인 쪽 그림만)
+      if (p.clipSubs && (p.grad || p.clipOn)) for (const c of p.clipSubs) { const id = 'c' + (k++); defs += `<clipPath id="${id}"><path d="${pathData(c, box.x0, box.y0)}"${c.even ? ' clip-rule="evenodd"' : ''}/></clipPath>`; s = `<g clip-path="url(#${id})">${s}</g>`; }
+      return s;
+    };
+    if (!p.subs.length) {
+      if (!p.grad) continue;
+      let at = '';
+      if (p.grad.mask) { const id = 'm' + (k++), f = gradDef(p.grad.mask); defs += `<mask id="${id}" maskUnits="userSpaceOnUse" ${rectAt(p.box)}><rect ${rectAt(p.box)} fill="${f}"/></mask>`; at = ` mask="url(#${id})"`; }
+      body += wrap(`<rect ${rectAt(p.box)} fill="${gradDef(p.grad)}"${p.alpha < 1 ? ` opacity="${+p.alpha.toFixed(3)}"` : ''}${at}/>`);
+      continue;
+    }
+    const fill = p.grad ? gradDef(p.grad) : p.fill || (p.pattern ? '#DDDDDD' : 'none');
     const stroke = p.stroke ? ` stroke="${p.stroke}" stroke-width="${Math.max(0.1, n(p.lw))}"${p.dash ? ` stroke-dasharray="${p.dash.map(n).join(' ')}"` : ''}` : '';
     const op = p.alpha < 1 ? ` opacity="${+p.alpha.toFixed(3)}"` : '';
     let clip = '';
@@ -356,7 +395,7 @@ export function artSvg(paths, box, extra = '') {
       defs += `<clipPath id="${id}"><rect x="${n(p.clip.x0 - box.x0)}" y="${n(p.clip.y0 - box.y0)}" width="${n(p.clip.x1 - p.clip.x0)}" height="${n(p.clip.y1 - p.clip.y0)}"/></clipPath>`;
       clip = ` clip-path="url(#${id})"`;
     }
-    body += `<path d="${pathData(p, box.x0, box.y0)}" fill="${fill}"${p.even ? ' fill-rule="evenodd"' : ''}${stroke}${op}${clip}/>`;
+    body += wrap(`<path d="${pathData(p, box.x0, box.y0)}" fill="${fill}"${p.even ? ' fill-rule="evenodd"' : ''}${stroke}${op}${clip}/>`);
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${defs ? `<defs>${defs}</defs>` : ''}${body}${extra}</svg>`;
 }

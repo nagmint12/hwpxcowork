@@ -146,7 +146,8 @@ impl DocumentCore {
             Err(never) => match never {},
         };
         let engine = TypesetEngine::new_with_render_normalization(self.dpi, self.render_normalization.overlay.clone())
-            .with_section_column_spacing_hu(spacing);
+            .with_section_column_spacing_hu(spacing)
+            .with_body_rows_memo(Some(self.shared_body_rows())); // [hwpx-cowork] 2026-12-28
         let breaks = Default::default();
         let input = SectionTypesetInput {
             paragraphs,

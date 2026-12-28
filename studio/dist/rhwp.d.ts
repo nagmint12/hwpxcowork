@@ -1428,6 +1428,11 @@ export class HwpDocument {
     getNativeOtfFontRequests(): string;
     getNativePuaFontRequests(): string;
     /**
+     * 본문 문단 하나의 1단 중첩 문단을 한 번에 — 차례와 값은 `web/refmap.js` 의 `rhwpNestedList` 와 같다.
+     * JSON `[[컨트롤, 칸, 칸 문단, 종류(0 칸·1 캡션·2 글상자/그림 캡션), 표 순번, 행, 열, 행 병합, 열 병합, 글], …]`.
+     */
+    getNestedParagraphTexts(section_idx: number, para_idx: number): string;
+    /**
      * 각주/미주 편집 모드 진입 대상 조회
      */
     getNoteEditInfo(section_idx: number, para_idx: number, control_idx: number): string;
@@ -1658,6 +1663,10 @@ export class HwpDocument {
      * 문단의 글자 수(char 개수)를 반환한다.
      */
     getParagraphLength(section_idx: number, para_idx: number): number;
+    /**
+     * 구역의 본문 문단마다 글·표 구조·칸 글의 지문(문단 차례). 지문이 같으면 플러그인이 읽는 값이 모두 같다.
+     */
+    getParagraphTextStamps(section_idx: number): Float64Array;
     /**
      * 가져온 PDF의 원본 쪽/출력 구역 대응·경고·임시 문단 정책을 JSON으로 반환한다.
      * 편집 후 현재 쪽수가 아닌 가져오기 시점의 진단이다. 다른 형식은 `null`이다.
@@ -2521,6 +2530,10 @@ export class HwpDocument {
      */
     offerLayoutPackage(_package: Uint8Array): boolean;
     /**
+     * [hwpx-cowork] 2026-12-28 남은 일이 뒤쪽 조판뿐인가(밀린 쪽 나눔을 그 자리에서 끝낼 것이 없다).
+     */
+    onlyTypesetTailPending(): boolean;
+    /**
      * [hwpx-cowork] 첫 쪽 미리보기. 진행 중에는 편집/저장 전에 완료 장벽이 필요하다.
      */
     static openProgressive(data: Uint8Array, first_pages: number): HwpDocument;
@@ -2534,6 +2547,10 @@ export class HwpDocument {
      * 암호화되지 않은 일반 문서에 비밀번호를 전달해도 정상 로드된다.
      */
     static openWithPassword(data: Uint8Array, password: string): HwpDocument;
+    /**
+     * [hwpx-cowork] 2026-12-28 쪽 배치 없이 읽기만 하는 열기(붙일 조각 알아보기·용지 바꿔 내보내기). 쪽·캐럿 조회에는 쓰지 않는다.
+     */
+    static openWithoutLayout(data: Uint8Array): HwpDocument;
     /**
      * 일반 FontFace 전용 기본 윤곽 사본. 원본·컬러 자원·문서 상태는 변경하지 않는다.
      */
@@ -4032,6 +4049,7 @@ export interface InitOutput {
     readonly hwpdocument_getMetafileFontRequests: (a: number) => [number, number, number, number];
     readonly hwpdocument_getNativeOtfFontRequests: (a: number) => [number, number, number, number];
     readonly hwpdocument_getNativePuaFontRequests: (a: number) => [number, number, number, number];
+    readonly hwpdocument_getNestedParagraphTexts: (a: number, b: number, c: number) => [number, number];
     readonly hwpdocument_getNoteEditInfo: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_getNoteEquationProperties: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_getNumberingDetail: (a: number, b: number) => [number, number, number, number];
@@ -4088,6 +4106,7 @@ export interface InitOutput {
     readonly hwpdocument_getParagraphBreak: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_getParagraphCount: (a: number, b: number) => [number, number, number];
     readonly hwpdocument_getParagraphLength: (a: number, b: number, c: number) => [number, number, number];
+    readonly hwpdocument_getParagraphTextStamps: (a: number, b: number) => [number, number];
     readonly hwpdocument_getPdfImportDiagnostics: (a: number) => [number, number];
     readonly hwpdocument_getPdfImportPolicy: () => [number, number];
     readonly hwpdocument_getPdfImportPolicyWithOptions: (a: any) => [number, number, number, number];
@@ -4246,8 +4265,10 @@ export interface InitOutput {
     readonly hwpdocument_navigateNextEditable: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly hwpdocument_new: (a: number, b: number) => [number, number, number];
     readonly hwpdocument_offerLayoutPackage: (a: number, b: number, c: number) => number;
+    readonly hwpdocument_onlyTypesetTailPending: (a: number) => number;
     readonly hwpdocument_openProgressive: (a: number, b: number, c: number) => [number, number, number];
     readonly hwpdocument_openWithPassword: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly hwpdocument_openWithoutLayout: (a: number, b: number) => [number, number, number];
     readonly hwpdocument_ordinaryTextFontProgram: (a: number, b: number, c: number, d: number) => [number, number];
     readonly hwpdocument_pageCount: (a: number) => number;
     readonly hwpdocument_pageHasFootnoteFootholds: (a: number, b: number) => number;

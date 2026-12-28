@@ -329,7 +329,7 @@ impl DocumentCore {
         // 문단 모양 변경 직후에는 새 id가 이전 rebuild의 styles에 없을 수 있다.
         // 머리말/꼬리말과 셀의 재조판처럼 현재 doc_info에서 해석한 같은 스타일로
         // 줄 폭과 들여쓰기 플래그를 만든다.
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
 
         // 문단 여백 적용
         let para_shape_id = match self.get_footnote_paragraph_ref(

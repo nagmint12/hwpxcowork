@@ -104,7 +104,7 @@ export async function exchangeBrowserSession(rawToken, config = state.config) {
   return { mode: data?.mode || 'session', token: data?.token || clean, expiresAt: parseSessionExpiresAt(data?.expiresAt) };
 }
 
-export async function api(path, { method = 'GET', body, raw, headers = {}, signal, keepalive } = {}) {
+export async function api(path, { method = 'GET', body, raw, headers = {}, signal, keepalive, onHeaders } = {}) {
   const h = { Authorization: `Bearer ${state.token}`, ...(PAGES_HOST ? { [PAGES_HOST_HEADER]: 'github-pages' } : {}), ...headers };
   if (body !== undefined && !raw) { h['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
   if (raw) h['Content-Type'] = h['Content-Type'] || 'application/octet-stream';
@@ -117,6 +117,7 @@ export async function api(path, { method = 'GET', body, raw, headers = {}, signa
     }
     throw Object.assign(new Error((data && data.message) || `${r.status}`), { code: data && data.error, status: r.status, data });
   }
+  onHeaders?.(r.headers);   // [hwpx-cowork] 2026-12-28 성공한 응답의 머리글(문단 목록의 X-Doc-Version — web/store.js)
   return data;
 }
 

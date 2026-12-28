@@ -592,13 +592,16 @@ export function rotatedLines(chars) {
   const groups = new Map();
   for (const c of chars) {
     if (c.space || c.size < 150) continue;
-    const a = angleOf(c.dir);
-    if (!a) continue;
+    let a = angleOf(c.dir), slant = false;
+    if (a === 0) continue;
+    // [hwpx-cowork] 2026-12-28 90° 단위가 아닌 비스듬한 글(카드뉴스 표지 제목 10.5°)도 버리지 않는다 — 기울기는 0.5° 단위로 묶고 글맵시로 낸다
+    if (a == null) { a = ((Math.round(Math.atan2(c.dir[1], c.dir[0]) * 360 / Math.PI) / 2) % 360 + 360) % 360; slant = true; }
     // 글 방향 축의 자리(u)와 그 직교 축의 자리(v)
     const u = c.x * c.dir[0] + c.y * c.dir[1], v = -c.x * c.dir[1] + c.y * c.dir[0];
-    const key = a + '|' + Math.round(v / 30);
+    let key = a + '|' + Math.round(v / 30);
+    if (slant) key = [...groups.keys()].find(q => q.startsWith(`s${a}|`) && Math.abs(groups.get(q)[0].v - v) < 0.3 * c.size) || `s${a}|${v}`;
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ ...c, u, v, a });
+    groups.get(key).push({ ...c, u, v, a, slant });
   }
   const out = [];
   for (const g of groups.values()) {
@@ -607,7 +610,7 @@ export function rotatedLines(chars) {
     for (const c of g) {
       const gap = cur ? c.u - cur.end : 0;
       if (!cur || gap > 1.2 * c.size || cur.font !== c.font || cur.color !== c.color) {
-        cur = { angle: c.a, text: '', font: c.font, size: snapSize(c.size), color: c.color, bold: c.bold, dir: c.dir, start: c.u, end: c.u + c.w, v: c.v, pts: [] };
+        cur = { angle: c.a, ...(c.slant ? { slant: true, alpha: c.alpha ?? 1 } : {}), text: '', font: c.font, size: snapSize(c.size), color: c.color, bold: c.bold, dir: c.dir, start: c.u, end: c.u + c.w, v: c.v, pts: [] };
         out.push(cur);
       } else if (gap > 0.15 * c.size) cur.text += ' ';
       cur.text += c.c;

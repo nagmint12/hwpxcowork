@@ -104,6 +104,21 @@ interface NestedMap {
   /** 표 격자(표 수·표마다 행x열)가 기준과 다르거나 줄이 밀린 표가 있다 — 그 표의 칸은 짝짓지 않았다(draft() 는 이 문단을 바꾼 문단으로 낸다) */
   structure: boolean;
 }
+/**
+ * [hwpx-cowork] 2026-12-28 마지막으로 모두 읽은 결과. stamps = 그때 엔진이 준 문단 지문(글·표 구조·칸 글 — getParagraphTextStamps, 없는 엔진이면
+ * null). 다시 읽을 때 지문이 같은 문단은 이 값을 그대로 쓴다. 글 편집으로 한 문단만 다시 읽었으면 그 자리 지문을 NaN 으로 둔다(어느 값과도 같지 않다).
+ */
+interface ScanMemo {
+  cur: CurBody[][]; stamps: Array<Float64Array | null>;
+  /** 이 읽기로 만든 짝과 그때의 기준, 그 짝으로 낸 draft() — 문단이 하나도 바뀌지 않았으면(서식 명령 등) 그대로 다시 쓴다 */
+  bodies: BaseBody[][] | null; plans: SecPlan[]; draft: DraftOut | null;
+}
+/** 문단 지문·중첩 글을 한 번에 주는 엔진 함수(getParagraphTextStamps·getNestedParagraphTexts). 없는 엔진(옛 판)에서는 문단마다 읽는다 */
+interface BulkText {
+  getParagraphTextStamps?: (sec: number) => Float64Array;
+  getNestedParagraphTexts?: (sec: number, para: number) => string;
+}
+type NestedRow = [ci: number, cell: number, cpara: number, kind: 0 | 1 | 2, tableOrd: number, row: number, col: number, rowSpan: number, colSpan: number, text: string];
 /** 표 격자 재기용 칸 모양(표 순번·행·열·병합) */
 interface CellShape { ord: number; row?: number | null; col?: number | null; rowSpan?: number | null; colSpan?: number | null }
 /**
@@ -163,6 +178,14 @@ export class Alignment {
   private textDirty = new Map<string, CurPara>();
   private plans: SecPlan[] = [];
   private nested = new Map<string, NestedMap>();
+  /** [hwpx-cowork] 2026-12-28 마지막으로 모두 읽은 결과(문서가 바뀌어도 남는다 — 바뀐 문단만 다시 읽는다) */
+  private memo: ScanMemo | null = null;
+  /** 문단 지문 → 그 문단의 중첩 목록(읽은 자리와 함께). 항목은 고치지 않는다(글 편집은 새 목록을 만든다) */
+  private nestedByStamp = new Map<number, { sec: number; para: number; items: RhItem[] }>();
+  /** 기준 본문 문단 → 앞서 만든 칸 짝(그때의 편집기 문단 자리·지문). 기준을 바꾸면 본문 객체가 새것이라 저절로 버려진다 */
+  private nestedKept = new WeakMap<BaseBody, { stamp: number; sec: number; para: number; map: NestedMap }>();
+  /** 기준 본문 문단 → 그 문단이 직접 품은 중첩 문단(같은 배열이어야 pairNested 의 기준 쪽 기억이 이어진다) */
+  private nestedBase = new WeakMap<BaseBody, EngineParagraph[]>();
   private offs = new Map<string, { bt: string; ct: string; map: OffMap | null }>();
   /** draft() 결과 — 문서·기준이 바뀌기 전까지(invalidate) 다시 쓴다(강조 그리기와 'draft' 이벤트가 같이 쓴다) */
   private draftMemo: DraftOut | null = null;
@@ -280,6 +303,7 @@ export class Alignment {
         cur = null; incremental = false;
       } else {
         const read = new Set<string>();
+        for (const p of dirty) this.forgetStamp(p.sec, p.para); // [hwpx-cowork] 2026-12-28 글이 바뀐 문단의 지문은 낡았다
         const touched = new Map<string, NestedMap>();
         for (const p of dirty) {
           if (!cur[p.sec]?.[p.para]) { cur = null; incremental = false; break; }
@@ -288,13 +312,16 @@ export class Alignment {
             for (const [key, nm] of this.nested) {
               const [sec, , para] = key.split(':').map(Number);
               if (sec !== p.sec || para !== p.para) continue;
-              const it = nm.items.find((r) => r.pos.controlIdx === p.cell!.ci && r.pos.cellIdx === p.cell!.cell && r.pos.cellParaIdx === p.cell!.cpara);
-              if (!it) { this.nested.delete(key); touched.delete(key); continue; }
+              const at = nm.items.findIndex((r) => r.pos.controlIdx === p.cell!.ci && r.pos.cellIdx === p.cell!.cell && r.pos.cellParaIdx === p.cell!.cpara);
+              if (at < 0) { this.nested.delete(key); touched.delete(key); continue; }
               try {
                 const len = w.getCellParagraphLength(p.sec, p.para, p.cell.ci, p.cell.cell, p.cell.cpara);
-                it.text = len > 0 ? w.getTextInCell(p.sec, p.para, p.cell.ci, p.cell.cell, p.cell.cpara, 0, len) : '';
+                const text = len > 0 ? w.getTextInCell(p.sec, p.para, p.cell.ci, p.cell.cell, p.cell.cpara, 0, len) : '';
                 this.stats.cellTextReads++;
-                touched.set(key, nm);
+                // [hwpx-cowork] 2026-12-28 목록은 지문별 기억(nestedByStamp)과 나눠 쓴다 — 제자리에서 고치지 않고 그 항목만 바꾼 새 목록을 둔다.
+                const items = nm.items.slice(); items[at] = { ...nm.items[at], text };
+                const next = { ...nm, items };
+                this.nested.set(key, next); touched.set(key, next);
               } catch { this.nested.delete(key); touched.delete(key); }
             }
           } else {
@@ -310,10 +337,22 @@ export class Alignment {
         for (const [key, nm] of touched) this.nested.set(key, this.makeNestedMap(nm.base, nm.items));
       }
     }
-    if (!cur) cur = this.scan(w);
+    if (!cur) {
+      const last = this.memo; const next = this.scan(w, last);
+      cur = next.cur;
+      // [hwpx-cowork] 2026-12-28 문단이 하나도 바뀌지 않았으면(글자·문단 모양 명령 등) 짝과 내 수정 목록도 그대로다.
+      if (next.same && last!.bodies === this.bodies && this.hasBase) {
+        this.memo = { ...last!, cur, stamps: next.stamps };
+        this.cur = cur; this.plans = last!.plans; this.textDirty.clear(); this.draftMemo = last!.draft;
+        this.nested.clear(); this.offs.clear();
+        this.stats.scans++; this.stats.lastScanMs = performance.now() - t0;
+        return true;
+      }
+      this.memo = { cur, stamps: next.stamps, bodies: null, plans: [], draft: null };
+    }
     // 칸 글만 바뀌면 본문 정렬의 입력(text/kind/sig)은 동일하다. 수백·수천 문단의 planBody도 반복하지 않는다.
     if (incremental && !bodyChanged) {
-      this.textDirty.clear(); this.draftMemo = null;
+      this.textDirty.clear(); this.draftMemo = null; if (this.memo) this.memo.draft = null;
       this.stats.textRefreshes++; this.stats.lastTextRefreshMs = performance.now() - t0;
       return true;
     }
@@ -330,6 +369,7 @@ export class Alignment {
       plans[s] = { b2c, c2b, plan: plan as SecPlan['plan'] };
     }
     this.cur = cur; this.plans = plans; this.textDirty.clear(); this.draftMemo = null;
+    if (this.memo) { this.memo.bodies = this.hasBase ? this.bodies : null; this.memo.plans = plans; this.memo.draft = null; }
     if (!incremental) { this.nested.clear(); this.offs.clear(); }
     Object.assign(this.stats, { basePara, curPara, paired, sigDiff });
     if (incremental) { this.stats.textRefreshes++; this.stats.lastTextRefreshMs = performance.now() - t0; }
@@ -337,15 +377,45 @@ export class Alignment {
     return true;
   }
 
-  private scan(w: WasmBridge): CurBody[][] {
-    const out: CurBody[][] = [];
+  /**
+   * 본문을 모두 읽는다. [hwpx-cowork] 2026-12-28 엔진이 문단 지문을 주면 지문이 앞서 읽은 것과 다른 문단만 읽는다 — 종전에는 문단 하나를
+   * 고쳐도 9,497문단을 모두 읽었다. 지문은 부를 때마다 지금 문서에서 구하므로 붙여넣기·되돌리기·표 구조·원격 반영에서도 모두 읽은 것과 같다.
+   * same = 문단 수와 모든 문단이 앞서 읽은 것과 같다.
+   */
+  private scan(w: WasmBridge, last: ScanMemo | null): { cur: CurBody[][]; stamps: Array<Float64Array | null>; same: boolean } {
+    const cur: CurBody[][] = []; const stamps: Array<Float64Array | null> = [];
     const secN = w.getSectionCount();
+    const doc = bulkText(w); const live = new Set<number>();
+    let same = !!last && last.cur.length === secN;
     for (let s = 0; s < secN; s++) {
       const n = w.getParagraphCount(s); const list: CurBody[] = new Array(n);
-      for (let i = 0; i < n; i++) list[i] = this.readBody(w, s, i);
-      out[s] = list;
+      let now: Float64Array | null = null;
+      try { now = doc?.getParagraphTextStamps?.(s) ?? null; } catch { now = null; }
+      if (now && now.length !== n) now = null;
+      const was = (now && last?.stamps[s]) || null; const old = last?.cur[s] ?? [];
+      let head = 0; let tail = 0;
+      if (now && was) {
+        const m = Math.min(n, was.length);
+        while (head < m && now[head] === was[head]) { list[head] = old[head]; head++; }
+        while (tail < m - head && now[n - 1 - tail] === was[was.length - 1 - tail]) { list[n - 1 - tail] = old[was.length - 1 - tail]; tail++; }
+      }
+      if (!now || !was || was.length !== n || head !== n) same = false;
+      if (head + tail < n) {
+        // 앞뒤로 같은 부분을 뺀 가운데: 자리만 옮긴 문단은 지문으로 찾아 다시 쓴다
+        const moved = new Map<number, CurBody>();
+        if (was) for (let i = head; i < was.length - tail; i++) moved.set(was[i], old[i]);
+        for (let i = head; i < n - tail; i++) list[i] = (now && moved.get(now[i])) || this.readBody(w, s, i);
+      }
+      if (now) for (const x of now) live.add(x);
+      cur[s] = list; stamps[s] = now;
     }
-    return out;
+    for (const x of this.nestedByStamp.keys()) if (!live.has(x)) this.nestedByStamp.delete(x);
+    return { cur, stamps, same };
+  }
+
+  private forgetStamp(sec: number, para: number): void {
+    const list = this.memo?.stamps[sec];
+    if (list && para < list.length) list[para] = NaN;
   }
 
   private readBody(w: WasmBridge, s: number, i: number): CurBody {
@@ -519,6 +589,7 @@ export class Alignment {
     const state = { changed: [] as string[], inserted: [] as Array<{ afterRef: string | null; text: string }>, deleted: [] as string[] };
     const marks = { changed: [] as CurPara[], inserted: [] as CurPara[], deleted: [] as Array<{ sec: number; after: number }> };
     if (!this.ensure() || !this.hasBase) return { state, marks };
+    if (this.draftMemo) return this.draftMemo; // 다시 읽어 보니 바뀐 문단이 없었다(ensure 가 앞 결과를 되살린다)
     const t0 = performance.now();
     let gridChanged = 0;
     for (let s = 0; s < this.plans.length; s++) {
@@ -566,6 +637,7 @@ export class Alignment {
     this.stats.gridChanged = gridChanged;
     const out = { state, marks };
     this.draftMemo = out;
+    if (this.memo && this.memo.plans === this.plans) this.memo.draft = out;
     return out;
   }
 
@@ -784,15 +856,35 @@ export class Alignment {
     const hit = this.nested.get(key);
     if (hit) return hit;
     const b = this.bodies[sec][bi];
-    const base = b.nested.filter((n) => n.parent === b.ref);
+    let base = this.nestedBase.get(b);
+    if (!base) this.nestedBase.set(b, (base = b.nested.filter((n) => n.parent === b.ref)));
+    // [hwpx-cowork] 2026-12-28 문단 지문이 앞서 짝지은 때와 같으면 칸을 다시 읽지도 짝짓지도 않는다.
+    const stamp = this.memo && this.memo.cur === this.cur ? this.memo.stamps[sec]?.[cj] ?? NaN : NaN;
+    const kept = this.nestedKept.get(b);
+    if (kept && kept.stamp === stamp) {
+      const map = kept.sec === sec && kept.para === cj ? kept.map : { ...kept.map, items: movedItems(kept.map.items, sec, cj) };
+      this.nested.set(key, map);
+      if (map !== kept.map) this.nestedKept.set(b, { stamp, sec, para: cj, map });
+      return map;
+    }
     const w = this.wasm();
     let items: RhItem[] = [];
     // 기준에 중첩 문단이 있거나 지금 문단에 표가 있으면 읽는다(지금만 표가 있으면 표를 넣은 것 — 격자가 바뀜)
-    if (w && (base.length || this.cur?.[sec]?.[cj]?.sig)) { try { items = rhwpNestedList(w, sec, cj) as unknown as RhItem[]; } catch { items = []; } }
+    if (w && (base.length || this.cur?.[sec]?.[cj]?.sig)) { try { items = this.nestedItems(w, sec, cj, stamp); } catch { items = []; } }
     const nm = this.makeNestedMap(base, items);
     this.nested.set(key, nm);
+    if (!Number.isNaN(stamp)) this.nestedKept.set(b, { stamp, sec, para: cj, map: nm });
     this.stats.nestedBuilt++;
     return nm;
+  }
+
+  /** 편집기 문단의 중첩 목록 — 지문이 같은 문단을 읽은 적이 있으면 그것, 아니면 엔진에서 읽는다 */
+  private nestedItems(w: WasmBridge, sec: number, para: number, stamp: number): RhItem[] {
+    const hit = this.nestedByStamp.get(stamp);
+    if (hit) return hit.sec === sec && hit.para === para ? hit.items : movedItems(hit.items, sec, para);
+    const items = readNested(w, sec, para);
+    if (!Number.isNaN(stamp)) this.nestedByStamp.set(stamp, { sec, para, items });
+    return items;
   }
 
   private makeNestedMap(base: EngineParagraph[], items: RhItem[]): NestedMap {
@@ -1034,6 +1126,27 @@ function uniqueLines(cells: CellText[], axis: 'row' | 'col'): Map<string, number
 }
 
 /** 표가 아닌 컨트롤이 '개체'(그림·도형·글상자)인가 — 구역·단 정의·책갈피 같은 표식은 아니다 */
+/** [hwpx-cowork] 2026-12-28 한 번에 읽는 엔진 함수(없으면 null — 시험 대역·옛 엔진) */
+function bulkText(w: WasmBridge): BulkText | null {
+  try { return (w.borrowDocumentHandle?.() as unknown as BulkText | null) ?? null; } catch { return null; }
+}
+
+/**
+ * rhwpNestedList 와 같은 목록을 엔진 한 번으로 읽는다(칸마다 네 번 부르던 것 — 1,001쪽 표의 칸 18,000개에서 0.6초). 함수가 없는 엔진은 종전대로.
+ */
+export function readNested(w: WasmBridge, sec: number, para: number): RhItem[] {
+  const json = bulkText(w)?.getNestedParagraphTexts?.(sec, para);
+  if (typeof json !== 'string') return rhwpNestedList(w, sec, para) as unknown as RhItem[];
+  return (JSON.parse(json) as NestedRow[]).map(([ci, cell, cpara, kind, tableOrd, row, col, rowSpan, colSpan, text]) => {
+    const pos = { sec, parentPara: para, controlIdx: ci, cellIdx: cell, cellParaIdx: cpara, cellPath: [{ controlIndex: ci, cellIndex: cell, cellParaIndex: cpara }] };
+    if (kind === 0) return { pos, text, kind: 'cell', tableOrd, row, col, rowSpan, colSpan };
+    return kind === 1 ? { pos, text, kind: 'caption', tableOrd } : { pos, text, kind: 'shape' };
+  });
+}
+
+/** 같은 내용의 문단이 다른 자리에 있다 — 본문 자리만 바꾼 목록 */
+const movedItems = (items: RhItem[], sec: number, para: number): RhItem[] => items.map((it) => ({ ...it, pos: { ...it.pos, sec, parentPara: para } }));
+
 function isObjectControl(w: WasmBridge, s: number, i: number, ci: number): boolean {
   try { w.getPictureProperties(s, i, ci); return true; } catch { /* 그림 아님 */ }
   try { w.getShapeProperties(s, i, ci); return true; } catch { /* 도형 아님 */ }

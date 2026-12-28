@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod glyph_evidence;
+
 // [hwpx-cowork] upstream v0.9.2 #9772: 마지막으로 낸 캔버스 글자 폭 요청 표 번호(프로세스 전체, 늘기만 한다).
 static LAST_CANVAS_METRIC_TICKET: AtomicU64 = AtomicU64::new(0);
 
@@ -64,7 +66,85 @@ type OwnRequests = std::sync::Arc<Vec<(CanvasMetricRequest, TextStyle)>>;
 /// 내용 지문으로 기억한다(`renderer::layout_memo`). 열쇠를 만들 수 없는 문단(개체·누름틀)은 늘 새로 계산한다.
 /// 요청은 보충 측정값을 읽지 않으므로(`supplemental_metrics = None`) 측정값이 바뀌어도 남긴다.
 /// 스타일 값·실제 글꼴 문맥이 바뀌면 문서가 비운다(`invalidate_layout_memos`).
-pub(crate) type MetricRequestMemo = crate::renderer::layout_memo::ContentMemo<OwnRequests>;
+/// 2026-12-28: 문단별 기억에 '글자 모양 + 글자'의 답(`glyph_evidence`)과 내장 글꼴 요청(`native_pua_fonts`)을 더했다 —
+/// 셋 다 스타일 값에서만 나오므로 같은 때에 비운다.
+#[derive(Debug, Default)]
+pub(crate) struct MetricRequestMemo {
+    paragraphs: crate::renderer::layout_memo::ContentMemo<OwnRequests>,
+    glyphs: Derived<glyph_evidence::GlyphEvidence>,
+    pub(super) native_otf: Derived<super::native_pua_fonts::NativeOtfRequests>,
+}
+
+/// 잠금 하나로 지키는 파생값(다른 스레드가 멈췄어도 이어 쓴다 — `ContentMemo` 와 같다).
+#[derive(Default)]
+pub(super) struct Derived<T>(std::sync::Mutex<T>);
+
+impl<T> Derived<T> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl<T> std::fmt::Debug for Derived<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Derived")
+    }
+}
+
+impl MetricRequestMemo {
+    /// 글자 모양 번호가 가리키는 값이 바뀜 — 모두 버린다.
+    pub(crate) fn invalidate(&self) {
+        self.paragraphs.invalidate();
+        self.glyphs.lock().clear();
+        *self.native_otf.lock() = Default::default();
+    }
+
+    fn sync_environment(&self, environment: u64, section_tab: u64) {
+        self.paragraphs.sync_environment(environment);
+        self.glyphs.lock().sync((environment, section_tab));
+    }
+
+    /// 적중에는 문단을 구성하지 않고 '요청 없음'으로 끝낸 것도 센다.
+    pub(crate) fn stats(&self) -> crate::renderer::layout_memo::MemoStats {
+        let mut stats = self.paragraphs.stats();
+        stats.hits += self.glyphs.lock().skipped;
+        stats
+    }
+
+    pub(crate) fn set_verify(&self, enabled: bool) {
+        self.paragraphs.set_verify(enabled);
+    }
+
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.paragraphs.set_enabled(enabled);
+        self.invalidate();
+    }
+
+    /// 새로 계산하지 않고 기억을 그대로 믿는가(끄거나 검증하는 동안은 아니다).
+    pub(super) fn trusted(&self) -> bool {
+        self.paragraphs.enabled() && !self.paragraphs.verify_enabled()
+    }
+}
+
+/// 글자 하나의 요청. 내보내기 전에 답을 받을 때와 같은 스타일·글자·글꼴 계약으로 확인한다.
+fn request_for(
+    style: &TextStyle,
+    cluster: &str,
+) -> Result<(CanvasMetricRequest, TextStyle), MetricError> {
+    let font = CanvasTextFont::for_positioned_text(style, 0.0)
+        .descriptor()
+        .to_owned();
+    let metric =
+        SupplementalMetric::from_canvas_measurement(style, cluster, &font, font.clone(), 0.0)?;
+    Ok((
+        CanvasMetricRequest {
+            key: metric.request_key(),
+            cluster: cluster.into(),
+            font,
+        },
+        style.clone(),
+    ))
+}
 
 const KIND_METRIC_REQUESTS: u8 = 5;
 
@@ -106,6 +186,17 @@ impl Collector<'_> {
                 {
                     continue;
                 }
+                // [hwpx-cowork] 2026-12-28 앞뒤 글자를 보지 않는 런은 '글자 모양 + 글자'의 기억에서 찾는다.
+                if let Some(memo) = self.memo.as_deref().filter(|memo| memo.trusted()) {
+                    if memo.glyphs.lock().requests_of(
+                        &run,
+                        &self.core.styles,
+                        &mut seen,
+                        &mut requests,
+                    )? {
+                        continue;
+                    }
+                }
                 let mut style = run.text_style(&self.core.styles);
                 style.supplemental_metrics = None;
                 let decisions = trace_char_width_decisions(&run.text, &style);
@@ -124,29 +215,10 @@ impl Collector<'_> {
                     {
                         continue;
                     }
-                    let font = CanvasTextFont::for_positioned_text(&style, 0.0)
-                        .descriptor()
-                        .to_owned();
-                    // Validate the same style/scalar/descriptor contract before exposing a request.
-                    let metric = SupplementalMetric::from_canvas_measurement(
-                        &style,
-                        cluster,
-                        &font,
-                        font.clone(),
-                        0.0,
-                    )?;
-                    let key = metric.request_key();
-                    if !seen.insert(key.clone()) {
-                        continue;
+                    let request = request_for(&style, cluster)?;
+                    if seen.insert(request.0.key.clone()) {
+                        requests.push(request);
                     }
-                    requests.push((
-                        CanvasMetricRequest {
-                            key,
-                            cluster: cluster.into(),
-                            font,
-                        },
-                        style.clone(),
-                    ));
                 }
             }
         }
@@ -159,6 +231,17 @@ impl Collector<'_> {
         let Some(memo) = self.memo.as_deref() else {
             return self.own_requests(para);
         };
+        // [hwpx-cowork] 2026-12-28 모든 글자가 '요청 없음'으로 확인된 문단은 지문도 구성도 필요 없다.
+        if memo.paragraphs.enabled() && memo.glyphs.lock().asks_nothing(para, &self.core.styles) {
+            if memo.trusted() {
+                return Ok(OwnRequests::default());
+            }
+            let fresh = self.own_requests(para)?;
+            memo.paragraphs.record_verify(fresh.is_empty(), || {
+                format!("metric requests skipped: {:?}", para.text.chars().take(24).collect::<String>())
+            });
+            return Ok(fresh);
+        }
         // 요청은 문단 내용(글·글자 모양·줄이 시작하는 자리)과 스타일에서 나온다. 구역 기본 탭 폭은 글자 스타일에 실릴 수 있어 함께 넣는다.
         // 정렬·문단 스타일만 바뀐 문단은 같은 요청을 다시 쓴다(`FingerprintScope::MetricRequests`).
         let key = paragraph_fingerprint(para, FingerprintScope::MetricRequests).map(|content| {
@@ -171,7 +254,7 @@ impl Collector<'_> {
                 flags: 0,
             }
         });
-        memo.get_or_compute(
+        memo.paragraphs.get_or_compute(
             key,
             |requests| Some(own_requests_bytes(requests)),
             |found, fresh| format!("{found:?}") == format!("{fresh:?}"),
@@ -286,7 +369,7 @@ impl DocumentCore {
             return None;
         }
         self.metric_request_memo
-            .sync_environment(self.font_environment_stamp());
+            .sync_environment(self.font_environment_stamp(), self.styles.section_tab_key());
         Some(std::sync::Arc::clone(&self.metric_request_memo))
     }
 

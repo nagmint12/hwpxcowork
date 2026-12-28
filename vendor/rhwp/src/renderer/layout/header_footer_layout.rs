@@ -738,7 +738,7 @@ impl LayoutEngine {
         };
         let tables = crate::renderer::inline_flow::object_rows::table_boxes((para_index, para), styles, &measured, self.dpi);
         let site = crate::renderer::inline_flow::record_rows::RowsSite {
-            column: area, exclusions: &[], anchor: None, line_grid: 0, stored: false, tables: &tables, dpi: self.dpi,
+            column: area, exclusions: &[], anchor: None, line_grid: 0, stored: false, tables: &tables, dpi: self.dpi, memo: None,
         };
         let mut plan = crate::renderer::inline_flow::record_rows::plan(para, styles, &frame, &site, &crate::storage::Unbounded).unwrap_or_else(|never| match never {})?;
         plan.relative_to(area.y);

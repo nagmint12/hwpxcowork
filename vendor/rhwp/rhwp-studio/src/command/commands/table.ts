@@ -192,10 +192,13 @@ function blockCalcCommand(
           kind: 'snapshot',
           operationType: 'tableBlockCalc',
           operation: (wasm) => {
-            for (const job of plan.jobs) {
-              const result = evaluate(wasm, job, true);
-              if (!result.ok) throw new Error(`블록 계산 쓰기 실패: ${job.formula}`);
-            }
+            // [hwpx-cowork] 2026-12-28 묶음 — 앞 칸의 결과는 글로 바로 들어가 다음 식이 읽는다. 쪽만 끝에 나눈다.
+            wasm.runInBatch(() => {
+              for (const job of plan.jobs) {
+                const result = evaluate(wasm, job, true);
+                if (!result.ok) throw new Error(`블록 계산 쓰기 실패: ${job.formula}`);
+              }
+            });
             return pos;
           },
         }), '블록 계산');
@@ -630,10 +633,13 @@ function h2022BlockCalcCommand(id: string, label: string, fn: HangulCalcFunction
           kind: 'snapshot',
           operationType: 'tableBlockCalc',
           operation: (wasm) => {
-            for (const target of targets) {
-              // 한/글 2022: 결과 칸에 글이 있으면 결과를 앞에 넣고 글은 남긴다('3x' — COM block_busy 실측)
-              wasm.setTableCellFormula(block.sec, block.ppi, block.ci, target!.cellIdx, target!.job.formula, target!.job.resultFormat, true);
-            }
+            // [hwpx-cowork] 2026-12-28 묶음 — 앞 칸의 결과는 글로 바로 들어가 다음 식이 읽는다. 쪽만 끝에 나눈다.
+            wasm.runInBatch(() => {
+              for (const target of targets) {
+                // 한/글 2022: 결과 칸에 글이 있으면 결과를 앞에 넣고 글은 남긴다('3x' — COM block_busy 실측)
+                wasm.setTableCellFormula(block.sec, block.ppi, block.ci, target!.cellIdx, target!.job.formula, target!.job.resultFormat, true);
+              }
+            });
             return pos;
           },
         }), '블록 계산');
@@ -729,13 +735,16 @@ function cellAlignCommand(align: CellAlign9, label: string): CommandDef {
         // [hwpx-cowork] 2026-11-29 칸 속성·칸 문단만 바꾼다 — 그 칸들만 보존(되돌릴 때 구역 전체 다시 조판 대신 행 창).
         captureBefore: wasm => wasm.saveTableCellsUndo(target.sec, target.ppi, target.ci, target.cells),
         operation: (wasm) => {
-          for (const cellIdx of target.cells) {
-            wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { verticalAlign });
-            const paras = wasm.getCellParagraphCount(target.sec, target.ppi, target.ci, cellIdx);
-            for (let p = 0; p < paras; p += 1) {
-              wasm.applyParaFormatInCell(target.sec, target.ppi, target.ci, cellIdx, p, JSON.stringify({ alignment }));
+          // [hwpx-cowork] 2026-12-28 칸마다 쪽을 나누지 않게 묶는다(끝에 한 번).
+          wasm.runInBatch(() => {
+            for (const cellIdx of target.cells) {
+              wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { verticalAlign });
+              const paras = wasm.getCellParagraphCount(target.sec, target.ppi, target.ci, cellIdx);
+              for (let p = 0; p < paras; p += 1) {
+                wasm.applyParaFormatInCell(target.sec, target.ppi, target.ci, cellIdx, p, JSON.stringify({ alignment }));
+              }
             }
-          }
+          });
           return pos;
         },
       }), '셀 정렬');
@@ -823,9 +832,12 @@ function shadeCommand(id: string, label: string, delta: 1 | -1): CommandDef {
         // [hwpx-cowork] 2026-11-29 칸 배경만 바꾼다 — 그 칸들만 보존(되돌릴 때 행 창).
         captureBefore: wasm => wasm.saveTableCellsUndo(target.sec, target.ppi, target.ci, plan.map((x) => x.cellIdx)),
         operation: (wasm) => {
-          for (const { cellIdx, next } of plan) {
-            wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { fillType: 'solid', fillColor: next! });
-          }
+          // [hwpx-cowork] 2026-12-28 칸마다 쪽을 나누지 않게 묶는다(끝에 한 번).
+          wasm.runInBatch(() => {
+            for (const { cellIdx, next } of plan) {
+              wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { fillType: 'solid', fillColor: next! });
+            }
+          });
           return pos;
         },
       }), label);
@@ -862,14 +874,17 @@ function autoFillBlock(services: CommandServices): void {
     // [hwpx-cowork] 2026-11-29 채우는 칸의 글만 바꾼다 — 그 칸들만 보존(되돌릴 때 행 창).
     captureBefore: wasm => wasm.saveTableCellsUndo(block.sec, block.ppi, block.ci, plan.map((c) => idx[c.row][c.col])),
     operation: (wasm) => {
-      for (const cell of plan) {
-        const cellIdx = idx[cell.row][cell.col];
-        const paras = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
-        const last = Math.max(0, paras - 1);
-        const lastLen = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, last);
-        if (paras > 1 || lastLen > 0) wasm.deleteRangeInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, last, lastLen);
-        wasm.insertTextInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, cell.text);
-      }
+      // [hwpx-cowork] 2026-12-28 칸마다 쪽을 나누지 않게 묶는다(끝에 한 번).
+      wasm.runInBatch(() => {
+        for (const cell of plan) {
+          const cellIdx = idx[cell.row][cell.col];
+          const paras = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
+          const last = Math.max(0, paras - 1);
+          const lastLen = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, last);
+          if (paras > 1 || lastLen > 0) wasm.deleteRangeInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, last, lastLen);
+          wasm.insertTextInCell(block.sec, block.ppi, block.ci, cellIdx, 0, 0, cell.text);
+        }
+      });
       return pos;
     },
   }), '자동 채우기');
@@ -994,9 +1009,12 @@ function stringToTable(services: CommandServices, options: TableTextOptions): vo
       wasm.deleteRange(sec, first, 0, last, lastLen);
       const made = wasm.createTable(sec, first, 0, cells.length, cols);
       if (!made.ok) throw new Error('표 만들기 실패');
-      cells.forEach((row, r) => row.forEach((text, c) => {
-        if (text) wasm.insertTextInCell(sec, made.paraIdx, made.controlIdx, r * cols + c, 0, 0, text);
-      }));
+      // [hwpx-cowork] 2026-12-28 칸마다 쪽을 나누지 않게 묶는다(끝에 한 번).
+      wasm.runInBatch(() => {
+        cells.forEach((row, r) => row.forEach((text, c) => {
+          if (text) wasm.insertTextInCell(sec, made.paraIdx, made.controlIdx, r * cols + c, 0, 0, text);
+        }));
+      });
       return {
         sectionIndex: sec, paragraphIndex: made.paraIdx, charOffset: 0,
         parentParaIndex: made.paraIdx, controlIndex: made.controlIdx, cellIndex: 0, cellParaIndex: 0,
@@ -1875,7 +1893,7 @@ const tableCommandList: CommandDef[] = [
 
 /**
  * [hwpx-cowork] 2026-12-02 칸 안 표(중첩 표)에 캐럿이 있을 때 바깥 표를 고치던 명령(감사
- * artifacts/menu-parity-20261202/audit/table.md — 줄 추가가 바깥 표에 줄을 더하고 셀 속성이 바깥 칸을 바꿨다).
+ * 결과 — 줄 추가가 바깥 표에 줄을 더하고 셀 속성이 바깥 칸을 바꿨다).
  * 이 명령들은 캐럿 자리의 맨 바깥 표 주소(parentParaIndex·controlIndex·cellIndex)만 쓴다.
  * [hwpx-cowork] 2026-12-03 엔진 경로판 `tableOpByPath` 로 그 칸 안 표를 고친다 — 명령 서비스를 칸 안 표만 보이는 꼴로
  * 감싸 같은 명령·대화상자를 그대로 쓴다(`engine/nested-table-scope.ts`, 되돌리기는 문서 스냅샷). 경로판을 모르는

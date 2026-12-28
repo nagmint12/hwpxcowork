@@ -7128,6 +7128,25 @@ export class HwpDocument {
         }
     }
     /**
+     * 본문 문단 하나의 1단 중첩 문단을 한 번에 — 차례와 값은 `web/refmap.js` 의 `rhwpNestedList` 와 같다.
+     * JSON `[[컨트롤, 칸, 칸 문단, 종류(0 칸·1 캡션·2 글상자/그림 캡션), 표 순번, 행, 열, 행 병합, 열 병합, 글], …]`.
+     * @param {number} section_idx
+     * @param {number} para_idx
+     * @returns {string}
+     */
+    getNestedParagraphTexts(section_idx, para_idx) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_getNestedParagraphTexts(this.__wbg_ptr, section_idx, para_idx);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * 각주/미주 편집 모드 진입 대상 조회
      * @param {number} section_idx
      * @param {number} para_idx
@@ -8316,6 +8335,17 @@ export class HwpDocument {
             throw takeFromExternrefTable0(ret[1]);
         }
         return ret[0] >>> 0;
+    }
+    /**
+     * 구역의 본문 문단마다 글·표 구조·칸 글의 지문(문단 차례). 지문이 같으면 플러그인이 읽는 값이 모두 같다.
+     * @param {number} section_idx
+     * @returns {Float64Array}
+     */
+    getParagraphTextStamps(section_idx) {
+        const ret = wasm.hwpdocument_getParagraphTextStamps(this.__wbg_ptr, section_idx);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
     }
     /**
      * 가져온 PDF의 원본 쪽/출력 구역 대응·경고·임시 문단 정책을 JSON으로 반환한다.
@@ -12345,6 +12375,14 @@ export class HwpDocument {
         return ret !== 0;
     }
     /**
+     * [hwpx-cowork] 2026-12-28 남은 일이 뒤쪽 조판뿐인가(밀린 쪽 나눔을 그 자리에서 끝낼 것이 없다).
+     * @returns {boolean}
+     */
+    onlyTypesetTailPending() {
+        const ret = wasm.hwpdocument_onlyTypesetTailPending(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * [hwpx-cowork] 첫 쪽 미리보기. 진행 중에는 편집/저장 전에 완료 장벽이 필요하다.
      * @param {Uint8Array} data
      * @param {number} first_pages
@@ -12377,6 +12415,20 @@ export class HwpDocument {
         const ptr1 = passStringToWasm0(password, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.hwpdocument_openWithPassword(ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return HwpDocument.__wrap(ret[0]);
+    }
+    /**
+     * [hwpx-cowork] 2026-12-28 쪽 배치 없이 읽기만 하는 열기(붙일 조각 알아보기·용지 바꿔 내보내기). 쪽·캐럿 조회에는 쓰지 않는다.
+     * @param {Uint8Array} data
+     * @returns {HwpDocument}
+     */
+    static openWithoutLayout(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_openWithoutLayout(ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }

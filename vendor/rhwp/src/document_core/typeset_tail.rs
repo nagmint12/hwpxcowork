@@ -98,6 +98,19 @@ impl DocumentCore {
             || self.cell_range_pending() // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 남은 칸
     }
 
+    /// [hwpx-cowork] 2026-12-28 남은 일이 뒤쪽 조판뿐인가 — 편집은 이미 제 쪽을 짰고, 밀린 글 편집의 쪽 나눔도 그 안에서 끝났다.
+    /// 편집기가 이때 밀린 쪽 나눔을 '마저 끝내면' 뒤쪽 조판까지 그 자리에서 다 한다(1,002쪽 문서에서 글자를 되돌린 바로 뒤의 문단 합치기).
+    pub fn only_typeset_tail_pending(&self) -> bool {
+        self.typeset_tail_job.is_some()
+            && !self.interactive_layout.pending
+            && !self.cell_range_pending()
+            && self.deferred_pagination_descriptor.is_none()
+            && !self.batch_mode
+            && !self.pending_cell_format_vpos
+            && !self.progressive_open_pending()
+            && !self.dirty_sections.contains(&true)
+    }
+
     pub(super) fn typeset_tail_current(&self, config: &TypesetTailConfig) -> bool {
         let idx = config.section_index;
         if idx >= self.document.sections.len() || self.batch_mode {

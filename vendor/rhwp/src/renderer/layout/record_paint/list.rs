@@ -875,6 +875,7 @@ fn shape_only(para_style_id: u16) -> ComposedParagraph {
         tab_extended: Vec::new(),
         frame_geometry: None,
         horizontal_shaping: None,
+        source: Default::default(),
     }
 }
 

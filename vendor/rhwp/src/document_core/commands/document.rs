@@ -178,6 +178,12 @@ impl DocumentCore {
         Self::from_bytes_inner(data, None, Some(first_pages.max(1)))
     }
 
+    /// [hwpx-cowork] 2026-12-28 쪽 배치 없이 읽기만 한다 — 붙일 조각의 용지·표 폭·첫 문단 서식을 보거나 용지를 바꿔 다시 내보낼 때 쓴다.
+    /// 여는 단계의 문서 고침은 보통 열기와 같다. 묶음(batch) 상태로 돌려주어 고쳐도 쪽을 나누지 않으며, 쪽·캐럿은 물을 수 없다.
+    pub fn from_bytes_without_layout(data: &[u8]) -> Result<DocumentCore, HwpError> {
+        Self::from_bytes_inner(data, None, Some(0))
+    }
+
     /// 문서를 열어 현재 Core를 원자적으로 교체한다.
     ///
     /// 성공 결과에는 문서·암호·metadata를 싣지 않는다. 암호의 보관 수명은
@@ -467,6 +473,15 @@ fn from_bytes_inner(
         // (한컴에서 메모 추가 시 안내문 텍스트가 필드 값으로 삽입됨 — compose 전에 제거해야 정합성 유지)
         Self::clear_initial_field_texts(&mut document);
 
+        // [hwpx-cowork] 2026-12-28 홀로 선 옛한글 중성·종성의 글꼴은 `resolve_render_styles` 만 적는다. 열 때의 스타일에는 없어서
+        // 연 뒤 첫 서식이 '스타일이 달라졌다'며 줄·표·측정 기억을 모두 버렸다. 그런 글자가 없는 문서는 이 값을 읽는 글이 없으므로
+        // 처음부터 같은 값으로 둔다. 있는 문서는 여는 조판이 달라지지 않게 그대로 둔다.
+        if document.provenance.format != crate::model::provenance::SourceFormat::Pdf
+            && !Self::has_isolated_jamo_marks(&document)
+        {
+            styles.isolated_jamo_font = Some(crate::renderer::IsolatedJamoFont::HcrDotum);
+        }
+
         let sec_count = document.sections.len();
         let mut doc = DocumentCore {
             native_pua_fonts: Default::default(),
@@ -510,6 +525,8 @@ fn from_bytes_inner(
             typeset_checkpoints: Vec::new(),
             flow_sections: Vec::new(), // [hwpx-cowork]
             cell_reflow_styles: None, // [hwpx-cowork]
+            render_styles_memo: Default::default(), // [hwpx-cowork] 2026-12-28
+            cell_reflow_metrics: Default::default(),
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
             typeset_tail_deferral: false,
@@ -522,6 +539,7 @@ fn from_bytes_inner(
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
             list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),
+            body_rows_memo: Default::default(),
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,
@@ -576,6 +594,18 @@ fn from_bytes_inner(
         // 앞 구역은 끝난 조판을 두며 뒤 구역은 마무리 조판이 이어서 짠다(실문서A 7구역 127쪽은 미리보기 없이
         // 전체 조판·전체 화면 올리기를 기다렸다).
         crate::document_core::progressive_open::open_mark("compose", false);
+        // [hwpx-cowork] 2026-12-28 쪽 배치 없는 열기(`from_bytes_without_layout`): 쪽 나눔 머리가 문서에 적는 것만 적고 끝낸다.
+        if first_pages == Some(0) {
+            if doc.source_format == crate::parser::FileFormat::Hwpx {
+                crate::parser::assign_caption_auto_numbers(&mut doc.document);
+            }
+            doc.settle_box_links();
+            Self::grow_overflowing_textboxes(&mut doc.document, &doc.styles, doc.dpi, None);
+            crate::renderer::opened_seat::stamp(&mut doc.document);
+            doc.document.seal_body_raw_provenance();
+            doc.batch_mode = true;
+            return Ok(doc);
+        }
         doc.progressive_open_page_budget = first_pages;
         doc.paginate_with_storage(storage)
             .map_err(|error| HwpError::InvalidFile(format!("PDF 오류: PDF pagination: {error}")))?;
@@ -594,6 +624,32 @@ fn from_bytes_inner(
             .map_err(storage_error)?;
         storage.bytes(0).map_err(storage_error)?;
         Ok(doc)
+    }
+
+    /// [hwpx-cowork] 2026-12-28 문서 어디든(머리말·주석·글상자·바탕쪽·번호 꼴 포함) 중성·종성 자모가 있는가.
+    fn has_isolated_jamo_marks(document: &Document) -> bool {
+        use crate::model::identity::walk::{walk_ref, RefNode};
+        let marked = |text: &str| text.chars().any(crate::renderer::conjoining_jamo::is_mark);
+        let mut found = document.doc_info.numberings.iter().flat_map(|numbering| &numbering.level_formats).any(|format| marked(format));
+        let mut look = |paragraphs: &[Paragraph]| {
+            let walked = walk_ref(paragraphs, &crate::storage::Unbounded, |node| {
+                if let RefNode::Paragraph(para) = node {
+                    found = found || marked(&para.text);
+                }
+                Ok(())
+            });
+            match walked {
+                Ok(()) => (),
+                Err(never) => match never {},
+            }
+        };
+        for section in &document.sections {
+            look(&section.paragraphs);
+            for master in &section.section_def.master_pages {
+                look(&master.paragraphs);
+            }
+        }
+        found
     }
 
     /// 비표준 lineseg 감지 (#177).
@@ -3765,12 +3821,25 @@ fn from_bytes_inner(
             .iter()
             .position(|(sid, _)| *sid == id)
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
+        // [hwpx-cowork] 2026-12-28 문단이나 개체가 늘거나 준 자리를 알면 지난 쪽을 옮겨 보던 쪽부터 짠다(`snapshot_pages`).
+        let spans;
         match self.snapshot_store[idx].1.clone() {
             crate::document_core::UndoSnapshot::Full(doc, paths) => {
+                spans = crate::document_core::snapshot_pages::changed_spans(&self.document.sections, &doc.sections);
                 self.document = *doc;
                 self.restore_text_reflowed_tables_from_snapshot(&paths);
             }
-            crate::document_core::UndoSnapshot::PageBreak(saved) => self.undo_page_break(*saved)?,
+            crate::document_core::UndoSnapshot::PageBreak(saved) => {
+                let (section, first) = (saved.section, saved.index);
+                let before = self.document.sections.get(section).map_or(0, |section| section.paragraphs.len());
+                self.undo_page_break(*saved)?;
+                let removed = before.saturating_sub(self.document.sections[section].paragraphs.len());
+                spans = (0..self.document.sections.len())
+                    .map(|index| (index == section).then_some(crate::document_core::snapshot_pages::ChangedSpan {
+                        first, old_end: first + 1 + removed, new_end: first + 1,
+                    }))
+                    .collect();
+            }
             crate::document_core::UndoSnapshot::TableAttrs(saved) => {
                 self.restore_table_attrs(*saved)?;
                 return Ok(super::super::helpers::json_ok());
@@ -3783,7 +3852,7 @@ fn from_bytes_inner(
         self.bump_bin_data_epoch();
         // [hwpx-cowork] 원문과 동일한 스냅샷의 조판만 재사용한다. 순서와 무관하게 같은 ID는 같은 절대 상태다.
         let layout = self.snapshot_layouts.iter().find(|(sid, _)| *sid == id).map(|(_, cache)| cache.clone());
-        self.rebuild_snapshot_derived_state(layout.as_deref(), true);
+        self.rebuild_snapshot_derived_state(layout.as_deref(), Some(&spans));
         Ok(super::super::helpers::json_ok())
     }
 

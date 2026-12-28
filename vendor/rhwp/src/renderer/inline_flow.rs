@@ -6,6 +6,7 @@
 
 pub(crate) mod object_rows;
 pub(crate) mod record_rows;
+pub(crate) mod rows_memo;
 
 use crate::model::{
     control::Control, paragraph::Paragraph,
@@ -133,8 +134,9 @@ pub(crate) fn table_occupied(
     frame: &ObjectPlacementFrame<'_>,
     table: &crate::model::table::Table,
     measured: Option<&MeasuredTable>,
+    flow_width_hu: Option<i32>,
 ) -> Option<FrameExclusion> {
-    own_table_occupied(frame, table, measured)
+    own_table_occupied(frame, table, measured, flow_width_hu)
 }
 
 /// [hwpx-cowork] 2026-11-26 R5B: 문단 기준 자리차지 표의 차지 상자(측정한 표 높이 + 바깥 여백, 쪽 절대 HU).
@@ -143,6 +145,7 @@ fn own_table_occupied(
     frame: &ObjectPlacementFrame<'_>,
     table: &crate::model::table::Table,
     measured: Option<&MeasuredTable>,
+    flow_width_hu: Option<i32>,
 ) -> Option<FrameExclusion> {
     let measured = measured.filter(|m| m.unwrapped_table_depth == 0)?;
     let dpi = frame.dpi;
@@ -162,7 +165,7 @@ fn own_table_occupied(
             )
         })
         .map_or(0.0, |caption| hwpunit_to_px(caption.width as i32 + caption.spacing as i32, dpi));
-    let width = hwpunit_to_px(table.flow_width_hu() as i32, dpi)
+    let width = hwpunit_to_px(flow_width_hu.unwrap_or_else(|| table.flow_width_hu() as i32), dpi)
         + hwpunit_to_px(i32::from(table.outer_margin_left) + i32::from(table.outer_margin_right), dpi)
         + side_caption;
     let height = measured.total_height
@@ -208,6 +211,18 @@ pub(crate) enum RowsUse<'a> {
     Record { stored: bool, tables: &'a [object_rows::TableBox] },
 }
 
+/// [hwpx-cowork] 2026-12-28 문단 위끝을 0 으로 두고 지은 줄. 쪽의 어디에 서는지는 들어 있지 않아, 막는 개체가 없는 문단은 자리가 바뀌어도 그대로 쓴다(`rows_memo`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BuiltRows {
+    rows: Vec<crate::model::paragraph::LineSeg>,
+    /// 마지막 줄 다음의 위끝(HU).
+    top: i32,
+    line_top_extra: Vec<i32>,
+    line_body: Vec<i32>,
+    carved: bool,
+    stopped_at: Option<usize>,
+}
+
 /// 앞 개체와 자기 개체의 배제 영역을 받은 현재 물리 frame 에서 본문 줄을 한 번 짠다.
 fn plan_text_rows_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
@@ -219,6 +234,7 @@ fn plan_text_rows_with_storage<S: crate::storage::Storage>(
     line_grid: i32,
     any_head: bool,
     rows_use: RowsUse<'_>,
+    memo: Option<&rows_memo::BodyRowsMemo>,
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
     use super::composer::{build_line, ParagraphBox}; // [hwpx-cowork] 2026-11-28 줄 조각 K8: 줄 짓기 들머리(`build_line`)로 — 결과 그대로
@@ -317,6 +333,7 @@ fn plan_text_rows_with_storage<S: crate::storage::Storage>(
     // 아래끝 + 700, 같은 사례의 Hunmin 판 compatanhh·compatedgeh 는 흡수). 격자 문단(줄 간격·격자 셈 첫 줄 올림)은 이 갈래를 재지 않아 종전대로.
     // 위 간격 없는 자리에서 걸리지 않은 첫 줄은 위 간격을 더한 자리에서 개체에 걸려도 다시 피하지 않는다(— 피하기 판정은 위 간격 전 자리
     // 하나: compatanwh anchor-0-700-6166 뒤 글 = 7926 + 700 = 8626, 그림 10129 부터). 그 첫 줄 높이만큼 배제 윗부분을 걷고 짓는다.
+    let build = || -> Result<Option<(std::sync::Arc<BuiltRows>, Option<f64>)>, S::Error> {
     let mut first_line_clear = None;
     let beneath_top = if styles.flow_options.prev_spacing_beneath
         && style.spacing_before > 0.0
@@ -362,14 +379,6 @@ fn plan_text_rows_with_storage<S: crate::storage::Storage>(
                 && a.column_start == b.column_start
                 && a.segment_width == b.segment_width
         });
-    // [hwpx-cowork] 2026-11-28 줄 조각 K9d sk18 고침: 문단 아래 간격도 줄 간격·격자 계산을 따른다 — 기본 격자 갈래는 격자 배수로 올린다(`grid::at_height` 의
-    // `snap_spacing` 과 같은 셈). paraflow15 after-1-next-0: 아래 간격 1HU → 뒤 문단 첫 줄 3600(엔진 2400).
-    let spacing_after = if grid.grid > 0 && !grid.base_on_grid {
-        hwpunit_to_px(super::typeset::paragraph::grid::ceil_to_grid(hu_round(style.spacing_after), grid.grid), placement.dpi)
-    } else {
-        style.spacing_after
-    };
-    let end = text_top + hwpunit_to_px(frame.top, placement.dpi) + spacing_after;
     // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 격자 틀이 줄마다 남긴 grid_top_pad(조각 차례) — 격자 없거나 줄 수가 투영과 다르면 비움(그리기 종전대로).
     let text_line_top_extra = match frame_grid {
         Some(_) => {
@@ -386,17 +395,34 @@ fn plan_text_rows_with_storage<S: crate::storage::Storage>(
         }
         None => Vec::new(),
     };
+    Ok(Some((std::sync::Arc::new(BuiltRows { rows, top: frame.top, line_top_extra: text_line_top_extra, line_body: text_line_body, carved: !same_rows, stopped_at }), beneath_top)))
+    };
+    // [hwpx-cowork] 2026-12-28 막는 개체가 없는 글 문단은 기억한 줄을 쓴다 — 편집마다 안 바뀐 문단의 줄을 모두 다시 나누던 것이 뒤쪽 배치의 85% 였다.
+    let ask = rows_memo::Ask { para, styles, column_width: placement.column.width, line_grid, dpi: placement.dpi, top: text_top.min(placement.paragraph_y), exclusions: &exclusions, anchor: empty_anchor_exclusion, rows_use };
+    let Some((built, beneath_top)) = rows_memo::built_rows(memo, &ask, build)? else {
+        return Ok(None);
+    };
+    let text_top = beneath_top.unwrap_or(text_top);
+    // [hwpx-cowork] 2026-11-28 줄 조각 K9d sk18 고침: 문단 아래 간격도 줄 간격·격자 계산을 따른다 — 기본 격자 갈래는 격자 배수로 올린다(`grid::at_height` 의
+    // `snap_spacing` 과 같은 셈). paraflow15 after-1-next-0: 아래 간격 1HU → 뒤 문단 첫 줄 3600(엔진 2400).
+    let spacing_after = if grid.grid > 0 && !grid.base_on_grid {
+        hwpunit_to_px(super::typeset::paragraph::grid::ceil_to_grid(hu_round(style.spacing_after), grid.grid), placement.dpi)
+    } else {
+        style.spacing_after
+    };
+    let end = text_top + hwpunit_to_px(built.top, placement.dpi) + spacing_after;
+    let BuiltRows { rows, top: _, line_top_extra, line_body, carved, stopped_at } = std::sync::Arc::try_unwrap(built).unwrap_or_else(|shared| (*shared).clone());
     Ok(Some(InlineFlowPlan {
         start: placement.paragraph_y,
         end,
-        carved: !same_rows,
+        carved,
         text_rows: Some(rows),
-        // [hwpx-cowork] 2026-11-28 N3 K9d-p1(sk17 고침): 격자로 올린 첫 줄 위끝(G(앞 흐름 끝) + G(위 간격))을 그리기에 넘긴다 — 그리기는
+        // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(sk17 고침): 격자로 올린 첫 줄 위끝(G(앞 흐름 끝) + G(위 간격))을 그리기에 넘긴다 — 그리기는
         // 계획 시작 + 이 값에서 줄을 놓는다(없으면 문단 위 간격 그대로라 올림이 빠졌다: paraflow12 FIXED-0-0 첫 줄 1980 ↔ 2400).
         text_spacing_before: ((grid.grid > 0 && !grid.base_on_grid) || beneath_top.is_some())
             .then(|| text_top - placement.paragraph_y),
-        text_line_top_extra,
-        text_line_body,
+        text_line_top_extra: line_top_extra,
+        text_line_body: line_body,
         text_line_grid: frame_grid,
         line_range: None,
         seats_objects: matches!(rows_use, RowsUse::Record { .. }) && object_rows::holds_objects(para),
@@ -471,10 +497,10 @@ mod float_host_table_tests {
             spec: None,
             seating: Default::default(),
         };
-        let occupied = own_table_occupied(&frame, &table, Some(&measured)).unwrap();
+        let occupied = own_table_occupied(&frame, &table, Some(&measured), None).unwrap();
         assert_eq!(occupied.vertical.end - occupied.vertical.start, 8300);
         assert_eq!(occupied.horizontal.end - occupied.horizontal.start, 42000);
         // 측정 결과가 없으면(또는 래퍼 안 표) 계획이 맡지 않는다.
-        assert!(own_table_occupied(&frame, &table, None).is_none());
+        assert!(own_table_occupied(&frame, &table, None, None).is_none());
     }
 }

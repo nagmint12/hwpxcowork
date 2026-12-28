@@ -131,6 +131,41 @@ impl SpaceStyleUsage {
         }
         ids
     }
+    /// [hwpx-cowork] 2026-12-28 지금 문서의 쓰임. 해소가 쓰임을 읽지 않는 문서는 빈 표다(`try_resolve_styles_with_space_usage`).
+    pub(crate) fn current(document: &Document) -> std::sync::Arc<Self> {
+        let read = document.layout_profile().hwpx_stored_layout();
+        std::sync::Arc::new(if read { Self::for_document(document) } else { Self::default() })
+    }
+    /// [hwpx-cowork] 2026-12-28 `ids` 마다 '본문의 공백에 쓰고 표의 공백에는 쓰지 않는가'. `for_document` 와 같은 자리를 보되
+    /// 그 모양을 쓰는 문단의 글만 읽는다.
+    pub(crate) fn body_only(document: &Document, ids: &[u32]) -> Vec<bool> {
+        use crate::model::{control::Control, paragraph::Paragraph, table::Table};
+        type Ids = std::collections::HashSet<u32>;
+        fn add(para: &Paragraph, wanted: &Ids, seen: &mut Ids) {
+            if para.char_shapes.iter().any(|run| wanted.contains(&run.char_shape_id) && !seen.contains(&run.char_shape_id)) {
+                collect_paragraph_space_styles(para, seen);
+            }
+        }
+        fn add_table(table: &Table, wanted: &Ids, seen: &mut Ids) {
+            for para in table.cells.iter().flat_map(|cell| &cell.paragraphs) {
+                add(para, wanted, seen);
+                for control in &para.controls {
+                    if let Control::Table(nested) = control { add_table(nested, wanted, seen); }
+                }
+            }
+        }
+        if ids.is_empty() { return Vec::new(); }
+        let wanted: Ids = ids.iter().copied().collect();
+        let (mut body, mut table) = (Ids::new(), Ids::new());
+        for para in document.sections.iter().flat_map(|s| &s.paragraphs) {
+            let mut has_table = false;
+            for control in &para.controls {
+                if let Control::Table(inner) = control { has_table = true; add_table(inner, &wanted, &mut table); }
+            }
+            if !has_table { add(para, &wanted, &mut body); }
+        }
+        ids.iter().map(|id| body.contains(id) && !table.contains(id)).collect()
+    }
     fn for_document(document: &Document) -> Self {
         let mut result = Self::default();
         for para in document.sections.iter().flat_map(|s| &s.paragraphs) {
@@ -187,6 +222,11 @@ fn collect_paragraph_space_styles(
     para: &crate::model::paragraph::Paragraph,
     ids: &mut std::collections::HashSet<u32>,
 ) {
+    // [hwpx-cowork] 2026-12-28 글자 모양이 하나뿐인 문단(대부분)은 글자마다 모양을 찾지 않는다 — 찾아도 늘 그 모양이다.
+    if let [only] = para.char_shapes.as_slice() {
+        if para.text.contains(' ') { ids.insert(only.char_shape_id); }
+        return;
+    }
     for (index, ch) in para.text.chars().enumerate() {
         if ch == ' ' {
             if let Some(id) = para.char_shape_id_at(index) {

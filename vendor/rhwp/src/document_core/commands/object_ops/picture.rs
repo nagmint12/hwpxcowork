@@ -590,7 +590,7 @@ impl DocumentCore {
         // 실제 소속 프레임에서 재조판한다. text/char_offsets/paragraph 수는 보존한다.
         let mut reflowed_body_end = None;
         if should_migrate_to_inline || should_migrate_to_floating {
-            let styles = self.resolve_render_styles();
+            let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
             let width = self.picture_host_width(section_idx, Some(parent_para_idx))?;
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -750,7 +750,7 @@ impl DocumentCore {
         inner_control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         let width = self.picture_host_width(section_idx, None)?;
         let caption_created;
         {

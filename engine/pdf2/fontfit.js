@@ -54,7 +54,7 @@ const MIN_CHARS = 12, SAME = 0.01, LO = 0.75, HI = 1.33;
  * 쪽들(rawPage 결과: chars = {c, w(HU, 자간 뺀 진행 폭), size(HU), hscale(%), font})에서 글꼴·칸별 비를 구한다.
  * faceOf(pdf 글꼴 이름) → 대상 글꼴 이름. 돌려줌 { ratios(font, face, hscale) → 칸별 장평 객체 또는 숫자, report }
  */
-export function fontFit(pages, faceOf) {
+export function fontFit(pages, faceOf, { min = MIN_CHARS, lo = LO } = {})   /* [hwpx-cowork] 2026-12-28 min: 디자인 문서는 글자 수가 적은 글꼴도 잰다 */ {
   const acc = new Map();                 // font → [ [ratios…] × 7 ]
   for (const p of pages) {
     let carry = 0, prevFont = null;
@@ -78,11 +78,11 @@ export function fontFit(pages, faceOf) {
   const table = new Map(), report = [];
   for (const [font, { face, slots }] of acc) {
     const f = slots.map(v => {
-      if (v.length < MIN_CHARS) return { k: 1, n: v.length, why: 'few' };
+      if (v.length < min) return { k: 1, n: v.length, why: 'few' };
       v.sort((x, y) => x - y);
       const m = v[v.length >> 1];
       if (Math.abs(m - 1) <= SAME) return { k: 1, n: v.length, m, why: 'same' };
-      if (m < LO || m > HI) return { k: 1, n: v.length, m, why: 'range' };
+      if (m < lo || m > HI) return { k: 1, n: v.length, m, why: 'range' };
       return { k: m, n: v.length, m };
     });
     table.set(font, f);

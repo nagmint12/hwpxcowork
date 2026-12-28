@@ -42,6 +42,8 @@ pub(crate) struct RowsSite<'a> {
     /// 이 문단의 글자처럼 표가 줄에서 차지하는 상자.
     pub tables: &'a [object_rows::TableBox],
     pub dpi: f64,
+    /// [hwpx-cowork] 2026-12-28 본문 문단 줄의 기억. 없으면 늘 새로 짓는다.
+    pub memo: Option<&'a rows_memo::BodyRowsMemo>,
 }
 
 /// 원시 글자 자리 → 문단 글의 글자 번호(그 자리 뒤의 첫 글자).
@@ -307,5 +309,5 @@ pub(crate) fn plan<S: crate::storage::Storage>(
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
     let rows = RowsUse::Record { stored: site.stored, tables: site.tables };
-    plan_text_rows_with_storage(para, styles, placement, site.exclusions, true, site.anchor, site.line_grid, true, rows, storage)
+    plan_text_rows_with_storage(para, styles, placement, site.exclusions, true, site.anchor, site.line_grid, true, rows, site.memo, storage)
 }

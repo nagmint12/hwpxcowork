@@ -16,7 +16,7 @@ impl DocumentCore {
             return;
         }
         let previous_end = crate::renderer::composer::paragraph_flow_end(host);
-        let styles = self.resolve_render_styles();
+        let styles = self.shared_render_styles(); // [hwpx-cowork] 2026-12-28
         if let Some(Control::Table(table)) = self.document.sections[section].paragraphs[paragraph]
             .controls
             .get_mut(control)

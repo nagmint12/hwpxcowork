@@ -824,6 +824,8 @@ async function main() {
     // 2026-12-21 PDF OCR — 모델(Apache-2.0) 고지와 onnxruntime-web(MIT — 꾸러미에 LICENSE 파일이 없어 전문을 따로)
     { path: 'NOTICES/paddleocr-korean-README.md', src: path.join(root, 'vendor/paddleocr/README.md') },
     { path: 'NOTICES/onnxruntime-web-LICENSE.txt', src: path.join(root, 'vendor/paddleocr/onnxruntime-web-LICENSE.txt') },
+    // 2026-12-28 PDF 변환의 한국어 cMap(Adobe, BSD 꼴 — engine/pdf2/cmaps.js): 서버를 한 파일로 묶을 때 주석이 걷혀 파일 머리의 고지를 따로 싣는다
+    { path: 'NOTICES/adobe-korea1-cmap-LICENSE.txt', data: Buffer.from(`${fs.readFileSync(path.join(root, 'engine/pdf2/cmaps.js'), 'utf8').split('\nexport const')[0].split(/\r?\n/).slice(1).map((l) => l.replace(/^\/\/ ?(%%Copyright: ?)?/, '')).join('\n')}\n`, 'utf8') },
     ...(withOffice ? genofficeNotices() : []),
   ];
 

@@ -70,6 +70,7 @@ mod render_patch_boundary;
 mod static_svg_raster;
 mod table_cell_bboxes;
 mod template_automation;
+mod text_stamps; // [hwpx-cowork] 2026-12-28 문단마다 글·표 지문(플러그인이 바뀐 문단만 읽게)
 
 #[cfg(target_arch = "wasm32")]
 mod layer_export;
@@ -757,6 +758,13 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = openProgressive)]
     pub fn open_progressive(data: &[u8], first_pages: u32) -> Result<HwpDocument, JsValue> {
         DocumentCore::from_bytes_progressive(data, first_pages.max(1) as usize)
+            .map(|core| HwpDocument { core }).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-28 쪽 배치 없이 읽기만 하는 열기(붙일 조각 알아보기·용지 바꿔 내보내기). 쪽·캐럿 조회에는 쓰지 않는다.
+    #[wasm_bindgen(js_name = openWithoutLayout)]
+    pub fn open_without_layout(data: &[u8]) -> Result<HwpDocument, JsValue> {
+        DocumentCore::from_bytes_without_layout(data)
             .map(|core| HwpDocument { core }).map_err(|e| e.into())
     }
 
@@ -2189,10 +2197,12 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = layoutMemoStats)]
     pub fn layout_memo_stats(&self) -> String {
         format!(
-            "{{\"measureFrame\":{},\"metricRequests\":{},\"listLines\":{}}}",
+            "{{\"measureFrame\":{},\"metricRequests\":{},\"listLines\":{},\"renderStyles\":{},\"bodyRows\":{}}}",
             self.core.measure_frame_memo.stats().to_json(),
             self.core.metric_request_memo.stats().to_json(),
-            self.core.list_memo.stats().to_json()
+            self.core.list_memo.stats().to_json(),
+            self.core.render_styles_memo.stats().to_json(), // [hwpx-cowork] 2026-12-28
+            self.core.body_rows_memo.stats().to_json()
         )
     }
 
@@ -2272,6 +2282,8 @@ impl HwpDocument {
         self.core.measure_frame_memo.set_verify(enabled);
         self.core.metric_request_memo.set_verify(enabled);
         self.core.list_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-23
+        self.core.render_styles_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-28
+        self.core.body_rows_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-28
         // [hwpx-cowork] 2026-11-20 구역 조판 체크포인트에서 이어 간 결과도 처음부터 한 조판과 견준다.
         self.core.typeset_resume.verify.set(enabled);
     }
@@ -2319,6 +2331,10 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = interactiveLayoutPending)]
     pub fn interactive_layout_pending(&self) -> bool { self.core.interactive_layout_pending() }
 
+    /// [hwpx-cowork] 2026-12-28 남은 일이 뒤쪽 조판뿐인가(밀린 쪽 나눔을 그 자리에서 끝낼 것이 없다).
+    #[wasm_bindgen(js_name = onlyTypesetTailPending)]
+    pub fn only_typeset_tail_pending(&self) -> bool { self.core.only_typeset_tail_pending() }
+
     /// [hwpx-cowork] 2026-11-20 멈춰 둔 뒤쪽 조판을 `budgetMs` 동안(최소 한 걸음) 잇는다.
     /// `{"ok":true,"status":"none"|"pending"|"complete"|"stale","pageCount"}`. complete 면 쪽 나눔이 바뀌었다.
     #[wasm_bindgen(js_name = stepTypesetTail)]
@@ -2349,6 +2365,7 @@ impl HwpDocument {
         self.core.measure_frame_memo.set_enabled(enabled);
         self.core.metric_request_memo.set_enabled(enabled);
         self.core.list_memo.set_enabled(enabled); // [hwpx-cowork] 2026-12-23
+        self.core.body_rows_memo.set_enabled(enabled); // [hwpx-cowork] 2026-12-28
     }
 
     /// 지연된 페이지네이션을 동기 barrier로 flush하고 최신 페이지 수를 반환한다.

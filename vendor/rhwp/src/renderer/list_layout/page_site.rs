@@ -26,6 +26,7 @@ pub(crate) struct PageSite {
 }
 
 /// 문단의 떠 있는 개체 하나가 놓일 차지 상자. 글자처럼 개체와 글 앞·뒤 개체는 표를 밀지 않아 `None`.
+/// `flow_width_hu` = 이미 구한 표의 흐름 폭(없으면 여기서 구한다).
 /// 껍데기를 벗겨 잰 표는 가로 자리를 알 수 없어 단 폭을 다 쓰는 것으로 본다.
 pub(crate) fn candidate(
     cx: &ListCx<'_>,
@@ -34,6 +35,7 @@ pub(crate) fn candidate(
     object: &Control,
     site: &PageSite,
     measured: Option<&MeasuredTable>,
+    flow_width_hu: Option<Hu>,
 ) -> Option<PlacementCandidate> {
     let common = crate::renderer::page_placement_list::control_common(object)?;
     if common.treat_as_char || matches!(common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText) {
@@ -57,7 +59,7 @@ pub(crate) fn candidate(
         extend_vert_limit: cx.styles.flow_options.extend_vert_limit,
     };
     let own = match object {
-        Control::Table(table) => crate::renderer::inline_flow::table_occupied(&frame, table, measured),
+        Control::Table(table) => crate::renderer::inline_flow::table_occupied(&frame, table, measured, flow_width_hu),
         Control::Picture(picture) => frame.picture_occupied_natural(picture, host, control, cx.styles),
         Control::Shape(shape) => frame.shape_occupied(shape),
         Control::Equation(equation) => frame.equation_occupied(equation),

@@ -40,6 +40,47 @@ ONNX 변환본은 Hugging Face `monkt/paddleocr-onnx`(Apache License 2.0, paddle
 실행은 npm `onnxruntime-web`(Copyright (c) Microsoft Corporation, MIT)의 WASM 으로 합니다. Windows 앱·Android 앱에는 이 모델과
 `onnxruntime-web` 의 Node 실행 파일만 싣습니다. onnxruntime 라이선스 전문: `vendor/paddleocr/onnxruntime-web-LICENSE.txt`(설치 폴더에는 `resources\payload\NOTICES\`).
 
+## Adobe-Korea1 cMap (BSD 꼴 조건)
+
+PDF → HWPX 변환은 유니코드 표가 없는 한국어 PDF 글꼴을 읽을 때 Adobe 의 한국어 cMap 을 씁니다. `engine/pdf2/cmaps.js` 는
+[pdf.js](https://github.com/mozilla/pdf.js)(`pdfjs-dist` 의 `cmaps` 폴더)가 싣는 파일을 고치지 않고 base64 로 옮긴 것입니다(`scripts/gen-pdf-cmaps.mjs`).
+Windows·Android 앱, 웹 편집기, 크롬 확장에도 들어 있습니다. 조건 전문:
+
+> Copyright 1990-2009 Adobe Systems Incorporated.
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or
+> without modification, are permitted provided that the
+> following conditions are met:
+>
+> Redistributions of source code must retain the above
+> copyright notice, this list of conditions and the following
+> disclaimer.
+>
+> Redistributions in binary form must reproduce the above
+> copyright notice, this list of conditions and the following
+> disclaimer in the documentation and/or other materials
+> provided with the distribution.
+>
+> Neither the name of Adobe Systems Incorporated nor the names
+> of its contributors may be used to endorse or promote
+> products derived from this software without specific prior
+> written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+> CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+> INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+> CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+> NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+> LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+> HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+> CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+> OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+> SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## 편집기 글꼴
 
 `studio/dist/fonts/` 의 웹 글꼴은 각 글꼴의 배포 허용 라이선스(SIL OFL 등)를 따릅니다 — 목록과 라이선스: `studio/dist/fonts/FONTS.md`, `studio/dist/fonts/licenses/`.

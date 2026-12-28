@@ -31,7 +31,7 @@ pub struct ObservedFontFallback {
     pub source: ObservedFontSource,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct HostFontEnvironment {
     requests: Vec<DeclaredFontFallbackRequest>,
     environment: FontEnvironment,

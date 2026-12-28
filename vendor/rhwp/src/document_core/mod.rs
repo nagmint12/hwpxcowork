@@ -26,12 +26,15 @@ pub mod builders;
 mod canvas_metric_requests;
 mod canvas_metrics;
 mod native_pua_fonts;
+mod render_styles_memo; // [hwpx-cowork] 2026-12-28 모양 표 해소의 기억
 pub use native_pua_fonts::NativePuaFontRequest;
 mod font_environment;
 // [hwpx-cowork] 문서 열기의 읽기 전용 미리보기와 최종 조판 작업.
 mod progressive_open;
 pub(crate) use progressive_open::{open_mark, open_profile_json}; // [hwpx-cowork] 2026-11-29 열기 단계 진단
 pub(crate) mod master_edit; // [hwpx-cowork] 실제 바탕쪽·표 셀·글상자 원본 주소
+mod composed_reuse; // [hwpx-cowork] 2026-12-28 원문이 그대로인 문단의 구성을 다시 쓴다.
+mod snapshot_pages; // [hwpx-cowork] 2026-12-28 사본으로 되돌린 뒤 지난 쪽을 잠시 더 쓴다.
 pub(crate) mod layout_coordinator; // [hwpx-cowork] 편집이 알린 바뀐 자리로 조판을 정한다.
 mod piece_fit; // [hwpx-cowork] 2026-12-24 쪽 나눔이 밀린 동안의 표 조각을 지금 표에 맞춘다.
 mod visible_pages; // [hwpx-cowork] 구역 전체가 바뀌면 화면이 요청한 쪽부터 짠다.
@@ -206,6 +209,8 @@ pub(crate) struct TypesetResumeControl {
     pub(crate) tail_completed: std::cell::Cell<u64>,
     /// 문단 내용으로 찾는 조판 기억을 버린 횟수(스타일·글꼴 측정 환경 변경). 체크포인트는 같은 세대에서만 쓴다.
     pub(crate) layout_generation: std::cell::Cell<u64>,
+    /// [hwpx-cowork] 2026-12-28 문단 구성이 읽는 스타일·측정값의 세대(`composed_reuse`). 실행 전체에서 하나뿐인 번호, 0 = 아직 없음.
+    pub(crate) compose_generation: std::cell::Cell<u64>,
     /// [hwpx-cowork] 2026-12-23 지금 도는 쪽 나눔이 만든 새 길 표의 측정(`record_tables`).
     pub(crate) record_pass: record_tables::RecordPass,
 }
@@ -358,6 +363,10 @@ pub struct DocumentCore {
     pub(crate) flow_sections: Vec<Option<flow_window::FlowSection>>,
     /// [hwpx-cowork] 2026-11-28 표 칸 범위 서식이 칸을 이어 고치는 동안 칸 리플로우가 쓸 해소(`range_format::cells`).
     pub(crate) cell_reflow_styles: Option<([usize; 4], std::sync::Arc<ResolvedStyleSet>)>,
+    /// [hwpx-cowork] 2026-12-28 `resolve_render_styles` 로 푼 것의 기억(`shared_render_styles`).
+    pub(crate) render_styles_memo: render_styles_memo::RenderStylesMemo,
+    /// [hwpx-cowork] 2026-12-28 칸을 이어 고치는 명령 동안 나눠 쓰는 칸 폭(`share_cell_metrics`).
+    pub(crate) cell_reflow_metrics: std::cell::RefCell<commands::SharedCellMetrics>,
     /// 구역마다 '이 번호 앞의 문단은 지난 구역 조판 뒤로 바뀌지 않았다'. `None` = 모름(처음부터 조판),
     /// `Some(usize::MAX)` = 알려진 변경 없음(구역이 다른 길로 dirty 가 됐으면 역시 처음부터).
     pub(crate) typeset_unchanged_before: Vec<Option<usize>>,
@@ -386,6 +395,8 @@ pub struct DocumentCore {
     pub(crate) metric_request_memo: std::sync::Arc<canvas_metric_requests::MetricRequestMemo>,
     /// [hwpx-cowork] 2026-12-23 한도 없이 짠 칸 목록의 기억(`renderer::list_layout`). 새 표 조각 조판만 쓴다.
     pub(crate) list_memo: std::sync::Arc<crate::renderer::list_layout::ListMemo>,
+    /// [hwpx-cowork] 2026-12-28 막는 개체가 없는 본문 문단의 줄 기억(`renderer::inline_flow::rows_memo`).
+    pub(crate) body_rows_memo: std::sync::Arc<crate::renderer::inline_flow::rows_memo::BodyRowsMemo>,
     // [hwpx-cowork] 지난 쪽 나눔 뒤에 바뀐 것이 글 편집(본문 한 문단의 짧은 글·표 칸의 미룬 글)뿐인가.
     // 그 글 편집 경로만 켜고(`text_edit_trust_*`), 구역을 dirty 로 표시하거나 쪽 나무 캐시를 버리는 모든 경로가 끈다.
     // 2026-11-18 에는 켜진 채 시작하는 쪽 나눔만 칸 문단 줄 구성 기억을 남겼다. 2026-11-19 부터는 기억을 늘
@@ -692,8 +703,16 @@ impl DocumentCore {
         self.typeset_resume
             .layout_generation
             .set(self.typeset_resume.layout_generation.get().wrapping_add(1));
+        self.typeset_resume.compose_generation.set(0); // [hwpx-cowork] 2026-12-28 앞서 지은 문단 구성도 다시 쓰지 않는다.
         self.measure_frame_memo.invalidate();
         self.list_memo.invalidate();
+        self.body_rows_memo.invalidate();
+    }
+
+    /// [hwpx-cowork] 2026-12-28 쪽 조판에 넘길 본문 문단 줄의 기억. 쪽 나눔 밖의 짧은 조판(글자 하나·보이는 쪽)도 쓰므로 측정 환경을 먼저 맞춘다.
+    pub(crate) fn shared_body_rows(&self) -> std::sync::Arc<crate::renderer::inline_flow::rows_memo::BodyRowsMemo> {
+        self.body_rows_memo.sync_environment(self.layout_environment_stamp());
+        std::sync::Arc::clone(&self.body_rows_memo)
     }
 
     /// [hwpx-cowork] 글꼴 측정 환경의 표지에서 보충 측정값을 뺀 것 — dpi·실제 글꼴 등록 세대·호환 정책.
@@ -762,7 +781,11 @@ impl DocumentCore {
         // source revision이 같아도 스타일 재해소 뒤에는 이전 투영을 재사용하지 않는다.
         self.render_normalization.sections.fill_with(|| None);
         self.render_normalization.unprojected_revisions.clear();
-        let styles = self.resolve_render_styles();
+        // [hwpx-cowork] 2026-12-28 앞선 줄 나눔이 같은 입력으로 이미 푼 것이면 다시 풀지 않는다. 공백 쓰임 표는 범위 서식이
+        // 이어서 고치므로 지금 문서의 것으로 두고, 구역 탭 폭은 나눠 쓰지 않는다.
+        let mut styles = (*self.shared_render_styles()).clone();
+        styles.space_usage = crate::renderer::style_resolver::SpaceStyleUsage::current(&self.document);
+        styles.section_tab_width_bits = Default::default();
         let supplemental_metrics = self
             .canvas_metrics
             .as_ref()
@@ -784,7 +807,12 @@ impl DocumentCore {
         let had_exact_font_contexts = self.styles.kerning_measurement_context.is_some()
             || self.styles.horizontal_shaping_context.is_some();
         if had_exact_font_contexts || !styles.keeps_layout_of(&self.styles) {
+            let compose_generation = self.typeset_resume.compose_generation.get();
             self.invalidate_layout_memos();
+            // [hwpx-cowork] 2026-12-28 되돌리기로 모양 표의 끝만 줄었으면 남은 번호의 값은 그대로다 — 문단 구성은 다시 쓸 수 있다.
+            if !had_exact_font_contexts && same_supplemental_metrics && self.styles.keeps_layout_of(&styles) {
+                self.typeset_resume.compose_generation.set(compose_generation);
+            }
         } else if !same_supplemental_metrics {
             self.invalidate_measured_layout_memos();
         }
@@ -868,6 +896,8 @@ impl DocumentCore {
             typeset_checkpoints: Vec::new(),
             flow_sections: Vec::new(),
             cell_reflow_styles: None,
+            render_styles_memo: Default::default(),
+            cell_reflow_metrics: Default::default(),
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
             typeset_tail_deferral: false,
@@ -880,6 +910,7 @@ impl DocumentCore {
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
             list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),
+            body_rows_memo: Default::default(),
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,

@@ -192,6 +192,28 @@ export class CommandHistory {
     return cursorAfter;
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-28 본문 짧은 글자를 쪽 배치를 미루는 빠른 길로 되돌린다(`EditCommand.undoTextLocally` — 스냅샷을 쓰지 않는 명령뿐).
+   * 부른 쪽이 `consumeLastExecutionEffects()` 로 밀린 배치를 등록해야 한다. 실패하면 `undo` 처럼 그 명령을 버리고 알린다.
+   */
+  undoTextLocally(wasm: WasmBridge): DocumentPosition | null {
+    this.lastExecutionEffects = NO_TEXT_MUTATION_EFFECTS;
+    const command = this.undoStack[this.undoStack.length - 1];
+    if (!command?.undoTextLocally) return null;
+    let cursorAfter: DocumentPosition;
+    try {
+      cursorAfter = command.undoTextLocally(wasm);
+    } catch (e) {
+      this.undoStack.pop();
+      command.discard?.(wasm);
+      throw e;
+    }
+    this.captureExecutionEffects(command);
+    this.undoStack.pop();
+    this.redoStack.push(command);
+    return cursorAfter;
+  }
+
   /** Undo — 성공 시 커서 위치 반환, 스택 비었으면 null */
   undo(wasm: WasmBridge): DocumentPosition | null {
     this.lastExecutionEffects = NO_TEXT_MUTATION_EFFECTS;

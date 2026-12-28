@@ -55,6 +55,14 @@ export interface EditCommand {
   /** 방금 실행한 mutation effect를 한 번만 반환한다. */
   consumeTextMutationEffects?(): TextMutationEffects;
   /**
+   * [hwpx-cowork] 2026-12-28 본문 짧은 글자 넣기·지우기의 되돌리기·다시 실행을, 글자를 넣을 때와 같은 빠른 길(`replaceBodyTextLocal` — 줄 수가
+   * 그대로면 쪽 배치를 미룬다)로 할 수 있는가. true 면 앞서 밀린 쪽 배치를 먼저 끝낼 까닭도 없다. 종전에는 글자 하나를 되돌릴 때마다
+   * 밀린 배치와 되돌린 뒤의 배치를 모두 했다(1,002쪽 문서 0.6초, 미주가 있으면 2.8~4.7초).
+   */
+  canReplayTextLocally?(wasm: WasmBridge, direction: 'undo' | 'redo'): boolean;
+  /** [hwpx-cowork] 빠른 길로 하는 undo — `canReplayTextLocally(wasm, 'undo')` 일 때만 부르고, 부른 쪽이 effect 를 소비해 밀린 배치를 등록한다. */
+  undoTextLocally?(wasm: WasmBridge): DocumentPosition;
+  /**
    * [Task #2337] 이 커맨드의 마지막 execute/undo 후 복원할 머리말/꼬리말·각주 편집
    * 컨텍스트. 본문 커맨드는 미구현(→ 반환 없음 = 본문 모드). InputHandler 가 undo/redo
    * 시 이 값을 읽어 HF/FN 모드 재진입 + 커서 위치를 복원하고 본문 moveTo 를 건너뛴다.
@@ -663,6 +671,17 @@ export function captureTextFragment(wasm: WasmBridge, pos: DocumentPosition): nu
   return wasm.captureDeleteRange(target.section, target.para, target.para);
 }
 
+/**
+ * [hwpx-cowork] 2026-12-28 되돌리기·다시 실행의 글자를 빠른 길로 넣고 지울 수 있는 본문 자리인가. 글자를 넣을 때의 조건
+ * (`canUseLocalBodyTextReplace`·논리 칸 없음) 그대로이고, 그 자리 앞 틈에 조판 부호가 있으면 틈 자리를 가리는 종전 길을 지킨다.
+ */
+function canReplayBodyTextLocally(wasm: WasmBridge, pos: DocumentPosition, text: string): boolean {
+  return canUseLocalBodyTextReplace(pos, 0, text)
+    && typeof pos.codeGap !== 'number'
+    && !bodyHasLogicalSlots(wasm, pos)
+    && codeGapCount(wasm, pos) === 0;
+}
+
 /** undo/구조 명령의 full-refresh 복원은 flat cell에서도 immediate pagination을 사용한다. */
 function doInsertTextImmediate(wasm: WasmBridge, pos: DocumentPosition, text: string): void {
   if (isNestedCell(pos)) {
@@ -851,12 +870,20 @@ export class InsertTextCommand implements EditCommand {
       this.discard(wasm);
       return { ...this.position };
     }
+    const position = this.insertedStart(wasm);
+    doDeleteTextImmediate(wasm, position, charCount(this.text));
+    if (this.replacedText) doInsertTextImmediate(wasm, this.position, this.replacedText);
+    return { ...this.position };
+  }
+
+  /** 되돌릴 때 지울 글의 시작 자리 */
+  private insertedStart(wasm: WasmBridge): DocumentPosition {
     // [#2337-review] 삭제 count 는 char(Unicode scalar) 단위다. UTF-16 length 를 넘기면
     // astral 문자에서 실제보다 많이 지워 인접 문자를 잃는다 → HF/FN 과 동일하게 charCount.
     // 문단 끝의 개체 뒤 입력은 텍스트 끝에 들어가므로 실제 삽입 시작에서 지운다.
     // [hwpx-cowork] 2026-12-15 본문 캐럿은 논리 축(개체 한 칸) — 글자 축 길이로 자르면 개체가 든 문단 끝에 친 글의 되돌리기가 친 글 앞 글자를
     // 지웠다('가나[그림]다라' 끝 Z → Ctrl+Z = '가나[그림]다Z', save-cmp r3 p5 k5). 자르는 길이도 논리 축
-    const position = isCell(this.position) ? this.position : {
+    return isCell(this.position) ? this.position : {
       ...this.position,
       charOffset: Math.min(
         this.position.charOffset,
@@ -865,8 +892,18 @@ export class InsertTextCommand implements EditCommand {
           : wasm.getParagraphLength(this.position.sectionIndex, this.position.paragraphIndex)) - charCount(this.text),
       ),
     };
-    doDeleteTextImmediate(wasm, position, charCount(this.text));
-    if (this.replacedText) doInsertTextImmediate(wasm, this.position, this.replacedText);
+  }
+
+  /** [hwpx-cowork] 2026-12-28 덮어쓴 글자·문단 조각이 있으면(글자 모양·링크를 조각으로 되살린다) 종전 길. 예약 글자 모양은 다시 실행할 때 서식을 또 건다. */
+  canReplayTextLocally(wasm: WasmBridge, direction: 'undo' | 'redo'): boolean {
+    if (this.fragmentIds.length > 0 || this.replacedText || this.bodyLogical) return false;
+    if (direction === 'redo' && this.charFormat) return false;
+    return canReplayBodyTextLocally(wasm, this.position, this.text);
+  }
+
+  undoTextLocally(wasm: WasmBridge): DocumentPosition {
+    this.lastMutationEffects = NO_TEXT_MUTATION_EFFECTS;
+    this.lastMutationEffects = replaceBodyTextWithMutationEffects(wasm, this.insertedStart(wasm), charCount(this.text), '');
     return { ...this.position };
   }
 
@@ -987,8 +1024,23 @@ export class DeleteTextCommand implements EditCommand {
       // [hwpx-cowork] 지운 글자 양옆의 조판 부호 차례 그대로 — 지울 때 그 자리 앞 틈에 있던 부호 뒤(틈 가운데)로 되넣는다
       doInsertTextImmediate(wasm, this.position, this.deletedText);
     }
+    return this.restoredEnd();
+  }
+
+  private restoredEnd(): DocumentPosition {
     const restoredLen = this.deletedText.length;
     return { ...this.position, charOffset: this.position.charOffset + restoredLen };
+  }
+
+  /** [hwpx-cowork] 2026-12-28 링크·메모에 닿은 삭제는 문단 조각으로 되살리므로 종전 길 */
+  canReplayTextLocally(wasm: WasmBridge, _direction: 'undo' | 'redo'): boolean {
+    return this.fragmentId === null && canReplayBodyTextLocally(wasm, this.position, this.deletedText);
+  }
+
+  undoTextLocally(wasm: WasmBridge): DocumentPosition {
+    this.lastMutationEffects = NO_TEXT_MUTATION_EFFECTS;
+    this.lastMutationEffects = replaceBodyTextWithMutationEffects(wasm, this.position, 0, this.deletedText);
+    return this.restoredEnd();
   }
 
   discard(wasm: WasmBridge): void {

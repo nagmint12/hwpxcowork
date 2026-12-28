@@ -168,11 +168,16 @@ export class Doc {
     return name;
   }
 
+  /** [hwpx-cowork] 2026-12-28 바탕글 = 함초롬바탕 10pt·160%. 예전에는 맨 처음 만든 글자 모양(빈 문단의 1pt)을 가리켜 새 문단이 1pt 로 써졌다 */
+  normalStyle() {
+    if (!this.styles.length) this.styles.push({ name: '바탕글', eng: 'Normal', pp: this.pp({ align: 'JUSTIFY', line: 160 }), cp: this.cp({ size: 1000 }) });
+  }
+
   headerXml(secCnt) {
     if (!this.fonts.length) this.font('함초롬바탕');
     if (!this.charprs.length) this.cp();
     if (!this.paraprs.length) this.pp();
-    if (!this.styles.length) this.styles.push({ name: '바탕글', eng: 'Normal', pp: 0, cp: 0 });
+    this.normalStyle();
     const fonts = FONT_LANGS.map(lang => `<hh:fontface lang="${lang}" fontCnt="${this.fonts.length}">` + this.fonts.map((f, k) =>
       `<hh:font id="${k}" face="${esc(f)}" type="${HFT_FACE.test(f) ? 'HFT' : 'TTF'}" isEmbedded="0">${HFT_FACE.test(f) ? '' : substOf(f)}<hh:typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="0" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/></hh:font>`).join('') + '</hh:fontface>').join('');
     const styles = this.styles.map((s, i) => `<hh:style id="${i}" type="${s.type || 'PARA'}" name="${esc(s.name)}" engName="${esc(s.eng || '')}" paraPrIDRef="${s.pp}" charPrIDRef="${s.cp}" nextStyleIDRef="${s.type === 'CHAR' ? 0 : i}" langID="1042" lockForm="0"/>`).join('');
@@ -262,9 +267,9 @@ function lineShape(color, width, style = 'SOLID') {
 }
 // 그리기 개체 선 종류 — 한/글 2022 실측(probe/mk-L2.mjs): DASH = 토막 ≈ 굵기×1.5(점처럼), DOT = ×7.5, LONG_DASH = ×15 (칸 테두리와 같은 갈래)
 const dashStyle = l => { if (!l?.dash?.length) return 'SOLID'; const k = l.dash[0] / Math.max(1, l.lw || 1); return k <= 3 ? 'DASH' : k <= 10 ? 'DOT' : 'LONG_DASH'; };
-function fillXml(fill, hatch) {
+function fillXml(fill, hatch, clear = 0) {   // clear: 투명도 0~255(한/글 2022 실측 — [hwpx-cowork] 2026-12-28)
   if (!fill && !hatch) return '';
-  return `<hc:fillBrush><hc:winBrush faceColor="${fill || '#FFFFFF'}" hatchColor="${hatch ? hatch.color : '#000000'}"${hatch ? ` hatchStyle="${hatch.style}"` : ''} alpha="0"/></hc:fillBrush>`;
+  return `<hc:fillBrush><hc:winBrush faceColor="${fill || '#FFFFFF'}" hatchColor="${hatch ? hatch.color : '#000000'}"${hatch ? ` hatchStyle="${hatch.style}"` : ''} alpha="${clear}"/></hc:fillBrush>`;
 }
 const SHADOW = '<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>';
 const head = (doc, tag, { z = 0, wrap = 'BEHIND_TEXT', extra = '' }) =>
@@ -275,7 +280,7 @@ export function rect(doc, w, h, o = {}) {
   w = Math.max(1, R(w)); h = Math.max(1, R(h));
   const m = o.margin || [0, 0, 0, 0];
   const dt = o.paras ? `<hp:drawText lastWidth="${w}" name="" editable="0">${sublist(o.paras, o.valign || 'TOP', o.direction || 'HORIZONTAL')}<hp:textMargin left="${m[0]}" right="${m[1]}" top="${m[2]}" bottom="${m[3]}"/></hp:drawText>` : '';
-  return head(doc, 'rect', { z: o.z, wrap: o.wrap, extra: ` ratio="${R(o.ratio || 0)}"` }) + comp(w, h) + lineShape(o.line?.color, o.line?.lw, dashStyle(o.line)) + fillXml(o.fill, o.hatch) + SHADOW + dt +
+  return head(doc, 'rect', { z: o.z, wrap: o.wrap, extra: ` ratio="${R(o.ratio || 0)}"` }) + comp(w, h) + lineShape(o.line?.color, o.line?.lw, dashStyle(o.line)) + fillXml(o.fill, o.hatch, o.clear) + SHADOW + dt +
     `<hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/>` + sz(w, h) + (o.p || pos()) + om() + '</hp:rect>';
 }
 export function ellipse(doc, w, h, o = {}) {
@@ -312,25 +317,28 @@ export function pic(doc, binName, w, h, o = {}) {
  * 글맵시(돌린 글줄용): 한/글에서 글자를 눕힌 채 두는 개체는 글맵시뿐이다(실측 — engine/pdf-flow-textart.js 와 같은 꼴).
  * box = 쪽에서의 상자(HU), angle = 90|270, text, face, color
  */
-export function textArt(doc, box, { angle, text, face, color, p, z = 0 }) {
+export function textArt(doc, box, { angle, text, face, color, p, z = 0, wrap = 'IN_FRONT_OF_TEXT', len = 0, tall = 0, bold = false }) {
   const ORG = 14173;
   const W = Math.max(1, R(box.x1 - box.x0)), H = Math.max(1, R(box.y1 - box.y0));
-  const upright = angle !== 90 && angle !== 270;
-  const w = upright ? W : H, h = upright ? H : W;
-  const dx = upright ? 0 : Math.trunc((w - h) / 2);
-  const rot = upright ? { e1: 1, e2: 0, e3: 0, e4: 0, e5: 1, e6: 0 }
+  // [hwpx-cowork] 2026-12-28 비스듬한 글줄(90° 단위가 아님): len × tall 상자를 가운데에서 angle 만큼 돌리고, 돌린 바깥 상자(W × H)를 자리로 쓴다
+  const slant = len > 0;
+  const upright = !slant && angle !== 90 && angle !== 270;
+  const w = slant ? R(len) : upright ? W : H, h = slant ? R(tall) : upright ? H : W;
+  const dx = upright ? 0 : slant ? Math.trunc((w - W) / 2) : Math.trunc((w - h) / 2), dy = slant ? Math.trunc((H - h) / 2) : dx;
+  const co = Math.cos(angle * Math.PI / 180), si = Math.sin(angle * Math.PI / 180), f6 = v => +v.toFixed(6);
+  const rot = slant ? { e1: f6(co), e2: f6(-si), e3: Math.trunc(w / 2 - w / 2 * co + h / 2 * si), e4: f6(si), e5: f6(co), e6: Math.trunc(h / 2 - w / 2 * si - h / 2 * co) } : upright ? { e1: 1, e2: 0, e3: 0, e4: 0, e5: 1, e6: 0 }
     : angle === 90 ? { e1: 0, e2: -1, e3: Math.trunc(w / 2 + h / 2), e4: 1, e5: 0, e6: Math.trunc(h / 2 - w / 2) }
       : { e1: 0, e2: 1, e3: Math.trunc(w / 2 - h / 2), e4: -1, e5: 0, e6: Math.trunc(w / 2 + h / 2) };
   const id = doc.nid();
-  return `<hp:textart id="${id}" zOrder="${z}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${id}" text="${esc(text)}">` +
-    `<hp:offset x="${(-dx) >>> 0}" y="${dx}"/><hp:orgSz width="${ORG}" height="${ORG}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>` +
-    `<hp:rotationInfo angle="${upright ? 0 : angle}" centerX="${Math.trunc(W / 2)}" centerY="${Math.trunc(H / 2)}" rotateimage="1"/><hp:renderingInfo>` +
-    `<hc:transMatrix e1="1" e2="0" e3="${-dx}" e4="0" e5="1" e6="${dx}"/><hc:scaMatrix e1="${+(w / ORG).toFixed(6)}" e2="0" e3="0" e4="0" e5="${+(h / ORG).toFixed(6)}" e6="0"/>` +
+  return `<hp:textart id="${id}" zOrder="${z}" numberingType="PICTURE" textWrap="${wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${id}" text="${esc(text)}">` +
+    `<hp:offset x="${(-dx) >>> 0}" y="${dy}"/><hp:orgSz width="${ORG}" height="${ORG}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>` +
+    `<hp:rotationInfo angle="${upright ? 0 : R(angle)}" centerX="${Math.trunc(W / 2)}" centerY="${Math.trunc(H / 2)}" rotateimage="1"/><hp:renderingInfo>` +
+    `<hc:transMatrix e1="1" e2="0" e3="${-dx}" e4="0" e5="1" e6="${dy}"/><hc:scaMatrix e1="${+(w / ORG).toFixed(6)}" e2="0" e3="0" e4="0" e5="${+(h / ORG).toFixed(6)}" e6="0"/>` +
     `<hc:rotMatrix e1="${rot.e1}" e2="${rot.e2}" e3="${rot.e3}" e4="${rot.e4}" e5="${rot.e5}" e6="${rot.e6}"/></hp:renderingInfo>` +
     '<hp:lineShape color="#000000" width="0" style="NONE" endCap="ROUND" headStyle="NORMAL" tailStyle="NORMAL" headfill="0" tailfill="0" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="INNER" alpha="0"/>' +
     `<hc:fillBrush><hc:winBrush faceColor="${color || '#000000'}" hatchColor="#000000" alpha="0"/></hc:fillBrush>${SHADOW}` +
     `<hc:pt0 x="0" y="0"/><hc:pt1 x="${ORG}" y="0"/><hc:pt2 x="${ORG}" y="${ORG}"/><hc:pt3 x="0" y="${ORG}"/>` +
-    `<hp:textartPr fontName="${esc(face)}" fontStyle="보통" fontType="TTF" textShape="RECTANGLE" lineSpacing="120" charSpacing="100" align="LEFT"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>` +
+    `<hp:textartPr fontName="${esc(face)}" fontStyle="${bold ? '굵게' : '보통'}" fontType="TTF" textShape="RECTANGLE" lineSpacing="120" charSpacing="100" align="LEFT"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>` +
     sz(W, H) + (p || paperPos(box.x0, box.y0)) + om() + '</hp:textart>';
 }
 

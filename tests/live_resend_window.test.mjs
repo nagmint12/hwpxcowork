@@ -133,6 +133,24 @@ test('같은 사람의 다른 창(같은 옛 기준)이 같은 자리에 친 글
   assert.equal(await textOf(id, at(5)), P[4] + ' 창1더 창2');
 });
 
+// [hwpx-cowork] 2026-12-28 넣은 문단의 임자를 사람만으로 보면 둘째 창의 새 문단이 첫 창의 문단에 맞춰져 그 글을 덮었다(server/live.js newSince).
+// 목적: 같은 사람이 두 창에서 같은 틈에 새 문단을 넣어도 둘 다 남고, 창마다 이어 친 글은 제 문단에만 들어가는지
+test('같은 사람의 두 창이 같은 기준에서 같은 틈에 새 문단을 넣어도 둘 다 남고, 이어 친 글은 제 문단에 한 번만', async () => {
+  const id = await newDoc('two-windows-insert');
+  const w1 = new Client('김검토', id); const w2 = new Client('김검토', id); await w1.open(); await w2.open();
+  const body = async () => (await X('관리자')(`/api/docs/${id}/paragraphs?view=final`)).filter((p) => /^s0\/p\d+$/.test(p.ref)).map((p) => p.text);
+  const before = (await body()).length;
+  await w2.edit((w) => w.insertParagraphAfter(0, 5, '창2 새 문단', ED)); await w2.push({ typing: true });
+  await w1.edit((w) => w.insertParagraphAfter(0, 5, '창1 새 문단', ED)); await w1.push({ typing: true });
+  await w2.setText('s0/p6', '창2 새 문단 이어 침'); await w2.push({ typing: true });
+  await w1.setText('s0/p6', '창1 새 문단 더 침'); await w1.push({ typing: true });
+  await w1.push({ typing: true });   // 응답을 못 받은 재시도
+  const all = await body();
+  assert.equal(all.length, before + 2, JSON.stringify(all));
+  assert.deepEqual(all.filter((x) => x.startsWith('창')).sort(), ['창1 새 문단 더 침', '창2 새 문단 이어 침'], JSON.stringify(all));
+  P.forEach((x) => assert.equal(all.filter((y) => y === x).length, 1, x));
+});
+
 test('같은 글을 다시 보내면(응답을 못 받은 재시도) 바뀌지 않는다', async () => {
   const id = await newDoc('resend-same-text');
   const a = new Client('홍길동', id); const b = new Client('김검토', id);

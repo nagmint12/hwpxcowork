@@ -41,7 +41,7 @@ const idx = (coords, v) => { let best = 0; for (let i = 1; i < coords.length; i+
  *  texts: [{x0,x1,y,size}] (글 조각 — 칸 배정과 칸 나눔에 쓴다)   diags·hatches: 칸에 맞으면 칸 속성으로
  * 표: { x0,y0,x1,y1, xs, ys, cells:[{r,c,rs,cs, x0,y0,x1,y1, fill, hatch, borders:{l,r,t,b}, slash, backSlash, texts:[]}], used:{diags:Set, hatches:Set} }
  */
-export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], softX = [] }) {
+export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], softX = [], softY = [] }) {
   if (!boxes.length && rules.length < 2) return null;
   const xv = [], yv = [];
   for (const b of boxes) { xv.push({ v: b.x0, p: 2 }, { v: b.x1, p: 2 }); yv.push({ v: b.y0, p: 2 }, { v: b.y1, p: 2 }); }
@@ -50,6 +50,7 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     else { xv.push({ v: r.x0, p: 3 }); yv.push({ v: r.y0, p: 1 }, { v: r.y1, p: 1 }); }
   }
   for (const s of softX) xv.push({ v: s.x, p: 0 });
+  for (const s of softY) yv.push({ v: s.y, p: 0 });
   let xs = thin(cluster(xv, TOL), MIN_COL), ys = thin(cluster(yv, TOL), MIN_COL);
   if (xs.length < 2 || ys.length < 2) return null;
   const C = xs.length - 1, R = ys.length - 1;
@@ -105,6 +106,9 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     if (Math.abs(xs[col] - s.x) > TOL) continue;
     for (let r = 0; r < R; r++) if (ys[r] >= s.y0 - TOL && ys[r + 1] <= s.y1 + TOL) softV[r][col] = true;
   }
+  // [hwpx-cowork] 2026-12-28 가로줄 없는 통계표의 행 나눔(softY: {y}) — 선 없는 칸 경계
+  const softH = new Array(R + 1).fill(false);
+  for (const s of softY) { const row = idx(ys, s.y); if (Math.abs(ys[row] - s.y) <= TOL) softH[row] = true; }
   // 바탕 칸을 직사각형 칸으로 합친다
   const cellOf = Array.from({ length: R }, () => new Array(C).fill(-1));
   const cells = [];
@@ -116,7 +120,7 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     let r1 = r + 1;
     grow: while (r1 < R) {
       for (let k = c; k < c1; k++) {
-        if (cellOf[r1][k] >= 0 || !same(r, c, r1, k) || hEdge[r1][k]) break grow;
+        if (cellOf[r1][k] >= 0 || !same(r, c, r1, k) || hEdge[r1][k] || softH[r1]) break grow;
         if (k > c && (vEdge[r1][k] || softV[r1][k])) break grow;
       }
       r1++;
@@ -124,7 +128,7 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     const id = cells.length;
     for (let i = r; i < r1; i++) for (let k = c; k < c1; k++) cellOf[i][k] = id;
     const o = owner[r][c], fo = o?.b.fill ? o : filler[r][c];
-    cells.push({ r, c, rs: r1 - r, cs: c1 - c, x0: xs[c], y0: ys[r], x1: xs[c1], y1: ys[r1], fill: fo?.b.fill || null, alpha: fo?.b.alpha ?? 1, owner: o?.b || null, texts: [], borders: {} });
+    cells.push({ r, c, rs: r1 - r, cs: c1 - c, x0: xs[c], y0: ys[r], x1: xs[c1], y1: ys[r1], fill: fo?.b.fill || null, alpha: fo?.b.alpha ?? 1, owner: o?.b || null, filler: fo?.b || null, texts: [], borders: {} });
   }
   // 칸 변의 선: 그 변의 바탕 변이 모두 선이면 그 선(가장 굵은 것)
   const side = list => (list.length && list.every(Boolean) ? list.reduce((a, b) => (b.lw > a.lw ? b : a)) : null);
