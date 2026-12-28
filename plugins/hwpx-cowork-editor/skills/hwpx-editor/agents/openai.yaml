@@ -1,5 +1,0 @@
-interface:
-  display_name: "Hwpx Cowork Editor"
-  short_description: "한글 파일 읽기·편집 및 새 HWPX 문서 작성"
-policy:
-  allow_implicit_invocation: true
