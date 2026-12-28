@@ -14,6 +14,8 @@
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[0.9.8 APK `HwpxCowork-Android-0.9.8-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.8-20261228)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
+| Claude 플러그인 | **[0.4.5 ZIP `hwpx-cowork-editor-0.4.5.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서를 고치고, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
+| ChatGPT·Codex 플러그인 | **[0.4.5 ZIP `hwpx-cowork-editor-codex-0.4.5.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서를 고치고 새로 만들기([방법](#chatgptcodex에서-쓰기)) |
 
 ### (1) Windows 설치
 
@@ -119,6 +121,16 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 
 `setx` 뒤에는 터미널을 새로 엽니다. 이 PC의 서버에 연결할 때는 `--url`을 뺍니다.
 
+### Claude에서 쓰기
+
+앱을 설치하지 않고 Claude 대화에서 한글 문서(HWPX·HWP)를 읽고, 고치고, 새로 만드는 플러그인입니다.
+
+1. [claude-plugin 릴리스](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)에서 `hwpx-cowork-editor-<판>.zip`을 받습니다. 압축은 풀지 않습니다.
+2. [Claude의 플러그인 화면](https://claude.ai/customize/plugins)에서 [**Add**] → [**Upload plugin**]을 누르고 그 파일을 고른 뒤 [**Upload**]를 누릅니다.
+3. 새 대화에 한글 파일을 첨부해 부탁합니다. 원본은 그대로 두고 새 파일로 저장합니다.
+
+문서를 대화 옆 우측 창의 편집기로 띄워 직접 고칠 수도 있습니다. 고친 뒤 "고친 문서를 파일로 줘"라고 하면 HWPX 파일로 받습니다. Team·Enterprise 계정에서 [**Upload plugin**]이 보이지 않으면 조직 소유자가 막아 둔 것입니다.
+
 ### ChatGPT·Codex에서 쓰기
 
 앱을 설치하지 않고 ChatGPT·Codex 대화에서 한글 문서(HWPX·HWP)를 읽고, 고치고, 새로 만드는 플러그인입니다.
@@ -127,7 +139,7 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 2. ChatGPT 웹의 [**Plugins**] → [**+**] → [**Add ZIP file**]로 그 파일을 올립니다.
 3. 새 대화에서 `@Hwpx Cowork Editor`를 고르고 한글 파일을 첨부해 부탁합니다. 원본은 그대로 두고 새 파일로 저장합니다.
 
-편집 엔진은 ZIP 안에 들어 있어 따로 받지 않습니다. 결과는 HWPX 파일로 받으며, 화면에서 직접 고치는 편집기는 없습니다. 엔진을 준비하지 못한다고 나오면 같은 ZIP을 대화에도 첨부합니다. 0.4.4를 올려 두었다면 지우고 새 ZIP을 올립니다. 실제 ChatGPT 웹 대화에서는 아직 확인하지 못했습니다.
+편집 엔진은 ZIP 안에 들어 있어 따로 받지 않습니다. 결과는 HWPX 파일로 받으며, 화면에서 직접 고치는 편집기는 없습니다. 엔진을 준비하지 못한다고 나오면 같은 ZIP을 대화에도 첨부합니다. 0.4.4를 올려 두었다면 지우고 새 ZIP을 올립니다.
 
 자세한 안내: [운영·AI 연결 매뉴얼](docs/DEPLOYMENT_AND_AI_GUIDE.md) · [개인 에이전트 연결](docs/AGENT_SETUP.md) · [API 실행기](docs/API_MCP_AGENT.md) · [문서함 권한](docs/LIBRARY_SPEC.md)
 
