@@ -267,7 +267,7 @@ impl DocumentCore {
         let measured = self.measured_sections.get(section)?.get_measured_table(para, control)?;
         let whole = measured.whole.as_deref().filter(|whole| whole.fits(table))?;
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, owner) };
         let made;
         let spec = match &measured.spec {
@@ -317,7 +317,7 @@ impl DocumentCore {
             return None;
         };
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, owner) };
         let spec = table_spec(table, cx.styles).ok()?;
         let at = spec.cells.get(cell)?;

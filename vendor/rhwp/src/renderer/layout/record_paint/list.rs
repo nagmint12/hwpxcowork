@@ -352,21 +352,6 @@ fn overlap_width(overlap: &crate::model::control::CharOverlap, styles: &Resolved
     })
 }
 
-/// 번호 꼴에 남은 `^` 는 그리지 않는다 — 조판이 빼고 잰다(`composer/line_list.rs marker`).
-fn drop_carets(text: &mut Option<(String, MarkerHead)>, para: &mut Paragraph, bullet: bool) {
-    if bullet {
-        return;
-    }
-    if let Some((text, _)) = text.as_mut().filter(|(text, _)| text.contains('^')) {
-        *text = text.replace('^', "");
-    }
-    if let NumberingMarker::Text(text, _) = &mut para.numbering_marker {
-        if text.contains('^') {
-            *text = text.replace('^', "");
-        }
-    }
-}
-
 struct RecordLinesScope<'a>(&'a LayoutEngine, Option<RecordLines>);
 impl Drop for RecordLinesScope<'_> {
     fn drop(&mut self) {
@@ -521,7 +506,6 @@ impl LayoutEngine {
                     made.composed = numbered;
                 }
             }
-            drop_carets(&mut made.composed.numbering_text, &mut made.para, bullet);
 
             let ctx = self.cell_context(host, own.cell, rec.para as usize, own.text_direction);
             // 문단 테두리의 위끝은 앞 간격까지다(줄의 위끝은 간격 아래).

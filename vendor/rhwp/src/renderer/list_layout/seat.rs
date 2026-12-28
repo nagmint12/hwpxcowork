@@ -288,8 +288,7 @@ impl MeasuredTable {
 
     /// 어디에 놓이는지 모르는 부름(본문 밖 문단의 줄 짓기, 가져온 HTML 표)이 묻는 표 하나의 측정.
     pub(crate) fn alone<S: Storage>(table: &Table, styles: &ResolvedStyleSet, dpi: f64, storage: &S) -> Result<Self, S::Error> {
-        let styles = styles.for_lists();
-        Self::from_record(&measure(&ListSetup::PLAIN.cx(&styles, dpi), table), table, (0, 0, Seating::of(table, 1)), dpi, storage)
+                Self::from_record(&measure(&ListSetup::PLAIN.cx(&styles, dpi), table), table, (0, 0, Seating::of(table, 1)), dpi, storage)
     }
 
     /// 줄 짓기가 글자처럼 표의 크기를 물을 때, 이미 얹힌 새 길의 크기로 답한다(`Table::seat`).

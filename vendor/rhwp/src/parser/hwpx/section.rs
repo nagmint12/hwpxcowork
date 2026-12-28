@@ -738,6 +738,8 @@ fn parse_paragraph_body(
                     hp_p_id = s.parse::<u32>().unwrap_or(0);
                 }
             }
+            // [hwpx-cowork] 2026-12-28 숨긴 변경 추적을 뺀 자리의 표지(`tracked_changes.rs` 가 적는다).
+            b"rhwpHidden" => para.hidden_change_content = true,
             b"paraPrIDRef" => {
                 has_para_shape_ref = true;
                 para.para_shape_id = parse_u16(&attr);
@@ -1323,8 +1325,12 @@ fn parse_paragraph_body(
         hwp5_only_leading_slots += 1;
     }
     para.hwpx_axis_shift = 8 * hwp5_only_leading_slots;
-    para.has_para_text =
-        !para.text.is_empty() || !para.controls.is_empty() || !para.title_marks.is_empty();
+    // [hwpx-cowork] 2026-12-28 앞 문단에서 연 필드의 끝(`orphan_field_ends`)도 글 흐름에서 여덟 칸을 갖는 부호다. 빠뜨리면 아래에서 '글이 없는 문단'으로 보고
+    // 끝 부호의 글자 모양을 버려 줄 높이가 문단 끝 글자의 것이 된다(한/글 2022 시험지 `x12_field` 끝_빈글: 22pt 끝 부호 뒤 11pt → 2,000 ↔ 1,100. 공개 문서 `issue3637` 문단 133).
+    para.has_para_text = !para.text.is_empty()
+        || !para.controls.is_empty()
+        || !para.title_marks.is_empty()
+        || !para.orphan_field_ends.is_empty();
 
     // [hwpx-cowork] 빈 문단의 0길이 run들은 같은 끝 문자에 겹친다.
     // 한/글 2022 재저장과 쪽 그림에서 끝 run의 글자모양만 그 줄 높이·간격에 쓰였다.

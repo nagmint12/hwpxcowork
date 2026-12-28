@@ -251,6 +251,9 @@ pub(crate) fn outer_margins_hwp(equation: &crate::model::control::Equation) -> (
     )
 }
 
+/// 줄 폭을 통째로 차지하는 개체의 폭 대신 쓰는 값(1m 남짓 — 한/글 용지의 최대보다 넓다).
+const WIDER_THAN_ANY_LINE_HWP: i32 = 400_000;
+
 /// 글자처럼 수식이 줄에서 차지하는 (폭, 높이, 기준선) — 바깥 여백 포함.
 /// 기준선은 여백까지 든 상자 높이 × baseLine% 다(한/글 s1_4 outMargin 위·아래 500/2000: 기준선 2808/5433
 /// = (2306+1000)×0.86 / (2306+4000)×0.86 — 위 여백 + sz.height×86% 가 아니다).
@@ -278,8 +281,11 @@ pub(crate) fn flow_occupied_metrics_hwp(
     };
     // [hwpx-cowork] 2026-12-27 왼쪽·오른쪽 캡션의 폭과 간격도 줄에서 차지한다(그림·도형·표와 같은 몫 — 공개 문서 `task2070` 문단 399: 수식 뒤의 글이 다음 줄로 간다).
     let beside = crate::renderer::composer::tac_caption_extra_width_hu(equation.caption.as_ref());
+    // [hwpx-cowork] 2026-12-28 줄 단위 수식은 줄 폭 전체다. 폭을 받지 않는 이 자리에서는 어떤 줄보다도 넓은 값을 주어, 줄 채움이 앞뒤 글과 다른 줄에 놓게 한다
+    // (줄 폭을 아는 자리 — `relative_boxes`·`inline_sizes` — 는 그 폭을 쓴다. 시험지 `x11_rel` 줄_*).
+    let width = if equation.takes_whole_line() { WIDER_THAN_ANY_LINE_HWP } else { (w as i32).saturating_add(l).saturating_add(r).saturating_add(beside) };
     (
-        (w as i32).saturating_add(l).saturating_add(r).saturating_add(beside),
+        width,
         occupied_h,
         baseline,
     )

@@ -24,7 +24,7 @@ use crate::renderer::hwpunit_to_px;
 // [Task #836] 미주 paragraph의 가상 para_index = paragraphs.len() + endnote 내 순번.
 // rendering.rs에서 paragraphs + endnote_paragraphs를 합쳐서 전달.
 use super::pagination::{
-    estimate_footnote_note_height, footnote_between_notes_margin_px,
+    footnote_between_notes_margin_px,
     footnote_separator_overhead_px, ColumnContent, EndnoteDeferral, EndnoteParaSource, EndnoteRef,
     FootnoteFragment, FootnoteRef, FootnoteSource, HeaderFooterRef, PageContent, PageItem,
     PaginationResult,
@@ -146,8 +146,6 @@ pub struct TypesetEngine {
         std::sync::Arc<crate::renderer::render_normalization::RenderNormalizationOverlay>,
     // [hwpx-cowork] 2026-12-24 새 길 표 조각을 짜는 목록 스타일(열쇠 = 구역 스타일의 주소·탭).
     record_list_styles: std::cell::RefCell<Option<((usize, u64), std::sync::Arc<ResolvedStyleSet>)>>,
-    // [hwpx-cowork] 2026-12-24 새 길 표의 칸 안 각주를 재는 구역 스타일(같은 열쇠).
-    record_note_styles: std::cell::RefCell<Option<((usize, u64), std::sync::Arc<ResolvedStyleSet>)>>,
     // [hwpx-cowork] 2026-12-28 문서가 쥔 본문 문단 줄의 기억(`inline_flow::rows_memo`).
     body_rows_memo: Option<std::sync::Arc<crate::renderer::inline_flow::rows_memo::BodyRowsMemo>>,
 }
@@ -571,7 +569,6 @@ impl TypesetEngine {
             float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             render_normalization,
             record_list_styles: Default::default(),
-            record_note_styles: Default::default(),
             body_rows_memo: None,
         }
     }
@@ -956,7 +953,7 @@ mod tests {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
-            page_starts_on_bump: false,
+            page_starts_on_bump: 0,
             section_index: 0,
             layout: PageLayoutInfo::from_page_def(
                 &a4_page_def(),

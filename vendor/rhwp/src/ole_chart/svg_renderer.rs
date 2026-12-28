@@ -25,9 +25,14 @@ pub(super) fn render_legacy_column_fragment(
     if let Some(body) =
         super::legacy_column_renderer::render(chart, presentation, bounds[2], bounds[3], dpi)
     {
-        return format!("<g class=\"hwp-ole-chart hwp-ole-chart-rust-svg\" data-rhwp-ole-chart-renderer=\"rust-svg\" data-rhwp-ole-chart-schema=\"{}\" data-rhwp-ole-chart-version=\"{}\" data-rhwp-bin-data-id=\"{}\" transform=\"translate({:.2} {:.2})\">{body}</g>", OLE_CHART_IR_SCHEMA, OLE_CHART_IR_VERSION, bin_data_id, bounds[0], bounds[1]);
+        return chart_group(&body, bounds, bin_data_id);
     }
     render_fragment(chart, Some(presentation), bounds, bin_data_id, dpi)
+}
+
+/// 그린 차트를 제 자리에 놓는 묶음.
+pub(super) fn chart_group(body: &str, bounds: [f64; 4], bin_data_id: u32) -> String {
+    format!("<g class=\"hwp-ole-chart hwp-ole-chart-rust-svg\" data-rhwp-ole-chart-renderer=\"rust-svg\" data-rhwp-ole-chart-schema=\"{}\" data-rhwp-ole-chart-version=\"{}\" data-rhwp-bin-data-id=\"{}\" transform=\"translate({:.2} {:.2})\">{body}</g>", OLE_CHART_IR_SCHEMA, OLE_CHART_IR_VERSION, bin_data_id, bounds[0], bounds[1])
 }
 
 fn render_fragment(

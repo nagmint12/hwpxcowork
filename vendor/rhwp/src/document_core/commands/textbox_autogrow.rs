@@ -41,7 +41,7 @@ impl DocumentCore {
     ) {
         let hwpx = document.layout_profile().hwpx_container();
         let stored_lines = keeps_stored_lines(&document.doc_info);
-        let lists = styles.for_lists();
+        let lists = styles;
         for section in &mut document.sections {
             // [hwpx-cowork] X1: 구역 줄 격자 공급의 실제 구역 걸음을 글상자 목록 측정에 전달한다.
             let grid = if hwpx {

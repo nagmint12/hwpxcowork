@@ -175,7 +175,7 @@ fn a_piece_taken_from_the_measured_table_equals_one_laid_from_scratch() {
     let Control::Table(table) = &owner.paragraphs[para].controls[control] else { panic!() };
     let measured = core.measured_sections[0].get_measured_table(para, control).unwrap();
     let (whole, spec) = (measured.whole.as_deref().unwrap(), measured.spec.as_deref().unwrap());
-    let styles = core.styles.for_lists();
+    let styles = &core.styles;
     let cx = core.list_cx(&styles, owner);
     let mut cut = 0;
     for a in (500..whole.size.1 + 1_500).step_by(377) {

@@ -77,6 +77,14 @@ impl Equation {
         ))
     }
 
+    /// [hwpx-cowork] 2026-12-28 줄 단위 수식(`lineMode="LINE"`, 너비 기준은 늘 단) — 적힌 너비와 상관없이 단 폭을 통째로 차지해 제 줄을 갖고, 수식은 그 가운데에 놓인다(한/글 2022 시험지 `x11_rel`
+    /// 줄_* 11꼴: 너비 2,000·5,875·20,000, 앞뒤 글, 문단 여백·들여쓰기·정렬, 표 칸). 글자 단위 수식의 너비는 기준이 무엇으로 적혔든 길이다(글자_단·글자_쪽).
+    pub fn takes_whole_line(&self) -> bool {
+        self.common.treat_as_char
+            && (self.attr | self.eqedit) & super::EQUATION_LINE_MODE_BIT != 0
+            && self.common.width_criterion == crate::model::shape::SizeCriterion::Column
+    }
+
     /// 파서가 읽기를 마친 구형 개체만 선언 프레임의 소유자로 봉인한다.
     pub(crate) fn retain_legacy_source_frame(&mut self) {
         self.legacy_source_frame_seal = (self.version_info.is_empty()

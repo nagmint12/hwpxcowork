@@ -25,6 +25,73 @@ pub(super) fn inset(section: &Section) -> f64 {
         _ => 40.0,
     }
 }
+/// 제목의 가운데 점과 제목까지 예약한 위끝.
+/// Section 기본 여백은 160/150twip이며 제목은 내부 여백을 항상 예약한다.
+pub(super) fn title_slot(
+    p: &Presentation,
+    width: f64,
+    dpi: f64,
+) -> Option<(Option<[f64; 2]>, f64)> {
+    let unit = dpi / 1440.0;
+    let top = frame_width(p) * unit;
+    let Some(text) = &p.title else {
+        return Some((None, top));
+    };
+    let external = SECTION_EXTERNAL_TWIP * unit;
+    let internal = SECTION_INTERNAL_TWIP * unit;
+    let block_height = measure(text, &text.font, dpi)?.height + SECTION_PADDING_TWIP * unit;
+    let center = top + external + internal + block_height / 2.0;
+    Some((
+        Some([width / 2.0, center]),
+        top + external + 2.0 * internal + block_height,
+    ))
+}
+
+/// 테두리 선의 폭(twip) — 그리지 않으면 0.
+pub(super) fn frame_width(p: &Presentation) -> f64 {
+    p.backdrop
+        .as_ref()
+        .filter(|b| b.frame_enabled)
+        .map_or(0.0, |b| b.frame_width)
+}
+
+/// [hwpx-cowork] 2026-12-28 원·가로막대가 쓰는 플롯 안쪽 상자(왼쪽·위·오른쪽·아래).
+/// 한/글 2022: 자리가 자동(1)이면 틀에서 160twip 과 안쪽 여백을 뺀 자리에서 제목·범례를 더 빼고, 사용자가 옮긴
+/// 자리(8)면 저장 상자를 틀 크기에 비례해 옮긴다(시험지 `x13_pie` 17사례, 문서 issue8759 47~51쪽 — 모두 0.3pt 안).
+pub(super) fn plot_area(
+    p: &Presentation,
+    [width, height]: [f64; 2],
+    reserved_top: f64,
+    legend: Option<&LegendLayout>,
+    dpi: f64,
+) -> Option<[f64; 4]> {
+    let unit = dpi / 1440.0;
+    let margin = inset(&p.plot_section) * unit;
+    let edge = frame_width(p) * unit + SECTION_EXTERNAL_TWIP * unit;
+    let [left, top, right, bottom] = match p.plot_section.location {
+        1 => {
+            let external = SECTION_EXTERNAL_TWIP * unit;
+            let (mut right, mut bottom) = (width - edge, height - edge);
+            match (legend, p.legend_section.as_ref().map(|s| s.location)) {
+                (Some(legend), Some(4)) => right = legend.section_left - external,
+                (Some(legend), Some(6)) => bottom = legend.section_top - external,
+                _ => {}
+            }
+            [edge, reserved_top + external, right, bottom]
+        }
+        8 => {
+            // 저장 좌표는 아래에서 위로 센다.
+            let [x0, y0, x1, y1] = p.extent;
+            let [sx, sy] = [width / (x1 - x0), height / (y1 - y0)];
+            let [l, b, r, t] = p.plot;
+            [(l - x0) * sx, (y1 - t) * sy, (r - x0) * sx, (y1 - b) * sy]
+        }
+        _ => return None,
+    };
+    let area = [left + margin, top + margin, right - margin, bottom - margin];
+    (area.iter().all(|v| v.is_finite()) && area[0] < area[2] && area[1] < area[3]).then_some(area)
+}
+
 impl ColumnLayout {
     pub fn new(p: &Presentation, width: f64, height: f64, dpi: f64) -> Option<Self> {
         let value = p.labels[1].as_ref()?;
@@ -34,25 +101,9 @@ impl ColumnLayout {
         let value_height = value_measure.height;
         let category_height = measure(category, &category.font, dpi)?.height;
         let unit = dpi / 1440.0;
-        let frame = p
-            .backdrop
-            .as_ref()
-            .filter(|b| b.frame_enabled)
-            .map_or(0.0, |b| b.frame_width);
-        let frame_pad = frame * unit;
-        // Section 기본 여백은 160/150twip이며 제목은 내부 여백을 항상 예약한다.
+        let frame_pad = frame_width(p) * unit;
         let external = SECTION_EXTERNAL_TWIP * unit;
-        let title_internal = SECTION_INTERNAL_TWIP * unit;
-        let mut reserved_top = frame_pad;
-        let title = if let Some(text) = &p.title {
-            let line_height = measure(text, &text.font, dpi)?.height;
-            let block_height = line_height + SECTION_PADDING_TWIP * unit;
-            let center = reserved_top + external + title_internal + block_height / 2.0;
-            reserved_top += external + 2.0 * title_internal + block_height;
-            Some([width / 2.0, center])
-        } else {
-            None
-        };
+        let (title, reserved_top) = title_slot(p, width, dpi)?;
         let legend = if let Some(font) = p.legend_font.as_ref() {
             Some(LegendLayout::new(
                 p,

@@ -96,14 +96,14 @@ impl TypesetEngine {
         crate::renderer::hwpunit_to_px(hu, self.dpi)
     }
 
-    /// 목록 스타일. 본문과 다른 글꼴을 고르는 문서에서는 사본이 크므로 엔진이 하나를 쥐고 함께 쓴다.
+    /// 구역 스타일의 사본 — 대기열의 표와 각주가 구역보다 오래 들고 있는다. 엔진이 하나를 쥐고 함께 쓴다.
     pub(in crate::renderer::typeset) fn record_styles(&self, styles: &ResolvedStyleSet) -> Arc<ResolvedStyleSet> {
         let key = (std::ptr::from_ref(styles) as usize, styles.section_tab_key());
         let mut kept = self.record_list_styles.borrow_mut();
         match kept.as_ref().filter(|(known, _)| *known == key) {
             Some((_, lists)) => lists.clone(),
             None => {
-                let lists = Arc::new(styles.for_lists().into_owned());
+                let lists = Arc::new(styles.clone());
                 *kept = Some((key, lists.clone()));
                 lists
             }

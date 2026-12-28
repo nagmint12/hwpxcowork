@@ -8,7 +8,7 @@ use super::legacy_text_metrics::cached_size;
 use super::svg_renderer::{escape_xml_text, font_attributes, format_axis_value, series_fill};
 use super::OleChart;
 
-fn color(value: u32) -> String {
+pub(super) fn color(value: u32) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
         value & 255,
@@ -17,11 +17,11 @@ fn color(value: u32) -> String {
     )
 }
 
-fn plain(font: &Font) -> bool {
+pub(super) fn plain(font: &Font) -> bool {
     font.style == 0 && font.effects == 0
 }
 
-fn supported(backdrop: Option<&Backdrop>) -> bool {
+pub(super) fn supported(backdrop: Option<&Backdrop>) -> bool {
     backdrop.is_none_or(|b| !b.shadow_enabled && matches!(b.fill_kind, 0 | 1))
 }
 
@@ -34,7 +34,7 @@ fn frame_stroke_width(twips: f64, dpi: f64) -> f64 {
     (pen * dpi / FRAME_PRINT_DPI).max(dpi / reference_dpi)
 }
 
-fn line(svg: &mut String, bounds: [f64; 4], pen: Pen, unit: f64) {
+pub(super) fn line(svg: &mut String, bounds: [f64; 4], pen: Pen, unit: f64) {
     if !pen.enabled {
         return;
     }
@@ -95,23 +95,7 @@ pub(super) fn render(
     let plot_h = bottom - top;
     let axis = p.axes[0];
     let mut svg = String::new();
-    if let Some(b) = p.backdrop.as_ref() {
-        if b.fill_kind == 1 {
-            let _ = write!(
-                svg,
-                "<rect width=\"{width:.4}\" height=\"{height:.4}\" fill=\"{}\"/>",
-                color(b.fill_color)
-            );
-        }
-        if b.frame_enabled {
-            let stroke = frame_stroke_width(b.frame_width, dpi);
-            let _ = write!(svg, "<rect x=\"{:.4}\" y=\"{:.4}\" width=\"{:.4}\" height=\"{:.4}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{stroke:.4}\"/>", stroke / 2.0, stroke / 2.0, width - stroke, height - stroke, color(b.frame_color));
-        }
-    }
-    if let (Some(title), Some([x, y])) = (p.title.as_ref(), layout.title) {
-        let attrs = font_attributes(Some(&title.font), dpi, "");
-        let _ = write!(svg, "<text x=\"{:.4}\" y=\"{:.4}\" {attrs} text-anchor=\"middle\" dominant-baseline=\"central\" xml:space=\"preserve\">{}</text>", x, y, escape_xml_text(&title.value));
-    }
+    frame_and_title(&mut svg, p, [width, height], layout.title, dpi);
     let value_attrs = font_attributes(Some(&value.font), dpi, "");
     let vertical = p.axis_styles[1];
     let horizontal = p.axis_styles[0];
@@ -186,15 +170,52 @@ pub(super) fn render(
         }
     }
     if let Some(legend) = layout.legend {
-        let attrs = font_attributes(p.legend_font.as_ref(), dpi, "");
-        for (index, _) in chart.series.iter().enumerate() {
-            let [x, y] = legend.origin(index);
-            let size = legend.marker;
-            let label = p.series[index].legend.as_ref()?;
-            let name = &label.value;
-            let [label_x, label_y] = legend.label_origin(index);
-            let _ = write!(svg, "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{size:.4}\" height=\"{size:.4}\" fill=\"{}\"/><text x=\"{label_x:.4}\" y=\"{label_y:.4}\" {attrs} dominant-baseline=\"central\">{}</text>", series_fill(Some(p), index), escape_xml_text(name));
-        }
+        legend_items(&mut svg, p, &legend, dpi)?;
     }
     Some(svg)
+}
+
+/// 차트 바탕·테두리와 제목. 옛 차트의 모든 종류가 함께 쓴다.
+pub(super) fn frame_and_title(
+    svg: &mut String,
+    p: &Presentation,
+    [width, height]: [f64; 2],
+    title_center: Option<[f64; 2]>,
+    dpi: f64,
+) {
+    if let Some(b) = p.backdrop.as_ref() {
+        if b.fill_kind == 1 {
+            let _ = write!(
+                svg,
+                "<rect width=\"{width:.4}\" height=\"{height:.4}\" fill=\"{}\"/>",
+                color(b.fill_color)
+            );
+        }
+        if b.frame_enabled {
+            let stroke = frame_stroke_width(b.frame_width, dpi);
+            let _ = write!(svg, "<rect x=\"{:.4}\" y=\"{:.4}\" width=\"{:.4}\" height=\"{:.4}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{stroke:.4}\"/>", stroke / 2.0, stroke / 2.0, width - stroke, height - stroke, color(b.frame_color));
+        }
+    }
+    if let (Some(title), Some([x, y])) = (p.title.as_ref(), title_center) {
+        let attrs = font_attributes(Some(&title.font), dpi, "");
+        let _ = write!(svg, "<text x=\"{:.4}\" y=\"{:.4}\" {attrs} text-anchor=\"middle\" dominant-baseline=\"central\" xml:space=\"preserve\">{}</text>", x, y, escape_xml_text(&title.value));
+    }
+}
+
+/// 범례의 색 칸과 글.
+pub(super) fn legend_items(
+    svg: &mut String,
+    p: &Presentation,
+    legend: &super::legacy_legend_layout::LegendLayout,
+    dpi: f64,
+) -> Option<()> {
+    let attrs = font_attributes(p.legend_font.as_ref(), dpi, "");
+    for (index, series) in p.series.iter().enumerate() {
+        let [x, y] = legend.origin(index);
+        let size = legend.marker;
+        let name = &series.legend.as_ref()?.value;
+        let [label_x, label_y] = legend.label_origin(index);
+        let _ = write!(svg, "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{size:.4}\" height=\"{size:.4}\" fill=\"{}\"/><text x=\"{label_x:.4}\" y=\"{label_y:.4}\" {attrs} dominant-baseline=\"central\">{}</text>", series_fill(Some(p), index), escape_xml_text(name));
+    }
+    Some(())
 }

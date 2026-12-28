@@ -9,7 +9,9 @@ pub mod ir;
 mod legacy_column_layout;
 mod legacy_column_renderer;
 mod legacy_combo_renderer;
+mod legacy_horizontal_bar_renderer;
 mod legacy_legend_layout;
+mod legacy_pie_renderer;
 mod legacy_presentation;
 mod legacy_string;
 mod legacy_text_metrics;
@@ -72,6 +74,13 @@ pub fn render_ole_chart_svg_fragment_with_contents_at_dpi(
                 bin_data_id,
                 dpi,
             );
+        }
+        // [hwpx-cowork] 2026-12-28 저장된 종류대로 그린다 — 원형(14)·쌓은 가로막대형(11).
+        let size = [bounds[2], bounds[3]];
+        if let Some(body) = legacy_pie_renderer::render(chart, &presentation, size, dpi)
+            .or_else(|| legacy_horizontal_bar_renderer::render(chart, &presentation, size, dpi))
+        {
+            return svg_renderer::chart_group(&body, bounds, bin_data_id);
         }
         if let Some(svg) = legacy_combo_renderer::render(chart, &presentation, bounds) {
             return svg;

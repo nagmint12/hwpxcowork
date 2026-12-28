@@ -727,28 +727,6 @@ fn painted_counts_distinct_body_tables_and_a_refusal_spends_nothing() {
     assert_eq!(painted_tables(doc + 1), 0);
 }
 
-/// 본문 스타일을 넘겨도 칸 글은 목록 글꼴로 그린다 — 줄을 끊은 글꼴과 그린 글꼴이 같아야 한다.
-#[test]
-fn cells_are_drawn_with_the_fonts_that_broke_the_lines() {
-    let mut styles = styles();
-    let mut lists = styles.char_styles.clone();
-    lists[0].font_size *= 2.0;
-    styles.list_char_styles = Some(lists.into());
-    let t = inline_table();
-    let engine = LayoutEngine::new(DPI);
-    let record = whole(&styles.for_lists(), &t);
-    let size = |engine: &LayoutEngine| {
-        let node = paint(engine, &t, &record.table.record, &host(&styles));
-        let made = cells(&node)[0].1.clone();
-        runs(lines(&made)[0].1)[0].style.font_size
-    };
-    let want = 22.0 * DPI / 72.0;
-    assert!((size(&engine) - want).abs() < 1e-9);
-    let tables = [measured((3, 0), Some(record.clone()))];
-    let _body = engine.enter_body_tables(0, &[], &tables, &styles, false);
-    assert!((size(&engine) - want).abs() < 1e-9);
-}
-
 /// 자동 내어쓰기 머리표 — 첫 줄의 글은 max(머리표 폭, 들여쓰기), 뒤 줄은 머리표 폭에서 들여쓰기를 뺀 자리에서 시작한다. 한/글 2022 공개 문서 `issue8891`:
 /// 머리표 폭 1,500 안에 드는 들여쓰기 930·70 의 줄은 들여쓰기 표지가 뒤 줄에만 있고, 첫 줄의 글은 들여쓰기와 상관없이 같은 자리다. 여기서는 기본 글머리표
 /// (11pt, 폭 1em + 거리 50% = 1,650).

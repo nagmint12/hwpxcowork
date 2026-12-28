@@ -3662,6 +3662,15 @@ impl LayoutEngine {
         }
         textbox_node.bbox.y = new_top;
         textbox_node.bbox.height = new_bottom - new_top;
+        // [hwpx-cowork] 2026-12-28 안쪽 여백으로 나간 개체는 글상자 테두리까지 보인다 — 인쇄 자르기(`print_clip_bbox`)와 같다. 가로만 안쪽 여백에서 잘려 왼쪽으로 499HU 나간 차트의 끝 글자가
+        // 사라졌다(공개 문서 `issue8759` 51쪽, 한/글 2022 PDF 는 온전하다). 글줄은 종전 그대로다.
+        let (left, right) = (textbox_node.bbox.x, textbox_node.bbox.x + textbox_node.bbox.width);
+        let objects = textbox_node.children.iter().filter(|child| !matches!(child.node_type, RenderNodeType::TextLine(_)) && child.bbox.width > 0.0);
+        let (near, far) = objects.fold((left, right), |(near, far), child| (near.min(child.bbox.x), far.max(child.bbox.x + child.bbox.width)));
+        let near = near.max(shape_bounds.x).min(left);
+        let far = far.min(shape_bounds.x + shape_bounds.width).max(right);
+        textbox_node.bbox.x = near;
+        textbox_node.bbox.width = far - near;
     }
 
     /// 비인라인 글상자: 절대배치 자식 도형(하단 장식 등)이 박스 세로를 넘으면

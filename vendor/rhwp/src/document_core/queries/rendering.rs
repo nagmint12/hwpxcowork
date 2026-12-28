@@ -742,7 +742,7 @@ fn insert_hwp3_title_filler_page(result: &mut PaginationResult, section_index: u
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index,
         layout: first_page.layout.clone(),
         column_contents: Vec::new(),
@@ -5452,7 +5452,9 @@ impl DocumentCore {
                 if let Some(result) = self.pagination.get_mut(idx) {
                     let delta = match result.pages.first() {
                         Some(first) if !first.page_number_restarted => {
-                            i64::from(carry_last_page_number) + 1 - i64::from(first.page_number)
+                            // [hwpx-cowork] 2026-12-28 홀짝 맞춤으로 올린 번호가 아니라 이어 센 번호로 견준다.
+                            i64::from(carry_last_page_number) + 1
+                                - i64::from(crate::renderer::page_number::carried_page_number(first))
                         }
                         _ => 0,
                     };

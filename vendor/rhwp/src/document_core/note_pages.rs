@@ -160,9 +160,10 @@ fn collect(paragraphs: &[Paragraph], site: Site, path: &[(usize, usize, usize)],
                     }
                 }
                 Control::Shape(shape) => {
-                    if let Some(text_box) = shape.drawing().and_then(|d| d.text_box.as_ref()) {
+                    let grouped = matches!(**shape, crate::model::shape::ShapeObject::Group(_));
+                    for text_box in (0..shape.textbox_shape_count()).filter_map(|index| shape.textbox_shape_at(index)?.drawing()?.text_box.as_ref()) {
                         let inner = match site {
-                            Site::Body => Site::TextBox { para: pi, shape: ci },
+                            Site::Body if !grouped => Site::TextBox { para: pi, shape: ci },
                             _ => Site::Deep { para: top },
                         };
                         collect(&text_box.paragraphs, inner, &[], index, body, out);

@@ -43,7 +43,6 @@ impl LayoutEngine {
             || ListSetup { line_grid: self.section_line_grid_hu(), space_columns: self.section_column_spacing_hu.get().unwrap_or(0), stored_lines: true },
             |(setup, _)| *setup,
         );
-        let styles = &*self.list_styles(styles);
         let cx = ListCx { memo: kept.as_ref().map(|(_, memo)| &**memo), ..setup.cx(styles, self.dpi) };
         measure(&cx, table)
     }

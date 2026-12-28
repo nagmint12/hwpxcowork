@@ -304,7 +304,12 @@ pub(crate) fn expand_numbering_format(
                     }
                     continue;
                 }
-                _ => {}
+                // [hwpx-cowork] 2026-12-28 `^^` 는 `^` 한 글자, 숫자·n·N 이 따르지 않는 `^` 는 버린다(한/글 2022 시험지 `x9_num` 15꼴: `^□` → □, `a^b` → ab, `^1^` → 1,
+                // `^^1` → ^1). 폭을 재는 쪽과 그리는 쪽이 저마다 `^` 를 빼던 것을 글을 만드는 여기 한 곳으로 모았다 — 본문 그리기만 빼지 않아 `^□` 가 보였다(공개 문서 `issue10087`).
+                Some('^') => {
+                    chars.next();
+                }
+                _ => continue,
             }
         }
         result.push(ch);
@@ -320,8 +325,9 @@ pub(crate) fn numbering_reference_half_ems(format_str: &str, numbering: &Numberi
     let mut halves = 0u16;
     let mut chars = format_str.chars().peekable();
     while let Some(ch) = chars.next() {
-        let code = (ch == '^').then(|| chars.next_if(|next| matches!(next, '0'..=':' | 'n' | 'N')));
+        let code = (ch == '^').then(|| chars.next_if(|next| matches!(next, '0'..=':' | 'n' | 'N' | '^')));
         halves = halves.saturating_add(match code {
+            Some(Some('^')) => 1,
             Some(Some('n')) => levels * 2 - 1,
             Some(Some('N')) => levels * 2,
             Some(Some(digit)) => {

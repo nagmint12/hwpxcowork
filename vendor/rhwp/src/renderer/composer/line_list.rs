@@ -143,7 +143,12 @@ pub(crate) fn control_marks(para: &Paragraph) -> Vec<u32> {
         let next = para.char_offsets.get(at).copied().unwrap_or(para.char_count.saturating_sub(1));
         // 앞 문단에서 연 필드의 끝은 파일에 적힌 차례대로 — 앞에 둔 부호가 있으면 그 부호 바로 뒤다.
         let ends = || para.orphan_field_ends.iter().filter(|end| end.char_idx == at).map(|end| end.controls_before.unwrap_or(0).min(to));
-        let closing = para.field_ranges.iter().filter(|r| r.end_char_idx == at && r.start_char_idx < at).count()
+        // [hwpx-cowork] 2026-12-28 앞에서 연 필드가 이 틈의 개체를 감싸면(`inner_slot_count`) 그 끝은 마지막으로 감싼 개체 바로 뒤다. 틈의 맨 앞에 두면 누름틀 [빈칸][표] 의 표가 여덟 칸 뒤로 밀려,
+        // 저장 줄(표에서 시작)의 첫 자리가 빈 줄이 되고 표가 한 줄 아래로 간다(한/글 2022 시험지 `x12_field` 안_빈칸표: 9 ↔ 17. 공개 문서 `issue8641` 문단 5).
+        let last_inside = |r: &crate::model::paragraph::FieldRange| {
+            Some(r.control_idx + r.inner_slot_count).filter(|last| r.start_char_idx < at && r.inner_slot_count > 0 && (from..to).contains(last))
+        };
+        let closing = para.field_ranges.iter().filter(|r| r.end_char_idx == at && r.start_char_idx < at && last_inside(r).is_none()).count()
             + ends().filter(|before| *before <= from).count();
         let own_ends = |control: usize| {
             ends().filter(|before| *before > from && *before == control + 1).count() + para.field_ranges
@@ -151,6 +156,7 @@ pub(crate) fn control_marks(para: &Paragraph) -> Vec<u32> {
                 .filter(|r| r.end_char_idx == at && r.start_char_idx == at)
                 .filter(|r| (from..to).contains(&r.control_idx) && r.control_idx + r.inner_slot_count.min(to - 1 - r.control_idx) == control)
                 .count()
+                + para.field_ranges.iter().filter(|r| r.end_char_idx == at && last_inside(r) == Some(control)).count()
         };
         let slots = to - from + closing + (from..to).map(own_ends).sum::<usize>();
         // 센 수가 틈과 맞을 때만 고친다(제목 표지처럼 모르는 것이 섞인 틈은 종전 값).
@@ -198,7 +204,9 @@ fn project(source: &Paragraph) -> Projection {
         marks: (0..para.text.chars().count()).map(|index| Mark::Text(index, None)).collect(),
         para,
     };
-    if source.controls.is_empty() && source.field_ranges.is_empty() && source.orphan_field_ends.is_empty() {
+    // [hwpx-cowork] 2026-12-28 제목 차례 표시도 여덟 칸짜리 부호라 줄 항목이 되고, 그 자리 글자 모양의 크기가 줄 높이에 든다(한/글 2022 시험지 `x1_marks` 제목차례: 22pt 표시와 11pt 글 → 2,000. 다른
+    // 부호 15가지는 이미 그렇다). 공개 문서 `issue8483` 문단 194·`issue4599` 문단 245.
+    if source.controls.is_empty() && source.field_ranges.is_empty() && source.orphan_field_ends.is_empty() && source.title_marks.is_empty() {
         return plain(source.clone());
     }
     let offsets = &source.char_offsets;
@@ -1128,13 +1136,6 @@ fn marker(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> Option<Marke
         return None;
     }
     let end = find_active_char_shape(&para.char_shapes, para.char_count.saturating_sub(1));
-    // 번호 꼴에서 숫자·n·N 이 따르지 않는 `^` 는 나오지 않는다(공개 문서 `issue10087`: `^○` 의 칸은 ○ 하나 폭).
-    let numbering_marker = match &para.numbering_marker {
-        NumberingMarker::Text(text, head) if text.contains('^') && style.head_type != HeadType::Bullet => {
-            NumberingMarker::Text(text.replace('^', ""), *head)
-        }
-        marker => marker.clone(),
-    };
     // 머리 모양이 글자 모양을 고르지 않으면 머리표는 첫 글자가 아니라 **문단 끝** 글자 모양으로 잰다 — 높이와 폭이 같은
     // 함수로 고른다. 한/글 새 줄: 글 12pt·끝 10pt 인 글머리표(`issue6782`)는 뒤 줄 자리가 1,800 이 아니라 1,500, 글 12pt·끝 14pt
     // (`issue10528`)는 2,100, 글 11pt·끝 10pt 인 번호(`issue10447`)는 10pt 의 폭이다.
@@ -1142,7 +1143,7 @@ fn marker(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> Option<Marke
         para_shape_id: para.para_shape_id,
         char_count: para.char_count,
         char_shapes: vec![CharShapeRef { start_pos: 0, char_shape_id: end }],
-        numbering_marker,
+        numbering_marker: para.numbering_marker.clone(),
         ..Default::default()
     };
     let geometry = crate::renderer::layout::list_marker_geometry(para, styles)?;

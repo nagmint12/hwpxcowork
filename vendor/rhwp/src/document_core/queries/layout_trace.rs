@@ -174,7 +174,7 @@ impl DocumentCore {
             return Err(refuse("그 자리에 표가 없음"));
         };
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         // 검증 모드에서만 칸 목록의 기억을 거친다 — 찾은 결과마다 새로 짜 견준 수가 `layoutMemoStats` 의 `listLines` 에 남는다.
         let memo = Some(&*self.list_memo).filter(|memo| memo.verify_enabled());
         let cx = crate::renderer::list_layout::ListCx { memo, ..self.list_cx(&styles, owner) };
@@ -213,7 +213,7 @@ impl DocumentCore {
         let hu = |px: f64| crate::renderer::px_to_hwpunit(px, self.dpi);
         let body = (hu(page.layout.body_area.x), hu(page.layout.body_area.y));
         let mut out = Vec::new();
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let _tabs = owner.map(|owner| styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi));
         for column in &page.column_contents {
             let area = page.layout.column_areas.get(usize::from(column.column_index)).unwrap_or(&page.layout.body_area);

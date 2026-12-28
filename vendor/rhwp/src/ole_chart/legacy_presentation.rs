@@ -14,6 +14,11 @@ pub(super) struct Axis {
     pub max: f64,
     pub divisions: u16,
 }
+const UNIT_AXIS: Axis = Axis {
+    min: 0.0,
+    max: 1.0,
+    divisions: 10,
+};
 
 #[derive(Clone)]
 pub(super) struct Series {
@@ -24,6 +29,11 @@ pub(super) struct Series {
     pub index: usize,
     pub selectors: Vec<i16>,
     pub legend: Option<Text>,
+    /// [hwpx-cowork] 2026-12-28 계열이 서는 자리(같으면 한 막대에 쌓인다)와 그 안에서 쌓이는 차례.
+    pub order: u16,
+    pub stack_order: u16,
+    /// 자료점마다의 라벨(글이 있는 것만)과 그 자리(5 안쪽 · 6 바깥쪽 · 0 없음).
+    pub points: Vec<(Option<Text>, u16)>,
 }
 
 /// 저장 글꼴 크기는 포인트 단위이며 차트의 캐시 사각형 크기와 구별한다.
@@ -61,6 +71,8 @@ pub(super) struct Presentation {
     pub plot_section: Section,
     pub axis_styles: [AxisStyle; 4],
     pub labels: [Option<Text>; 4],
+    /// 원의 시작 각도(도, 90 이 위). 두 값 모두 본 자료는 90 뿐이다.
+    pub turns: [f64; 2],
 }
 
 /// 소유 텍스트의 저장 점유 정보. 글꼴 크기와 같은 값으로 추정하지 않는다.
@@ -107,6 +119,8 @@ pub(super) struct AxisStyle {
     pub minor_grid: Pen,
     pub tick_length: f64,
     pub tick_style: u16,
+    /// [hwpx-cowork] 2026-12-28 값축의 눈금이 백분율(0~1)인가 — 100% 누적 막대.
+    pub percent: bool,
 }
 fn pen(bytes: &[u8]) -> Result<Pen> {
     if bytes.len() != 22 || bytes[..2] != [1, 0] || bytes[8..10] != [1, 0] {
@@ -150,8 +164,11 @@ enum Node {
             [f64; 2],
             [AxisStyle; 4],
             [Option<Text>; 4],
+            [f64; 2],
         )>,
     ),
+    Point(Option<Text>, u16),
+    PointLabel(u16),
     String(String),
     Font(Font),
     Text(Text),
@@ -542,11 +559,34 @@ impl<'a> Reader<'a> {
                 return self.base("VtTextBlock");
             }
             "VtSeriesPoint" => {
+                // [hwpx-cowork] 2026-12-28 자료점의 라벨 글과 그 자리를 읽는다. `VtSeriesPointLabel` 을
+                // 모르는 갈래로 거절하던 탓에 원·누적 막대가 모두 막대 어림 그림으로 떨어졌다.
+                let label = self.object()?;
+                self.skip(12)?;
                 self.object()?;
+                let place = self.object()?;
+                self.base("VtObject")?;
+                let text = match label.as_ref() {
+                    Node::Text(text) if !text.value.is_empty() => Some(text.clone()),
+                    _ => None,
+                };
+                let place = match place.as_ref() {
+                    Node::PointLabel(place) => *place,
+                    _ => 0,
+                };
+                return Ok(Node::Point(text, place));
+            }
+            "VtSeriesPointLabel" => {
                 self.skip(12)?;
                 self.object()?;
                 self.object()?;
+                self.skip(10)?;
+                self.object()?;
+                self.object()?;
+                let place = self.u16()?;
+                self.skip(2)?;
                 self.base("VtObject")?;
+                return Ok(Node::PointLabel(place));
             }
             "VtTextFormat" => {
                 self.base("VtObject")?;
@@ -584,6 +624,7 @@ impl<'a> Reader<'a> {
                     major_grid: pen(&props[22..44])?,
                     minor_grid: pen(&props[44..66])?,
                     tick_length,
+                    percent: false,
                 };
                 // 첫 참조는 축 제목, 둘째 참조는 눈금/범주 레이블이다.
                 self.object()?;
@@ -614,6 +655,7 @@ impl<'a> Reader<'a> {
                 let tail = self.bytes(16)?;
                 // WriteOn에서 percent basis/unit 뒤에 저장하는 TickStyle.
                 style.tick_style = u16::from_le_bytes(tail[4..6].try_into().map_err(|_| ())?);
+                style.percent = tail[..2] == [2, 0];
                 self.base("VtObject")?;
                 return Ok(Node::Axis(
                     axis,
@@ -665,7 +707,12 @@ impl<'a> Reader<'a> {
                     axis_styles[index] = *style;
                     labels[index] = label.clone();
                 }
-                self.skip(30)?;
+                let turns = self.bytes(30)?;
+                let turns = [2, 6].map(|at| {
+                    f64::from(f32::from_le_bytes(
+                        turns[at..at + 4].try_into().expect("bounded plot turns"),
+                    ))
+                });
                 self.object()?;
                 self.skip(16)?;
                 let Node::Section(section) = self.base("VtChartSection")? else {
@@ -678,6 +725,7 @@ impl<'a> Reader<'a> {
                     gaps,
                     axis_styles,
                     labels,
+                    turns,
                 ))));
             }
             "VtSeries" => return self.series(),
@@ -705,9 +753,20 @@ impl<'a> Reader<'a> {
             return Err(());
         }
         self.object()?;
-        self.object()?;
+        let points = match self.object()?.as_ref() {
+            Node::Array(items) => items
+                .iter()
+                .map(|item| match item.as_ref() {
+                    Node::Point(text, place) => (text.clone(), *place),
+                    _ => (None, 0),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         // Guides, outline pen, point options, label offsets and the v2 name.
-        self.skip(12 + 22 + 16 + 16)?;
+        let options = self.bytes(12 + 22 + 16 + 16)?;
+        let [order, stack_order] =
+            [42, 44].map(|at| u16::from_le_bytes([options[at], options[at + 1]]));
         self.object()?;
         self.object()?;
         let label = self.object()?;
@@ -751,6 +810,9 @@ impl<'a> Reader<'a> {
             index,
             selectors,
             legend,
+            order,
+            stack_order,
+            points,
         }))
     }
 }
@@ -797,13 +859,13 @@ fn parse_inner(data: &[u8]) -> Result<Presentation> {
     let chart_type = reader.i16()?;
     reader.skip(4)?;
     reader.base("VtWindow")?;
-    if !matches!(chart_type, 1 | 9) || reader.at != data.len() {
+    if !matches!(chart_type, 1 | 9 | 11 | 14) || reader.at != data.len() {
         return Err(());
     }
     let Node::Plot(plot) = plot.as_ref() else {
         return Err(());
     };
-    let (axes, label_fonts, plot_section, gaps, axis_styles, labels) = plot.as_ref();
+    let (axes, label_fonts, plot_section, gaps, axis_styles, labels, turns) = plot.as_ref();
     let (title, title_section) = match title.as_ref() {
         Node::Title(text, section) => (text.clone(), Some(section.clone())),
         Node::Empty => (None, None),
@@ -827,8 +889,15 @@ fn parse_inner(data: &[u8]) -> Result<Presentation> {
         };
         // 저장 차트 종류에 대응하는 painter를 사용한다.
         // 막대형(1)은 column만, 혼합형(9)은 column/line만 지원한다.
+        // [hwpx-cowork] 2026-12-28 가로막대형(11)은 painter 3, 원형(14)은 24.
         let painter = style.selectors[chart_type as usize];
-        if style.index != index || !(painter == 1 || chart_type == 9 && painter == 6) {
+        let painted = match chart_type {
+            1 => painter == 1,
+            9 => matches!(painter, 1 | 6),
+            11 => painter == 3,
+            _ => painter == 24,
+        };
+        if style.index != index || !painted {
             return Err(());
         }
         styles.push(style.clone());
@@ -847,11 +916,16 @@ fn parse_inner(data: &[u8]) -> Result<Presentation> {
     Ok(Presentation {
         chart_type: chart_type as usize,
         axes: [
-            axes[1].ok_or(())?,
+            match chart_type {
+                // [hwpx-cowork] 2026-12-28 원에는 값축이 없고, 백분율 축은 파일에 눈금을 적지 않는다(늘 0~1 을 열로 나눔).
+                14 => UNIT_AXIS,
+                11 if axis_styles[1].percent => UNIT_AXIS,
+                _ => axes[1].ok_or(())?,
+            },
             if styles.iter().any(|series| series.secondary) {
                 axes[2].ok_or(())?
             } else {
-                axes[1].ok_or(())?
+                axes[1].unwrap_or(UNIT_AXIS)
             },
         ],
         series: styles,
@@ -868,5 +942,6 @@ fn parse_inner(data: &[u8]) -> Result<Presentation> {
         plot_section: plot_section.clone(),
         axis_styles: *axis_styles,
         labels: labels.clone(),
+        turns: *turns,
     })
 }

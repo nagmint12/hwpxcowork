@@ -93,8 +93,6 @@ pub(super) struct WholeAt<'a> {
 pub(super) struct BodyTables {
     section: usize,
     tables: HashMap<(usize, usize), Option<Arc<WholeTable>>>,
-    /// 목록 스타일. 본문과 다른 글꼴을 고르는 문서에만 있다(구역마다 한 번 만든다).
-    lists: Option<Arc<ResolvedStyleSet>>,
     /// 쪽을 그리는 중이 아니라 높이만 재려고 지어 보는 단이다 — 그린 표로 세지 않는다.
     trial: bool,
 }
@@ -106,21 +104,6 @@ pub(super) enum BodyTable {
     Whole(Arc<WholeTable>),
     /// 새 길인데 통째 기록이 없다 — 쪽에서 나뉘는 표면 쪽 기록에서 찾아야 하는데 그 자리로 오지 않았다.
     Missing,
-}
-
-/// 목록 스타일 — 구역이 함께 쓰는 것이거나 이번에 만든 것(본문 스타일이 목록과 같으면 빌린 것).
-enum ListStyles<'a> {
-    Shared(Arc<ResolvedStyleSet>),
-    Own(std::borrow::Cow<'a, ResolvedStyleSet>),
-}
-impl std::ops::Deref for ListStyles<'_> {
-    type Target = ResolvedStyleSet;
-    fn deref(&self) -> &ResolvedStyleSet {
-        match self {
-            Self::Shared(lists) => lists,
-            Self::Own(own) => own,
-        }
-    }
 }
 
 /// 그리기 상태를 바꾼 동안의 표지. 사라질 때 앞 상태로 되돌린다.
@@ -173,20 +156,12 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         trial: bool,
     ) -> BodyTablesScope<'a> {
-        let kept = self.body_tables.borrow().clone().filter(|now| now.section == section);
         let tables = (!measured.is_empty()).then(|| {
-            let lists = match kept.and_then(|now| now.lists.clone()) {
-                Some(lists) => Some(lists),
-                None => match styles.for_lists() {
-                    std::borrow::Cow::Borrowed(_) => None,
-                    std::borrow::Cow::Owned(lists) => Some(Arc::new(lists)),
-                },
-            };
             let tables = measured
                 .iter()
                 .map(|t| ((t.para_index, t.control_index), t.whole.clone()))
                 .collect();
-            Arc::new(BodyTables { section, tables, lists, trial })
+            Arc::new(BodyTables { section, tables, trial })
         });
         let mut scope = self.swap_body_tables(tables);
         scope.seats = Some(SeatScope::from_measured(paragraphs, measured));
@@ -220,15 +195,6 @@ impl LayoutEngine {
                 tally("record_missing");
                 BodyTable::Missing
             }
-        }
-    }
-
-    /// 줄을 끊은 목록 스타일. 본문 단에서는 구역이 만들어 둔 것을 함께 쓰고, 없으면 만든다. 본문 표의 상태를 끄기 전에 부른다.
-    fn list_styles<'a>(&self, styles: &'a ResolvedStyleSet) -> ListStyles<'a> {
-        let shared = || self.body_tables.borrow().as_ref()?.lists.clone();
-        match styles.list_char_styles.as_ref().and_then(|_| shared()) {
-            Some(lists) => ListStyles::Shared(lists),
-            None => ListStyles::Own(styles.for_lists()),
         }
     }
 
@@ -341,7 +307,7 @@ impl LayoutEngine {
         origin: (f64, f64),
         host: &PieceHost<'_>,
     ) {
-        let styles = &*self.list_styles(host.styles);
+        let styles = host.styles;
         let piece = &record.piece;
         let bounds = BoundingBox::new(origin.0, origin.1, self.px(piece.w), self.px(piece.h));
         let (para_index, control_index, cell_context) = host.table_address();

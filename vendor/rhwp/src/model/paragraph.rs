@@ -248,6 +248,10 @@ pub struct Paragraph {
     /// None = 앞 번호 목록에 이어 (기본)
     /// Some(NumberingRestart) = 이전 번호 이어 / 새 번호 시작
     pub numbering_restart: Option<NumberingRestart>,
+    /// [hwpx-cowork] 2026-12-28 이 문단에는 숨긴 변경 추적이 감싼 글자나 개체가 있다. 보이지 않아 모델에서는 뺐지만 한/글은 글 흐름에 그대로 두고 세므로, '개체 하나뿐인
+    /// 빈 문단'이 아니다(`renderer::line_pieces::record_anchor_line_stays`).
+    #[serde(skip_serializing)]
+    pub hidden_change_content: bool,
     /// Stored LineSeg text boundaries no longer describe the edited text.
     ///
     /// This is persistence provenance, not a renderer cache: serializers omit
@@ -3704,6 +3708,7 @@ impl Paragraph {
             // 분리된 문단의 줄은 새로 계산된 것이라 조판 전용 보강 줄이 없다 (#4677).
             layout_only_fill_lines: 0,
             file_vertical_pos: None,
+            hidden_change_content: false,
             // 새 줄은 본문 축을 이어 붙인 저장 줄이 아니다.
             // [hwpx-cowork] 갈라진 문단의 줄 나눔은 원본 것이 아니다.
             layout_source_text_partition: false,

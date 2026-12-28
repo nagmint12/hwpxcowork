@@ -391,7 +391,7 @@ impl DocumentCore {
                 continue;
             }
             let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-            let styles = self.styles.for_lists();
+            let styles = &self.styles;
             let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, owner) };
             // 연결된 글상자는 사슬째 짠다. 글을 가진 첫 상자에 모든 몫의 줄을 차례로 적으면 한/글이 적는 꼴(다음 상자의 줄은 자리 0 부터, 그 상자의 폭)이 된다.
             let linked = lay_linked_boxes(&cx, &owner.paragraphs);

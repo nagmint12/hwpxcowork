@@ -34,24 +34,6 @@ pub(crate) fn reconsider_synthetic_text_page_break(
             || matches!(items.first(), Some(PageItem::FullParagraph { para_index }) if hidden.contains(para_index)))
 }
 
-pub fn estimate_footnote_note_height(footnote: &Footnote, dpi: f64) -> f64 {
-    let mut height = 0.0;
-    for para in &footnote.paragraphs {
-        if para.line_segs.is_empty() {
-            height += super::hwpunit_to_px(400, dpi);
-        } else {
-            for seg in &para.line_segs {
-                height += super::hwpunit_to_px(seg.line_height, dpi);
-            }
-        }
-    }
-    if height <= 0.0 {
-        super::hwpunit_to_px(400, dpi)
-    } else {
-        height
-    }
-}
-
 /// 첫 각주가 각주 영역에 더하는 몫(구분선 위 + 구분선 아래, 정수 HU 합).
 // [hwpx-cowork] 2026-11-27 각주: 각주 영역 = 위 여백 + 아래 여백 + Σ 각주 높이 +
 // 각주 사이 × (n−1). 구분선 굵기는 영역 높이에 들어가지 않는다(본문 폭·
@@ -335,10 +317,11 @@ pub struct PageContent {
     /// (Issue #6206 — 표 셀 안 `newNum` 이 carry 판정에서도 누락돼 재시작 값에 carry 가
     /// 얹혔다).
     pub page_number_restarted: bool,
-    /// [hwpx-cowork] 2026-11-27: 이 쪽의 홀짝 맞춤(`pgct`)이 `page_number` 를 1 올렸는지.
+    /// [hwpx-cowork] 2026-11-27: 이 쪽의 홀짝 맞춤(`pgct`)이 `page_number` 를 올린 수(보통 0·1, 한 쪽에 맞춤이 여럿이면 2 이상).
+    /// 구역 첫 쪽에서 이 수를 뺀 것이 앞 구역에서 이어 센 번호다(2026-12-28 — 그 전에는 올렸는지만 적었다).
     /// 홀짝 맞춤은 번호만 바꾸고 쪽 여백은 다시 정하지 않아, 이 쪽의 맞쪽 여백은
     /// 올리기 **전** 번호를 따른다(한/글 2022 값 probe_objects_column_pgnum).
-    pub page_starts_on_bump: bool,
+    pub page_starts_on_bump: u32,
     /// 쪽 번호 위치 (None이면 쪽 번호 표시 안 함)
     pub page_number_pos: Option<crate::model::control::PageNumberPos>,
     /// 감추기 설정 (None이면 감추기 없음)

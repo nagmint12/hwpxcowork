@@ -315,7 +315,8 @@ pub(crate) fn record_anchor_line_stays(
         Control::Footnote(_) | Control::Endnote(_) | Control::AutoNumber(_) | Control::Ruby(_) | Control::CharOverlap(_) => false,
         _ => true,
     };
-    para.orphan_field_ends.is_empty() && para.title_marks.is_empty() && anchor_line_stays(para, blocking, styles, list, allowed)
+    // [hwpx-cowork] 2026-12-28 숨긴 변경 추적의 글자·개체도 한/글에는 그 자리에 있는 부호다.
+    !para.hidden_change_content && para.orphan_field_ends.is_empty() && para.title_marks.is_empty() && anchor_line_stays(para, blocking, styles, list, allowed)
 }
 
 fn anchor_line_stays(

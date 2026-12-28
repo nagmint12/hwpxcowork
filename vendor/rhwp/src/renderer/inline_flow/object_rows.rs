@@ -40,7 +40,8 @@ pub(crate) fn table_boxes((para_index, para): (usize, &Paragraph), styles: &Reso
     para.controls.iter().enumerate().filter_map(own).collect()
 }
 
-/// [hwpx-cowork] 2026-12-27 크기를 단·쪽·종이의 비율(1/100 %)로 적은 글자처럼 수식·도형의 차지 상자. 적힌 값은 길이가 아니다(공개 문서 `task2070` 문단 399: 폭 5,875 = 단의 58.75% 인 수식). 그림도 같다 — 따로 적힌
+/// [hwpx-cowork] 2026-12-27 크기를 단·쪽·종이의 비율(1/100 %)로 적은 글자처럼 도형의 차지 상자. 적힌 값은 길이가 아니다. 줄 단위 수식은 단 폭 전체다(2026-12-28 `Equation::takes_whole_line` — 공개 문서
+/// `task2070` 문단 399: 뒤의 빈칸이 다음 줄로 간다). 그림도 같다 — 따로 적힌
 /// 지금 크기(`curSz`)는 낡았을 수 있다(`p122.hwp`: 높이를 종이의 비율로 적은 그림). `sheets` = 단 폭과 쪽(본문)·종이의 (폭, 높이) px.
 pub(crate) fn relative_boxes(para: &Paragraph, styles: &ResolvedStyleSet, (column, body, paper): (f64, (f64, f64), (f64, f64)), dpi: f64) -> Vec<TableBox> {
     use crate::model::shape::SizeCriterion;
@@ -48,6 +49,10 @@ pub(crate) fn relative_boxes(para: &Paragraph, styles: &ResolvedStyleSet, (colum
     let own = |(index, control): (usize, &Control)| {
         if !matches!(control, Control::Equation(_) | Control::Shape(_) | Control::Picture(_)) {
             return None;
+        }
+        if let Control::Equation(equation) = control {
+            let (_, height, _) = crate::renderer::equation::flow_occupied_metrics_hwp(equation);
+            return equation.takes_whole_line().then(|| Some((u16::try_from(index).ok()?, hu(column), height))).flatten();
         }
         let common = crate::renderer::page_placement_list::control_common(control).filter(|common| common.treat_as_char)?;
         let across = match common.width_criterion {
@@ -70,6 +75,8 @@ pub(crate) fn relative_boxes(para: &Paragraph, styles: &ResolvedStyleSet, (colum
             .unwrap_or_else(|never| match never {})?;
         let counted = match control {
             Control::Picture(picture) => crate::renderer::composer::inline_picture_size_hu(picture),
+            // [hwpx-cowork] 2026-12-28 차지 상자는 도형의 흐름 크기로 셌다(시험지 `x11_rel` 도형_단: 뒤 글이 4,000 오른쪽에 섰다).
+            Control::Shape(shape) => (shape.flow_width_hu(), shape.flow_height_hu()),
             _ => (common.width as i32, common.height as i32),
         };
         let solved = |base: Option<f64>, own: u32, counted: i32| base.map_or(0, |base| hu(base * f64::from(own) / 10_000.0) - counted);

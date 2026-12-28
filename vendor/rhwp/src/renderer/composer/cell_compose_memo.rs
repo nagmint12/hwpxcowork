@@ -218,6 +218,7 @@ pub(crate) fn paragraph_fingerprint(
         hwpx_axis_shift,
         layout_only_fill_lines,
         file_vertical_pos: _, // 저장할 때만 읽는다
+        hidden_change_content: _, // 떠 있는 개체가 든 문단만 읽는다(그런 문단은 기억하지 않는다)
         layout_source_text_partition,
         layout_original_body_line: _,
         file_lines,

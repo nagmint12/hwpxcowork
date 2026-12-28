@@ -1467,8 +1467,12 @@ pub(crate) fn assign_note_numbers_paged(doc: &mut Document, footnote_pages: Opti
                         }
                     }
                     Control::Shape(shape) => {
-                        if let Some(text_box) = shape.drawing_mut().and_then(|d| d.text_box.as_mut()) {
-                            walk(&mut text_box.paragraphs, counters);
+                        // [hwpx-cowork] 2026-12-28 묶음 안 글상자의 주석도 문서 차례로 센다. 묶음을 건너뛰어 그 주석은 파일의 번호로, 뒤 주석은 하나씩 앞선 번호로 보였다(한/글 2022 시험지 `x4_notes`
+                        // 글자묶음·떠묶음: 4)·5), 뒤의 표 6)·7)). 캡션 안 주석은 한/글도 세지 않는다(같은 시험지 '캡션' 1)).
+                        for index in 0..shape.textbox_shape_count() {
+                            if let Some(text_box) = shape.textbox_shape_at_mut(index).and_then(|s| s.drawing_mut()).and_then(|d| d.text_box.as_mut()) {
+                                walk(&mut text_box.paragraphs, counters);
+                            }
                         }
                     }
                     _ => {}

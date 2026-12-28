@@ -901,6 +901,8 @@ pub struct LayoutEngine {
     record_cell: std::cell::RefCell<Option<record_paint::RecordLines>>,
     /// [hwpx-cowork] 2026-12-26 줄 고리가 앉힌 본문 문단을 그리는 동안, 글자처럼 개체마다 든 줄(`record_paint/body_objects.rs`).
     body_seats: std::cell::RefCell<Vec<record_paint::Seat>>,
+    /// [hwpx-cowork] 2026-12-28 그리는 중인 캡션 목록의 칸 경로 깊이.
+    caption_depth: std::cell::Cell<Option<usize>>,
     /// [hwpx-cowork] 2026-11-26 R6A: 지금 단의 그릇 안 쪽 기준 개체 기록(`ColumnContent::nested_page_owners`) — 나뉜 칸 그리기가 기록의 쪽 조각에서 그린다.
     pub(crate) nested_page_owners: std::cell::RefCell<Vec<(usize, usize, usize, bool)>>,
     /// [#7418] 같은 host 글의 내용 높이(마지막 줄간격 제외) — typeset 과 같은 값.
@@ -1113,6 +1115,7 @@ impl LayoutEngine {
             body_tables: std::cell::RefCell::new(None),
             record_cell: std::cell::RefCell::new(None),
             body_seats: std::cell::RefCell::new(Vec::new()),
+            caption_depth: std::cell::Cell::new(None),
             nested_page_owners: std::cell::RefCell::new(Vec::new()),
             pre_emitted_host_content_heights: std::cell::RefCell::new(
                 std::collections::HashMap::new(),

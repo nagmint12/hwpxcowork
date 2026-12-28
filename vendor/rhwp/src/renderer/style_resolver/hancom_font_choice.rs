@@ -68,26 +68,23 @@ fn usable_substitute(subst: Option<&SubstFont>, lang: usize) -> Option<(&str, u8
 /// [hwpx-cowork] 2026-12-23 문서 대체 글꼴이 한/글이 못 찾는 이름인가 — 한글 이름이 따로 있는 설치 글꼴의 영문 이름. 한/글 2022 실측
 /// (`q66_names`, 없는 글꼴의 대체 글꼴로만 적음): `HCR Batang`·`HCR Dotum`·`Batang`·`Malgun Gothic` 은 한컴바탕, 같은 글꼴의 한글
 /// 이름과 한글 이름이 없는 `Calibri`·`Palatino Linotype` 은 그 글꼴. HFT 로도 정의된 이름은 재지 않아 종전대로 둔다.
-pub(super) fn substitute_is_unlisted(font: &Font) -> bool {
+fn substitute_is_unlisted(font: &Font) -> bool {
     font.subst_font.as_ref().filter(|subst| !subst.is_embedded).is_some_and(|subst| {
         let face = subst.face.trim();
         is_english_name_of_korean_face(face) && (0..7).all(|lang| exists(face, lang) & HFT == 0)
     })
 }
 
-/// 못 찾는 대체 글꼴을 뺀 [`choose`]. 본문도 같은 규칙이지만 지금은 목록 조판만 쓴다(본문 줄이 바뀌는 문서 122개 — 본문 단계에서 합친다).
-pub(super) fn choose_for_lists(font: &Font, lang: usize) -> Option<Font> {
-    if !substitute_is_unlisted(font) {
-        return choose(font, lang);
-    }
-    let bare = Font { subst_font: None, ..font.clone() };
-    Some(choose(&bare, lang).unwrap_or(bare))
-}
-
 /// 한/글이 이 선언을 이 언어에서 다른 (이름, 유형)으로 고르면 그 레코드, 같으면 `None`.
 pub(super) fn choose(font: &Font, lang: usize) -> Option<Font> {
     if font.is_embedded || font.native_program.is_some() {
         return None;
+    }
+    // [hwpx-cowork] 2026-12-28 못 찾는 대체 글꼴은 적히지 않은 것과 같다. 12-23 에는 표·칸의 목록 조판만 이 규칙을 쓰고 본문·각주는 영문 이름도 찾아 재었다 — 같은 글꼴을 두 규칙으로 고르던 갈래를
+    // 없앴다(한/글 2022 시험지 `synth10` 구역 9: 줄 시작 0·103·208 ↔ 0·91·193. 공개 문서 하나의 각주 144).
+    if substitute_is_unlisted(font) {
+        let bare = Font { subst_font: None, ..font.clone() };
+        return Some(choose(&bare, lang).unwrap_or(bare));
     }
     let name = font.name.trim();
     let e = exists(name, lang);
@@ -246,15 +243,13 @@ mod tests {
     /// [hwpx-cowork] 한/글 2022 실측 `q66_names`: 대체 글꼴은 한글 이름으로 적은 것만 찾고, 한글 이름이 없는 글꼴은 영문 이름으로 찾는다.
     #[test]
     fn english_names_of_korean_faces_are_not_found_as_substitutes() {
-        let pick = |subst: &str| choose_for_lists(&font("없는글꼴가나", TTF, Some((subst, TTF))), 1).map(|f| f.name);
+        let pick = |subst: &str| choose(&font("없는글꼴가나", TTF, Some((subst, TTF))), 1).map(|f| f.name);
         for english in ["HCR Batang", "HCR Dotum", "Batang", "Malgun Gothic"] {
             assert_eq!(pick(english).as_deref(), Some("없는글꼴가나"), "{english}");
         }
         for found in ["함초롬바탕", "함초롬돋움", "바탕", "맑은 고딕", "Calibri", "Palatino Linotype"] {
             assert_eq!(pick(found).as_deref(), Some(found));
         }
-        // 본문은 아직 종전대로다.
-        assert_eq!(choose(&font("없는글꼴가나", TTF, Some(("HCR Batang", TTF))), 1).unwrap().name, "HCR Batang");
     }
 
     #[test]

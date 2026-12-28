@@ -640,6 +640,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         // 합성 쪽나눔 표식 — 파일에 실리지 않는 파서 조판 힌트라 IR 비교 대상 아님.
         page_break_synthesized: _,
         file_vertical_pos: _,
+        hidden_change_content: _, // [hwpx-cowork] 파서가 뺀 숨긴 변경의 흔적 — HWPX 에만 있다
         // [hwpx-cowork] 원본 줄 나눔 보존 표식 — 조판 전용 출처, 비교 대상 아님.
         layout_source_text_partition: _,
         layout_original_body_line: _,

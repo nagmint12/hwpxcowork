@@ -882,7 +882,7 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         // [hwpx-cowork] 2026-12-27 표를 짜는 고리 하나로 잰다(HU).
         use crate::renderer::list_layout::{measure, row_heights, ListCx};
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, &self.document.sections[si]) };
         let made = measure(&cx, table);
         let columns: Vec<i32> = made.spec.col_edges.windows(2).map(|edge| edge[1] - edge[0]).collect();

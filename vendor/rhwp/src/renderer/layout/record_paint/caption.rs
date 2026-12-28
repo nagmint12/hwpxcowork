@@ -85,7 +85,7 @@ impl LayoutEngine {
     ) {
         let Some(caption) = table.caption.as_ref().filter(|c| !c.paragraphs.is_empty()) else { return };
         let Some(place) = caption_place(table, caption, at, size.0) else { return };
-        let styles = &*self.list_styles(host.styles);
+        let styles = host.styles;
         // 캡션 문단의 번호는 본문의 것이 아니다. 앞 칸·본문 문단의 상태도 캡션 글줄에 새지 않게 한다.
         let _body = self.leave_body_tables();
         let _state = RecordCellScope::enter(self);

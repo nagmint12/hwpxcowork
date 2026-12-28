@@ -53,7 +53,6 @@ fn key(ask: &Ask<'_>) -> Option<MemoKey> {
         b: styles.section_tab_key(),
         c: stamp(&(ask.dpi.to_bits(), styles.flow_options.stamp(), ask.line_grid)),
         flags: u32::from(stored)
-            | u32::from(styles.list_char_styles.is_some()) << 1
             | u32::from(styles.kerning_measurement_context.is_some()) << 2
             | u32::from(styles.horizontal_shaping_context.is_some()) << 3,
     })

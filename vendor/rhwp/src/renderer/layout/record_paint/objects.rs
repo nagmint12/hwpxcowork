@@ -23,8 +23,11 @@ pub(in crate::renderer::layout) struct Seat {
     /// 모델의 부호 차례와, 개체가 든 구성 줄.
     pub control: usize,
     pub line: usize,
-    /// 줄 그리기가 띄우고 자리만 적을 차지 폭. 표는 껍데기가 제 폭을 가지므로 없고, 다른 조각의 개체도 없다(그 줄은 그리지 않는다).
+    /// 줄 그리기가 띄울 차지 폭. 표는 껍데기가 제 폭을 가지므로 없고, 다른 조각의 개체도 없다(그 줄은 그리지 않는다).
     pub width: Option<Hu>,
+    /// [hwpx-cowork] 2026-12-28 줄 그리기는 자리만 적고 몸은 따로 그리는가. 본문에서는 표만 그렇다 — 비율로 적은 그림과 수식은 폭만 이 값이고 그리는 것은 줄이다. 폭이 있다는 것만으로 몸을 맡기면 아무도
+    /// 그리지 않는다(한/글 2022 시험지 `x11_rel` 그림_단·줄만, 공개 문서 `task2070` 31쪽의 수식).
+    pub apart: bool,
 }
 
 /// 문단의 글자처럼 개체마다 든 줄. `own` = 줄을 끊은 축의 문단, `rows` = 구성에 줄 줄 배열(그리지 않는 앞뒤 줄까지). 이 몫의 기록에 개체가 하나도
@@ -51,6 +54,7 @@ pub(super) fn seats(
                 control: to_model_control(inserts, index)?,
                 line: rows.iter().rposition(|row| row.text_start <= *mark)?,
                 width: object.filter(|object| object.table.is_none()).map(|object| object.w),
+                apart: true,
             })
         })
         .collect()
@@ -74,6 +78,8 @@ struct ObjectAt<'a> {
     y: f64,
     /// 차지 상자(HU). 양식은 없다.
     frame: Option<ObjectBox>,
+    /// 기록의 차지 폭.
+    width: Hu,
     /// 기록의 차지 높이 — 글상자는 조판이 글에 맞춰 늘린 값이다.
     height: Hu,
     para: usize,
@@ -108,9 +114,14 @@ impl LayoutEngine {
 
     /// 줄 그리기가 그리지 않고 자리만 적을 개체의 차지 폭(px).
     pub(in crate::renderer::layout) fn record_seat(&self, ctx: Option<&CellContext>, control: usize) -> Option<f64> {
+        self.seat_width(ctx, control, true)
+    }
+
+    /// 조판이 줄에 준 개체의 차지 폭(px). `apart` 면 몸을 따로 그리는 개체만.
+    pub(in crate::renderer::layout) fn seat_width(&self, ctx: Option<&CellContext>, control: usize, apart: bool) -> Option<f64> {
         let (state, body) = (self.record_cell.borrow(), self.body_seats.borrow());
         let seats = if ctx.is_none() { body.as_slice() } else { state.as_ref()?.seats(ctx) };
-        let seat = seats.iter().find(|seat| seat.control == control)?;
+        let seat = seats.iter().find(|seat| seat.control == control && (seat.apart || !apart))?;
         seat.width.map(|width| hwpunit_to_px(width, self.dpi))
     }
 
@@ -151,6 +162,7 @@ impl LayoutEngine {
                 x,
                 y: own.content.1 + hwpunit_to_px(object.y, self.dpi),
                 frame: object_box_any_hu(drawn, None, None, styles.flow_options.extend_vert_limit),
+                width: object.w,
                 height: object.h,
                 para,
                 control,
@@ -321,8 +333,8 @@ impl LayoutEngine {
         let (caption_top, _) = equation::caption_extra_hwp(equation);
         let y = at.y + hwpunit_to_px(margin_top + caption_top, self.dpi);
         let horizontal = equation::inline_box::horizontal_metrics(equation);
-        let x = horizontal.content_origin_x(at.x, self.dpi);
         let width = hwpunit_to_px(horizontal.content_width_hwp, self.dpi);
+        let x = horizontal.origin_in_seat(equation, at.x, hwpunit_to_px(at.width, self.dpi), self.dpi);
         let equation::PaintParts { layout_box, color_str, svg_content } = equation::paint_parts(equation, self.dpi);
         let declared = hwpunit_to_px(equation::flow_height_hwp(equation) as i32, self.dpi);
         let height = if declared > 0.0 { declared } else { layout_box.height };

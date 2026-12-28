@@ -181,8 +181,11 @@ fn for_each_footnote(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut Footno
                     }
                 }
                 Control::Shape(shape) => {
-                    if let Some(text_box) = shape.drawing_mut().and_then(|d| d.text_box.as_mut()) {
-                        for_each_footnote(&mut text_box.paragraphs, f);
+                    // [hwpx-cowork] 2026-12-28 묶음 안 글상자까지 — `parser::assign_note_numbers_paged` 와 같은 차례.
+                    for index in 0..shape.textbox_shape_count() {
+                        if let Some(text_box) = shape.textbox_shape_at_mut(index).and_then(|s| s.drawing_mut()).and_then(|d| d.text_box.as_mut()) {
+                            for_each_footnote(&mut text_box.paragraphs, f);
+                        }
                     }
                 }
                 _ => {}

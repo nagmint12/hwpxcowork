@@ -245,6 +245,12 @@ pub(crate) fn tac_caption_extra_height_hu(caption: Option<&crate::model::shape::
         if !matches!(cap.direction, CaptionDirection::Top | CaptionDirection::Bottom) {
             return 0;
         }
+        // [hwpx-cowork] 2026-12-28 떠 있는 개체가 든 캡션은 그리기와 같은 흐름 계획의 높이다(한/글 2022 시험지 `x2_caption` 떠그림: 11,276 = 4,000 + 850 + 6,426).
+        if cap.paragraphs.iter().flat_map(|p| &p.controls).any(|c| super::super::caption_float_common(c).is_some()) {
+            if let Some(plan) = super::super::caption_float_plan(cap, crate::renderer::HWPUNIT_PER_INCH) {
+                return i32::from(cap.spacing).saturating_add(plan.height.round() as i32);
+            }
+        }
         let segs: Vec<&LineSeg> = cap.paragraphs.iter().flat_map(|p| p.line_segs.iter()).collect();
         let lines: i32 = segs.iter().map(|s| s.line_height.saturating_add(s.line_spacing)).sum();
         let summed = lines - segs.last().map_or(0, |s| s.line_spacing);

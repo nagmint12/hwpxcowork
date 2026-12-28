@@ -22,7 +22,7 @@ use crate::model::control::Control;
 use crate::model::footnote::FootnoteShape;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
-    Caption, CaptionDirection, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo,
+    Caption, CaptionDirection, CaptionVertAlign, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo,
 };
 
 use crate::model::style::{Alignment, LineSpacingType};
@@ -677,7 +677,6 @@ impl LayoutEngine {
         // [#6284] 캡션 렌더링 — 기하는 위에서 예약한 띠와 같은 산식이다
         // (`layout_body_picture` 의 캡션 방출부와 같은 규칙).
         if let Some(ref caption) = picture.caption {
-            use crate::model::shape::CaptionVertAlign;
             let (cap_x, cap_w, cap_y) = match caption.direction {
                 CaptionDirection::Top => (
                     pic_x,
@@ -1001,7 +1000,6 @@ impl LayoutEngine {
 
         // 캡션 렌더링
         if let Some(ref caption) = picture.caption {
-            use crate::model::shape::CaptionVertAlign;
             let (cap_x, cap_w, cap_y) = match caption.direction {
                 CaptionDirection::Top => (adjusted_pic_x, pic_width, base_y + margin_top),
                 CaptionDirection::Bottom => (
@@ -1095,13 +1093,15 @@ impl LayoutEngine {
         cell_ctx: Option<super::CellContext>,
     ) {
         let (top, bottom) = crate::renderer::equation::caption_extra_hwp(equation);
-        let Some(caption) = equation.caption.as_ref().filter(|_| top > 0 || bottom > 0) else {
+        // [hwpx-cowork] 2026-12-28 옆 캡션도 그린다 — 수식 옆에 간격을 두고, 수식 높이 안에서 세로로 맞춘다(그림의 옆 캡션과 같다. 한/글 2022 시험지 `x11_rel` 왼캡션·오른캡션·왼캡션아래).
+        let beside = |caption: &Caption| matches!(caption.direction, CaptionDirection::Left | CaptionDirection::Right);
+        let Some(caption) = equation.caption.as_ref().filter(|caption| top > 0 || bottom > 0 || beside(caption)) else {
             return;
         };
-        let caption_y = if top > 0 {
-            eq_y - hwpunit_to_px(top, self.dpi)
+        let (content_x, content_width, caption_y) = if top > 0 {
+            (content_x, content_width, eq_y - hwpunit_to_px(top, self.dpi))
         } else {
-            eq_y + eq_h + hwpunit_to_px(i32::from(caption.spacing), self.dpi)
+            self.caption_seat(caption, BoundingBox::new(content_x, eq_y, content_width, eq_h), styles)
         };
         self.layout_caption(
             tree,
@@ -1117,6 +1117,48 @@ impl LayoutEngine {
             cell_ctx,
             None,
         );
+    }
+
+    /// [hwpx-cowork] 2026-12-28 개체 상자(캡션을 뺀 본체) 둘레에서 캡션이 놓이는 (왼쪽, 폭, 위). 위·아래 캡션은 본체 폭으로 간격만큼 떨어지고, 옆 캡션은 제 폭으로 본체 옆에 서서
+    /// 본체 높이 안에서 세로로 맞춘다. 글자처럼 그림을 그리는 자리마다 따로 셈하던 탓에 본문의 옆 캡션이 그림 아래에 찍혔다(한/글 2022 시험지 `x2_caption` 왼쪽·오른쪽).
+    pub(crate) fn caption_seat(&self, caption: &Caption, owner: BoundingBox, styles: &ResolvedStyleSet) -> (f64, f64, f64) {
+        let gap = hwpunit_to_px(i32::from(caption.spacing), self.dpi);
+        let height = || self.calculate_caption_height(&Some(caption.clone()), styles);
+        let left = match caption.direction {
+            CaptionDirection::Top => return (owner.x, owner.width, owner.y - gap - height()),
+            CaptionDirection::Bottom => return (owner.x, owner.width, owner.y + owner.height + gap),
+            CaptionDirection::Left => owner.x - gap - hwpunit_to_px(caption.width as i32, self.dpi),
+            CaptionDirection::Right => owner.x + owner.width + gap,
+        };
+        let free = match caption.vert_align {
+            CaptionVertAlign::Top => 0.0,
+            CaptionVertAlign::Center => (owner.height - height()).max(0.0) / 2.0,
+            CaptionVertAlign::Bottom => (owner.height - height()).max(0.0),
+        };
+        (left, hwpunit_to_px(caption.width as i32, self.dpi), owner.y + free)
+    }
+
+    /// 글자처럼 그림의 캡션 하나를 그림 상자 `owner` 둘레에 그린다. 그림보다 긴 옆 캡션은 표와 같이 그림의 위·아래 끝에서 잘린다(한/글 2022 시험지 `x2_caption` 쪽_LEFT·쪽_RIGHT 의
+    /// 둘·여러 줄: 그림 53px 안에 드는 줄만 보인다).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_picture_caption(
+        &self,
+        tree: &mut PageLayoutContext,
+        node: &mut RenderNode,
+        caption: &Caption,
+        styles: &ResolvedStyleSet,
+        col_area: &LayoutRect,
+        owner: BoundingBox,
+        bins: &[BinDataContent],
+        ctx: Option<super::CellContext>,
+        caption_owner: Option<CaptionOwner>,
+    ) {
+        let (left, width, top) = self.caption_seat(caption, owner, styles);
+        let first = node.children.len();
+        self.layout_caption(tree, node, caption, styles, col_area, left, width, top, &mut AutoNumberCounter::new(), bins, ctx, caption_owner);
+        if matches!(caption.direction, CaptionDirection::Left | CaptionDirection::Right) {
+            clip_caption_content(&mut node.children[first..], caption.direction, owner, left, width, top);
+        }
     }
 
     pub(crate) fn layout_caption(
@@ -1138,6 +1180,9 @@ impl LayoutEngine {
             return;
         }
         let _body_tables = self.leave_body_tables(); // [hwpx-cowork] 2026-12-23 캡션 문단의 번호는 본문의 것이 아니다
+        // [hwpx-cowork] 2026-12-28 이 목록의 줄은 캡션의 줄이다 — 그 안의 글자처럼 그림을 줄이 그린다(`paints_caption_lines`).
+        let depth = cell_ctx.as_ref().map_or(0, |ctx| ctx.path.len());
+        let outer = self.caption_depth.replace(Some(depth));
 
         // [hwpx-cowork] 2026-12-04 캡션 글줄 폭 = 틀 폭(content_width)을 4 HU 배수로 내린 값(Caption::line_width_hu — 한/글 2022 저장 줄:
         // 옆 캡션 8503 → 8500, 위 캡션 42239 → 42236). 캡션 자리·잘림(호출자의 content_x·content_width)은 틀 폭 그대로.
@@ -1161,12 +1206,25 @@ impl LayoutEngine {
         for (pi, para) in caption.paragraphs.iter().enumerate() {
             let first_caption_node = parent_node.children.len();
             if let Some(top) = float_plan.as_ref().and_then(|p| p.para_text_top.get(pi)) {
-                para_y = y_start + top;
+                // [hwpx-cowork] 2026-12-28 계획의 자리는 문단 위 간격 아래의 글 위끝이고, 줄 그리기는 그 간격을 스스로 더한다(한/글 2022 시험지 `synth10` 구역 2: 둘째 캡션 문단이 간격만큼 낮았다).
+                let lead = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |style| style.spacing_before);
+                para_y = y_start + top - if para.line_segs.is_empty() { 0.0 } else { lead };
             }
             let para_y_before_layout = para_y;
             // 먼저 문단을 조합
             let mut composed =
                 crate::renderer::composer::compose_paragraph_in_context(para, styles);
+
+            // [hwpx-cowork] 2026-12-28 캡션 문단의 글자처럼 표는 폭·저장 줄과 상관없이 모두 줄에 든 글자다. 본문은 줄에서 빠진 표를 쪽 항목이 따로 그리지만 캡션에는 그 길이 없어
+            // 표가 자리만 차지하고 보이지 않았다(한/글 2022 시험지 `x2_caption` 캡션속_*의 '표').
+            let positions = para.control_text_positions();
+            for (index, control) in para.controls.iter().enumerate() {
+                if let (Control::Table(table), Some(&position)) = (control, positions.get(index)) {
+                    if table.common.treat_as_char && !composed.tac_controls.iter().any(|(_, _, own)| *own == index) {
+                        composed.tac_controls.push((position, table.flow_width_hu() as i32, index));
+                    }
+                }
+            }
 
             // 자동 번호는 자리표 글자의 표시 문자열로만 바꿔 글자 위치 대응을 지킨다.
             crate::renderer::composer::project_caption_auto_numbers(&mut composed, para);
@@ -1288,6 +1346,7 @@ impl LayoutEngine {
                 cell_ctx.as_ref(),
             );
         }
+        self.caption_depth.set(outer);
     }
 
     /// [hwpx-cowork] 2026-11-04 표 캡션을 그리고 캡션 영역을 넘는 내용을 그 영역으로 자른다

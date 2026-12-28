@@ -1136,8 +1136,10 @@ impl DocumentCore {
             &old_range,
             inserted,
         );
-        for later in &mut self.pagination[section_idx + 1..] {
-            if delta_pages != 0 {
+        // [hwpx-cowork] 2026-12-28 홀짝 맞춤이 있는 뒤 구역은 번호를 더하는 것으로 맞지 않는다(올림이 생기거나 없어진다). 번호를 그대로 두면
+        // 마무리 쪽 나눔이 앞 구역과 어긋난 것을 보고 정한다 — 여기서 더하면 이어진 것으로 보여 틀린 번호가 남는다.
+        for (later, section) in self.pagination[section_idx + 1..].iter_mut().zip(&self.document.sections[section_idx + 1..]) {
+            if delta_pages != 0 && !crate::renderer::page_number::has_page_starts_on(&section.paragraphs) {
                 for page in &mut later.pages {
                     page.page_number += delta_pages as u32;
                 }

@@ -281,6 +281,9 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
         if changed {
             clear_lines(node);
         }
+        if ranges.dropped_flow {
+            mark_hidden_flow(node)?;
+        }
         pieces.push(Some(Piece {
             merged,
             hidden_end,
@@ -346,6 +349,13 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
             clear_lines(&mut output[previous]);
             clear_lines(&mut node);
             if join {
+                let hidden_flow = match node.element() {
+                    Some(element) => attribute(element, HIDDEN_FLOW.0.as_bytes())?.is_some(),
+                    None => false,
+                };
+                if hidden_flow {
+                    mark_hidden_flow(&mut output[previous])?;
+                }
                 output[previous].children.extend(node.children);
                 continue;
             }
@@ -393,6 +403,29 @@ fn element_units(local: &[u8]) -> u32 {
 #[derive(Default)]
 struct Ranges {
     active: HashSet<(String, String)>,
+    /// [hwpx-cowork] 2026-12-28 숨긴 범위에 글자나 개체가 있었다.
+    dropped_flow: bool,
+}
+/// [hwpx-cowork] 2026-12-28 빈 앵커 줄을 막는 내용인가(한/글이 줄의 내용으로 세는 것). 한/글 2022 시험지 `x10_hidden`: 숨긴 글·빈칸·표·글자처럼 표·그림이 있으면 표만 보이는
+/// 문단의 줄도 표 아래로 가고, 숨긴 책갈피와 빈 범위는 그대로다. 공개 문서 `issue9026` 문단 113(지운 표 뒤의 새 표)이 이 꼴이다.
+fn counts_in_flow(node: &Node, local: &[u8]) -> bool {
+    if local != b"ctrl" {
+        return true;
+    }
+    let mark = [&b"footNote"[..], b"endNote", b"autoNum", b"fieldEnd"];
+    node.children.iter().any(|child| mark.iter().any(|name| child.is(name)))
+}
+/// 투영이 문단에 남기는 표지(파서가 `Paragraph::hidden_change_content` 로 읽는다). 파일에는 적지 않는다.
+const HIDDEN_FLOW: (&str, &str) = ("rhwpHidden", "1");
+fn mark_hidden_flow(node: &mut Node) -> Result<(), HwpxError> {
+    let known = match node.element() {
+        Some(element) => attribute(element, HIDDEN_FLOW.0.as_bytes())?.is_some(),
+        None => true,
+    };
+    if let Some(start) = node.start.as_mut().filter(|_| !known) {
+        start.push_attribute(HIDDEN_FLOW);
+    }
+    Ok(())
 }
 fn project_content(
     nodes: &mut Vec<Node>,
@@ -455,6 +488,7 @@ fn project_content(
             }
             if hidden {
                 changed = true;
+                ranges.dropped_flow |= counts_in_flow(&node, local);
                 continue;
             }
             let child_axis = if flow { axis.as_deref_mut() } else { None };
@@ -481,6 +515,7 @@ fn project_content(
             }
             if hidden {
                 changed = true;
+                ranges.dropped_flow |= in_text && content.is_some_and(|units| units > 0);
             } else {
                 output.push(node);
             }

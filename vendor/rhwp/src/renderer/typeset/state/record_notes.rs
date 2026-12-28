@@ -73,13 +73,14 @@ impl TypesetState {
         self.data.record_notes.extend(notes);
     }
 
-    /// 본문 (문단, 부호) 표의 칸 안 각주가 이미 어느 쪽에 있거나 기다리고 있는가.
+    /// 본문 (문단, 부호) 표·글상자 안의 각주가 이미 어느 쪽에 있거나 기다리고 있는가.
     pub(in crate::renderer::typeset) fn knows_cell_notes(&self, at: (usize, usize)) -> bool {
-        use crate::renderer::pagination::FootnoteSource::{NestedTableCell, TableCell};
+        use crate::renderer::pagination::FootnoteSource::{NestedTableCell, ShapeTextBox, TableCell};
         let own = |note: &FootnoteRef| match &note.source {
             TableCell { para_index, table_control_index, .. } | NestedTableCell { para_index, table_control_index, .. } => {
                 (*para_index, *table_control_index) == at
             }
+            ShapeTextBox { para_index, shape_control_index, .. } => (*para_index, *shape_control_index) == at,
             _ => false,
         };
         self.data.record_notes.iter().any(|note| own(&note.full)) || self.data.pages.iter().rev().any(|page| page.footnotes.iter().any(own))

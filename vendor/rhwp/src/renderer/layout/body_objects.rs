@@ -225,24 +225,20 @@ impl LayoutEngine {
         let section = ctx.page_content.section_index;
         let Some(caption) = &picture.caption else { return };
         let Some((x, y)) = tree.get_inline_shape_position(section, key.0, key.1, None) else { return };
-        let gap = hwpunit_to_px(i32::from(caption.spacing), self.dpi);
-        let top = if caption.direction == CaptionDirection::Top {
-            Self::offset_inline_image_y(node, key.0, key.1, self.calculate_caption_height(&picture.caption, ctx.styles) + gap);
-            y
-        } else {
-            y + hwpunit_to_px(picture.common.height as i32, self.dpi) + gap
-        };
+        let mut body = BoundingBox::new(x, y, self.resolve_inline_picture_size(picture, ctx.col_area).0, hwpunit_to_px(picture.common.height as i32, self.dpi));
+        if caption.direction == CaptionDirection::Top {
+            let down = self.calculate_caption_height(&picture.caption, ctx.styles) + hwpunit_to_px(i32::from(caption.spacing), self.dpi);
+            Self::offset_inline_image_y(node, key.0, key.1, down);
+            body.y += down;
+        }
         let entry = CellPathEntry { control_index: key.1, cell_index: 0, cell_para_index: 0, text_direction: 0 };
-        self.layout_caption(
+        self.paint_picture_caption(
             tree,
             node,
             caption,
             ctx.styles,
             ctx.col_area,
-            x,
-            self.resolve_inline_picture_size(picture, ctx.col_area).0,
-            top,
-            &mut crate::renderer::AutoNumberCounter::new(),
+            body,
             ctx.bin_data_content,
             Some(CellContext { in_textbox: false, parent_para_index: key.0, path: vec![entry] }),
             CaptionOwner::new(Some(section), Some(key.0), Some(key.1), CaptionControlKind::Image),

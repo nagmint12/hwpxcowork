@@ -421,6 +421,8 @@ impl<'a> EngineList<'a> {
                     TableOut::Placed { w, h, table, .. } => ((w, h), Some(table)),
                     TableOut::NoFit => return Err(Halt::PIECE_STALLED),
                 },
+                // [hwpx-cowork] 2026-12-28 줄 단위 수식은 목록의 폭을 통째로 차지한다(`Equation::takes_whole_line`, 시험지 `x11_rel` 줄_칸).
+                Control::Equation(equation) if equation.takes_whole_line() => ((self.host.width, inline_size(self.cx, control).1), None),
                 _ => (inline_size(self.cx, control), None),
             };
             sizes.0.push((

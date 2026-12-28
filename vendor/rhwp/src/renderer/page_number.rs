@@ -256,6 +256,10 @@ pub(crate) fn apply_page_starts_on(
 ) {
     use crate::model::control::PageStartsOn;
     if starts_on.is_empty() {
+        // [hwpx-cowork] 2026-12-28 맞춤 부호를 지운 구역이 이어받은 지난 쪽에 옛 올림을 남기지 않는다.
+        for page in pages.iter_mut() {
+            page.page_starts_on_bump = 0;
+        }
         return;
     }
     let mut extra = 0u32;
@@ -264,7 +268,7 @@ pub(crate) fn apply_page_starts_on(
             extra = 0;
         }
         page.page_number += extra;
-        page.page_starts_on_bump = false;
+        page.page_starts_on_bump = 0;
         // 한 쪽에 여럿이면 차례로 적용한다(둘째 것은 이미 맞춘 번호를 본다). 한 쪽에서 두 번
         // 올리는 꼴(EVEN 뒤 ODD)은 여백 번호를 하나만 빼므로 맞지 않는다 — 미실측 갈래(`unmodeled`).
         for (_, kind) in starts_on.iter().filter(|(target, _)| *target == index) {
@@ -277,10 +281,29 @@ pub(crate) fn apply_page_starts_on(
             if bump {
                 page.page_number += 1;
                 extra += 1;
-                page.page_starts_on_bump = true;
+                page.page_starts_on_bump += 1;
             }
         }
     }
+}
+
+/// [hwpx-cowork] 2026-12-28 구역 첫 쪽이 앞 구역에서 이어 센 번호 — 홀짝 맞춤으로 올린 만큼을 뺀다. 앞 구역의 끝 번호와 이어지는지는
+/// 이 값으로 본다. 올린 번호로 견주면 올려진 구역은 늘 하나 어긋난 것으로 보여 쪽 나눔마다 다시 짜고(뒤쪽 미루기를 켠 되돌리기 뒤에는
+/// 끝나지 않는다), 앞 구역이 한 쪽 늘어 올림이 필요 없어지면 거꾸로 맞는 것으로 보여 올림 표시와 맞쪽 여백이 낡는다.
+pub(crate) fn carried_page_number(page: &PageContent) -> u32 {
+    page.page_number.saturating_sub(page.page_starts_on_bump)
+}
+
+/// 이 구역에 홀짝 맞춤(`pgct`)이 있는가 — `PageControlEvents` 가 모으는 자리(본문 문단·표 칸 문단)와 같다.
+pub(crate) fn has_page_starts_on(paragraphs: &[crate::model::paragraph::Paragraph]) -> bool {
+    use crate::model::control::Control;
+    paragraphs.iter().any(|para| {
+        para.controls.iter().any(|control| match control {
+            Control::PageNumCtrl(_) => true,
+            Control::Table(table) => table.cells.iter().any(|cell| has_page_starts_on(&cell.paragraphs)),
+            _ => false,
+        })
+    })
 }
 
 /// [hwpx-cowork] 2026-11-30 구조 정리 K14ⓒ( 쪽 기록): 구역 쪽들의 번호 셋을 한 번 셈해 쪽 배치(`layout.page_numbers`)에
@@ -295,7 +318,7 @@ pub(crate) fn publish_page_numbers(pages: &mut [PageContent]) {
     let mut previous_display: Option<u32> = None;
     for page in pages.iter_mut() {
         let display = page.page_number;
-        let margin = display - u32::from(page.page_starts_on_bump);
+        let margin = display - page.page_starts_on_bump.min(1);
         let column_direction = match previous_display {
             Some(previous) if page.page_number_restarted => previous + 1,
             _ => margin,
@@ -420,7 +443,7 @@ mod tests {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
-            page_starts_on_bump: false,
+            page_starts_on_bump: 0,
             section_index: 0,
             layout: mk_layout(),
             column_contents: vec![ColumnContent {
@@ -687,7 +710,28 @@ mod tests {
         assert_eq!(shown, vec![10, 12, 13, 21, 23, 24, 25]);
         assert_eq!(margins, vec![10, 11, 13, 21, 22, 24, 25]);
         // 새 번호 쪽(21)에서 앞의 올림(+1)은 끊긴다.
-        assert!(pages[1].page_starts_on_bump && pages[4].page_starts_on_bump);
-        assert!(!pages[3].page_starts_on_bump && !pages[6].page_starts_on_bump);
+        assert_eq!([1, 3, 4, 6].map(|page| pages[page].page_starts_on_bump), [1, 0, 1, 0]);
+    }
+
+    /// [hwpx-cowork] 2026-12-28 구역 첫 쪽의 이어 센 번호 = 올리기 전 번호. 한 쪽에서 두 번 올려도(EVEN 뒤 ODD) 되찾고, 맞춤 부호가 없어지면 옛 올림이 남지 않는다.
+    #[test]
+    fn carried_number_undoes_every_bump_of_the_first_page() {
+        use crate::model::control::PageStartsOn::{Even, Odd};
+        for (carried, events, shown) in [
+            (4, vec![(0, Odd)], 5),
+            (5, vec![(0, Odd)], 5),
+            (5, vec![(0, Even)], 6),
+            (5, vec![(0, Even), (0, Odd)], 7),
+            (4, vec![(0, Even), (0, Odd)], 5),
+        ] {
+            let mut pages = vec![mk_page(Vec::new()), mk_page(Vec::new())];
+            pages[0].page_number = carried;
+            pages[1].page_number = carried + 1;
+            apply_page_starts_on(&mut pages, &events);
+            assert_eq!((pages[0].page_number, pages[1].page_number), (shown, shown + 1));
+            assert_eq!(carried_page_number(&pages[0]), carried);
+            apply_page_starts_on(&mut pages, &[]);
+            assert_eq!(pages[0].page_starts_on_bump, 0);
+        }
     }
 }

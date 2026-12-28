@@ -613,8 +613,6 @@ pub struct ResolvedStyleSet {
     pub style_char_shapes: Vec<u32>,
     /// 글자 스타일 목록 (char_shapes[id]에 대응)
     pub char_styles: Vec<ResolvedCharStyle>,
-    /// [hwpx-cowork] 2026-12-23 목록 조판([`Self::for_lists`])의 글자 모양 — 본문과 다른 글꼴을 고르는 문서에만 있다.
-    pub(crate) list_char_styles: Option<std::sync::Arc<[ResolvedCharStyle]>>,
     /// 문단 스타일 목록 (para_shapes[id]에 대응)
     pub para_styles: Vec<ResolvedParaStyle>,
     /// 테두리/배경 스타일 목록 (border_fills[id]에 대응)
@@ -647,18 +645,6 @@ impl ResolvedStyleSet {
     pub(crate) fn para_style(&self, para: &crate::model::paragraph::Paragraph) -> &ResolvedParaStyle {
         static PLAIN: std::sync::OnceLock<ResolvedParaStyle> = std::sync::OnceLock::new();
         self.para_styles.get(usize::from(para.para_shape_id)).unwrap_or_else(|| PLAIN.get_or_init(Default::default))
-    }
-
-    pub(super) fn set_list_char_styles(&mut self, lists: Vec<ResolvedCharStyle>) {
-        self.list_char_styles = (lists != self.char_styles).then(|| lists.into());
-    }
-
-    /// [hwpx-cowork] 2026-12-23 칸·글상자·캡션 목록을 짜고 그릴 때 쓰는 스타일. 구역 탭 폭과 측정 문맥은 같은 것을 나눠 쓴다.
-    pub(crate) fn for_lists(&self) -> std::borrow::Cow<'_, Self> {
-        match &self.list_char_styles {
-            None => std::borrow::Cow::Borrowed(self),
-            Some(lists) => std::borrow::Cow::Owned(Self { char_styles: lists.to_vec(), list_char_styles: None, ..self.clone() }),
-        }
     }
 
     /// [hwpx-cowork] 2026-11-19: `old` 스타일로 계산한 조판 기억(`renderer::layout_memo`)을 이 스타일에서도 쓸 수 있는가.
@@ -699,7 +685,6 @@ impl ResolvedStyleSet {
             supplemental_metrics: _,
             style_char_shapes,
             char_styles,
-            list_char_styles,
             para_styles,
             border_styles,
             numberings,
@@ -730,10 +715,6 @@ impl ResolvedStyleSet {
             // 기존 번호의 풀린 값(새 번호가 끝에 붙는 것은 괜찮다)
             && char_styles.len() >= old_char_count
             && char_styles[..old_char_count] == old.char_styles[..]
-            && match (list_char_styles, &old.list_char_styles) {
-                (Some(new), Some(old)) => new.get(..old.len()) == Some(&old[..]),
-                (new, old) => new.is_none() == old.is_none(),
-            }
             && style_char_shapes.len() >= old.style_char_shapes.len()
             && style_char_shapes[..old.style_char_shapes.len()] == old.style_char_shapes[..]
             && prefix_debug_eq(para_styles, &old.para_styles)
@@ -852,6 +833,6 @@ crate::storage::clone_fields!(ResolvedParaStyle, {alignment, vertical_alignment,
 
 crate::storage::clone_fields!(ResolvedBorderStyle, {borders, fill_color, pattern, gradient, image_fill, diagonal_attr, diagonal, center_line, break_cell_separate_line});
 
-crate::storage::clone_fields!(ResolvedStyleSet, {space_usage, hangul2024_missing_glyphs, word_compat_target, flow_options, forbidden_words, section_tab_width_bits, script_metrics, source_hwp3_native, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, list_char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context});
+crate::storage::clone_fields!(ResolvedStyleSet, {space_usage, hangul2024_missing_glyphs, word_compat_target, flow_options, forbidden_words, section_tab_width_bits, script_metrics, source_hwp3_native, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context});
 
 crate::storage::clone_fields!(ResolvedImageFill, {bin_data_id, fill_mode, brightness, contrast, effect});

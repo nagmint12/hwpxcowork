@@ -5597,6 +5597,12 @@ impl LayoutEngine {
     /// `bin_data_content`: 이미지 데이터 (treat_as_char 이미지 인라인 렌더링에 사용)
     /// [Task #2067] run 루프 종료 후, run 범위 밖(pos >= run_char_pos)의 미매칭
     /// TAC 이미지 배치. 갱신된 x 를 반환한다.
+    /// [hwpx-cowork] 2026-12-28 지금 그리는 줄이 캡션 목록의 줄인가(캡션 안 표의 칸은 아니다 — 경로가 더 깊다).
+    fn paints_caption_lines(&self, ctx: Option<&CellContext>) -> bool {
+        // 표 캡션의 목록은 칸 번호로 안다(한/글 2022 시험지 `x2_caption` 캡션속_표의 '그림캡션': 안쪽 그림의 캡션이 빠졌다).
+        self.caption_depth.get() == Some(ctx.map_or(0, |ctx| ctx.path.len())) || is_caption_cell_context(ctx)
+    }
+
     /// HWP `treat_as_char` 그림도 일반 개체와 같이 size criterion을 해석한다.
     /// HWP5의 `PAPER`/`PAGE` 값은 HWPUNIT가 아니라 기준 영역의 1/100 % 단위다.
     /// 이 경로에서 원시 `common.width`를 HWPUNIT으로 바꾸면 42520(=425.20%) 같은
@@ -5959,7 +5965,7 @@ impl LayoutEngine {
                         .map_or(if seated { row_base_x(0) + align_offset + before } else { row_inline_x[tac_row] }, |(_, left)| *left);
                     let inline_metrics =
                         crate::renderer::equation::inline_box::horizontal_metrics(eq);
-                    let content_x = inline_metrics.content_origin_x(inline_x, self.dpi);
+                    let content_x = inline_metrics.origin_in_seat(eq, inline_x, tac_w, self.dpi);
                     let content_width = hwpunit_to_px(inline_metrics.content_width_hwp, self.dpi);
                     let eq_y = row_y + baseline - eq_baseline;
                     let (eq_cell_idx, eq_cell_para_idx) = if let Some(ref ctx) = cell_ctx {
@@ -6320,7 +6326,7 @@ impl LayoutEngine {
                         })
                         .unwrap_or_else(|| hwpunit_to_px(*w_hu, self.dpi));
                     // [hwpx-cowork] 2026-12-24 기록으로 그리는 칸의 개체는 조판이 줄에 준 차지 폭 그대로다.
-                    (*pos, self.record_seat(cell_ctx.as_ref(), *ci).unwrap_or(width), *ci)
+                    (*pos, self.seat_width(cell_ctx.as_ref(), *ci, false).unwrap_or(width), *ci)
                 })
                 .collect();
             v.sort_by_key(|(p, _, _)| *p);
@@ -10724,8 +10730,9 @@ impl LayoutEngine {
                                 // [hwpx-cowork] X1: 칸 안의 캡션은 줄이 소유한 상자 안에서
                                 // 그린다. 위 캡션은 본체보다 먼저 놓인다(x1mixedinnerfeatures).
                                 let cell_caption = pic.caption.as_ref().filter(|_| {
-                                    styles.flow_options.bottom_object_baseline
-                                        && cell_ctx.as_ref().is_some_and(|ctx| !ctx.in_textbox)
+                                    self.paints_caption_lines(cell_ctx.as_ref())
+                                        || styles.flow_options.bottom_object_baseline
+                                            && cell_ctx.as_ref().is_some_and(|ctx| !ctx.in_textbox)
                                 });
                                 let img_y = image_box_y + cell_caption
                                     .filter(|cap| cap.direction == CaptionDirection::Top)
@@ -10760,14 +10767,9 @@ impl LayoutEngine {
                                 );
                                 self.append_picture_image_node(tree, line_node, pic, img_node);
                                 if let Some(caption) = cell_caption {
-                                    let caption_y = if caption.direction == CaptionDirection::Top {
-                                        image_box_y
-                                    } else {
-                                        img_y + pic_h + hwpunit_to_px(i32::from(caption.spacing), self.dpi)
-                                    };
-                                    self.layout_caption(
-                                        tree, line_node, caption, styles, col_area, x + margin_left,
-                                        pic_w, caption_y, &mut AutoNumberCounter::new(), bdc,
+                                    self.paint_picture_caption(
+                                        tree, line_node, caption, styles, col_area,
+                                        BoundingBox::new(x + margin_left, img_y, pic_w, pic_h), bdc,
                                         CellContext::picture_caption(cell_ctx.as_ref(), Some(para_index), tac_ci),
                                         CaptionOwner::new(
                                             Some(section_index), Some(para_index), Some(tac_ci),
@@ -10891,9 +10893,9 @@ impl LayoutEngine {
                             };
                             let inline_metrics =
                                 crate::renderer::equation::inline_box::horizontal_metrics(eq);
-                            let content_x = inline_metrics.content_origin_x(x, self.dpi);
                             let content_width =
                                 hwpunit_to_px(inline_metrics.content_width_hwp, self.dpi);
+                            let content_x = inline_metrics.origin_in_seat(eq, x, tac_w, self.dpi);
                             let (eq_cell_idx, eq_cell_para_idx) = if let Some(ref ctx) = cell_ctx {
                                 (
                                     ctx.path.first().map(|e| e.cell_index),
@@ -12087,6 +12089,7 @@ impl LayoutEngine {
         });
         // [hwpx-cowork] 2026-12-24 기록으로 그리는 칸은 줄 그리기가 개체의 유일한 자리다 — 표는 칸 없는 껍데기라 가로 자리만 적힌다.
         let empty_line_tac_allowed = cell_ctx.is_none()
+            || self.paints_caption_lines(cell_ctx.as_ref())
             || self.record_lines_on(cell_ctx.as_ref())
             || is_caption_cell_context(cell_ctx.as_ref())
             || owns_boundary_tac
@@ -12300,7 +12303,13 @@ impl LayoutEngine {
                                     pic,
                                 )
                             };
-                            let img_y = base_img_y + margin_top;
+                            // [hwpx-cowork] 2026-12-28 캡션 안 그림의 위·아래 캡션은 줄이 소유한 상자 안에 그린다(본문은 `paint_inline_picture_caption`, 칸은 목록 그리기의 몫). 종전에는 캡션 달린 그림이 캡션
+                            // 안에서 그림째 빠졌다(한/글 2022 시험지 `synth10` 구역 2, 공개 문서 `issue8891` 23쪽 [그림 2]).
+                            let own_caption = pic.caption.as_ref().filter(|_| self.paints_caption_lines(cell_ctx.as_ref()));
+                            let caption_top = own_caption
+                                .filter(|cap| cap.direction == CaptionDirection::Top)
+                                .map_or(0.0, |cap| self.calculate_caption_height(&pic.caption, styles) + hwpunit_to_px(i32::from(cap.spacing), self.dpi));
+                            let img_y = base_img_y + margin_top + caption_top;
                             // Normalization preserves the paragraph anchor of
                             // a floating picture stack. The inline emitter and
                             // the cell fallback must publish the same origin.
@@ -12335,6 +12344,13 @@ impl LayoutEngine {
                                 BoundingBox::new(img_left, img_y, pic_w, pic_h),
                             );
                             self.append_picture_image_node(tree, line_node, pic, img_node);
+                            if let Some(caption) = own_caption {
+                                self.paint_picture_caption(
+                                    tree, line_node, caption, styles, col_area, BoundingBox::new(img_left, img_y, pic_w, pic_h), bdc,
+                                    CellContext::picture_caption(cell_ctx.as_ref(), Some(vars.para_index), tac_ci),
+                                    None,
+                                );
+                            }
                             // [Task #418/#376] layout_shape_item 의 Task #347 분기 (빈 문단 +
                             // TAC Picture 직접 emit) 와 이중 렌더링되지 않도록 인라인 위치를
                             // 등록한다. layout_shape_item 은 등록된 경우 push 를 스킵한다.

@@ -55,6 +55,8 @@ pub enum SeriesAxisEvidence {
     RowLabelsEchoed,
     /// 머리행(열 이름)이 전부 재등장했다.
     ColumnLabelsEchoed,
+    /// [hwpx-cowork] 2026-12-28 표현 자료에 저장된 계열 수가 그 축의 항목 수와 같다.
+    StoredSeriesCount,
     /// 증거가 가납되지 않았다 — 작성기 관례(행=계열)로 접었다.
     Inconclusive,
 }
@@ -90,6 +92,27 @@ pub fn decide_series_axis(
         (SeriesAxis::Columns, SeriesAxisEvidence::ColumnLabelsEchoed)
     } else {
         (SeriesAxis::Rows, SeriesAxisEvidence::Inconclusive)
+    }
+}
+
+/// [hwpx-cowork] 2026-12-28 이름의 재등장으로 가르지 못하면 표현 자료(`VtSeries`)에 저장된 계열 수로 정한다.
+/// 원형 차트는 데이터 행이 하나뿐이라 관례(행=계열)로 접혀 조각 여섯이 계열 하나로 읽혔다
+/// (문서 issue8759 47~50쪽 — 한/글 2022 는 열마다 조각 하나). 두 축의 항목 수가 같으면 여전히 관례를 따른다.
+pub fn decide_series_axis_with_count(
+    contents: &[u8],
+    grid: &LegacyChartGrid,
+    stored_series: Option<usize>,
+) -> (SeriesAxis, SeriesAxisEvidence) {
+    let decided = decide_series_axis(contents, grid);
+    let (rows, cols) = (grid.data_rows(), grid.data_cols());
+    match (decided.1, stored_series) {
+        (SeriesAxisEvidence::Inconclusive, Some(count)) if rows != cols && count == cols => {
+            (SeriesAxis::Columns, SeriesAxisEvidence::StoredSeriesCount)
+        }
+        (SeriesAxisEvidence::Inconclusive, Some(count)) if rows != cols && count == rows => {
+            (SeriesAxis::Rows, SeriesAxisEvidence::StoredSeriesCount)
+        }
+        _ => decided,
     }
 }
 

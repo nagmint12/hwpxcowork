@@ -78,7 +78,6 @@ impl LayoutEngine {
         };
         let mut own = shapes;
         if let Some((setup, memo)) = self.list_setup.borrow().clone().filter(|_| own.any(|at| text_of(at).is_some_and(|text| is_linked(text)))) {
-            let styles = &*self.list_styles(styles);
             let _body = self.leave_body_tables();
             let cx = ListCx { memo: Some(&memo), ..setup.cx(styles, self.dpi) };
             let mut texts = HashMap::new();
@@ -104,7 +103,6 @@ impl LayoutEngine {
         let Some((setup, memo)) = self.list_setup.borrow().clone() else { return false };
         let Some(text) = rect.drawing.text_box.as_ref() else { return false };
         let framed = self.hc_page_frame.get().is_some();
-        let styles = &*self.list_styles(styles);
         let _body = self.leave_body_tables();
         let cx = ListCx { memo: Some(&memo), ..setup.cx(styles, self.dpi) };
         // 연결된 글상자는 사슬째 짠 제 몫을 그린다. 글은 어느 상자에 그리든 첫 상자의 문단이라 주소도 그 상자의 것이다 — 넘어온 글을 누르고 고치면 그 글이 고쳐진다.

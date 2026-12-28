@@ -41,7 +41,7 @@ fn test_build_empty_page() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: Vec::new(),
@@ -266,7 +266,7 @@ fn test_build_page_with_paragraph() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -355,7 +355,7 @@ fn partial_paragraph_start_line_beyond_lines_does_not_panic() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -445,7 +445,6 @@ fn test_layout_with_composed_styles() {
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
 
     let styles = ResolvedStyleSet {
-        list_char_styles: None,
         forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
@@ -494,7 +493,7 @@ fn test_layout_with_composed_styles() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -614,7 +613,6 @@ fn test_layout_multi_run_x_position() {
 
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
     let styles = ResolvedStyleSet {
-        list_char_styles: None,
         forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
@@ -658,7 +656,7 @@ fn test_layout_multi_run_x_position() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -733,7 +731,6 @@ fn test_resolved_to_text_style() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
-        list_char_styles: None,
         forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
@@ -789,7 +786,6 @@ fn test_resolved_to_text_style_with_ratio() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
-        list_char_styles: None,
         forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
@@ -2236,7 +2232,7 @@ fn render_tree_with_header_control(control: Control) -> PageRenderTree {
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: Vec::new(),
@@ -2364,7 +2360,7 @@ fn page_bg_color_and_image_present(
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
-        page_starts_on_bump: false,
+        page_starts_on_bump: 0,
         section_index: 0,
         layout,
         column_contents: Vec::new(),

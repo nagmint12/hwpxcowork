@@ -12,6 +12,7 @@ pub(super) struct LegendLayout {
     pub x: f64,
     pub y: f64,
     pub section_top: f64,
+    pub section_left: f64,
     pub marker: f64,
     pub column_step: f64,
     pub row_step: f64,
@@ -78,6 +79,30 @@ impl LegendLayout {
             .as_ref()
             .filter(|b| b.frame_enabled)
             .map_or(0.0, |b| b.frame_width);
+        // [hwpx-cowork] 2026-12-28 오른쪽 범례(자리 4)는 한 줄에 하나씩, 틀 오른쪽 끝에 붙어 높이 가운데에 선다
+        // (한/글 2022, 문서 issue8759 47쪽·시험지 `x13_pie` — 색 칸 자리 0.2pt 안).
+        if p.legend_section.as_ref()?.location == 4 {
+            let rows = p.series.len();
+            let row_step = marker * 1.5;
+            let grid_height = rows as f64 * row_step - marker * 0.5;
+            let section_right = width - (frame + SECTION_EXTERNAL_TWIP) * unit;
+            let pad = (inset + SECTION_PADDING_TWIP / 2.0) * unit;
+            let x = section_right - pad - column_width;
+            let y = (height - grid_height - SECTION_PADDING_TWIP * unit) / 2.0;
+            return Some(Self {
+                x,
+                y,
+                section_top: y - pad,
+                section_left: x - pad,
+                marker,
+                column_step: column_width + gap,
+                row_step,
+                rows,
+                label_centers: paint_centers,
+                text_units,
+                physical_text_gap: SECTION_PADDING_TWIP * unit,
+            });
+        }
         // 행 구성 전에 root·Section 안쪽 여백과 오른쪽 패딩을 예약한다.
         let available_width =
             width - (2.0 * (frame + SECTION_EXTERNAL_TWIP + inset) + SECTION_PADDING_TWIP) * unit;
@@ -109,6 +134,7 @@ impl LegendLayout {
             x: (width - grid_width - SECTION_PADDING_TWIP * unit) / 2.0,
             y,
             section_top,
+            section_left: 0.0,
             marker,
             column_step: column_width + gap,
             row_step,

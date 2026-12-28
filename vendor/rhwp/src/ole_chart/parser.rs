@@ -133,7 +133,10 @@ fn parse_legacy_hwp_chart_contents(
 ) -> Result<OleChart, OleChartParseError> {
     let grid = grid::scan_legacy_grid(bytes)
         .map_err(|error| unsupported_legacy_layout(probe, error.reason()))?;
-    let (series_axis, series_axis_evidence) = orientation::decide_series_axis(bytes, &grid);
+    let stored_series =
+        super::legacy_presentation::parse(bytes).map(|presentation| presentation.series.len());
+    let (series_axis, series_axis_evidence) =
+        orientation::decide_series_axis_with_count(bytes, &grid, stored_series);
 
     let (series_count, category_count) = match series_axis {
         SeriesAxis::Rows => (grid.data_rows(), grid.data_cols()),

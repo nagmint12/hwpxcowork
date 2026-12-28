@@ -834,13 +834,16 @@ fn from_bytes_inner(
                         crate::model::shape::Caption::snap_line_width(width_hu),
                         dpi,
                     );
+                    // [hwpx-cowork] 2026-12-28 안쪽 캡션부터 짓는다 — 캡션 안 개체의 줄 높이가 제 캡션의 높이를 쓴다.
+                    Self::reflow_unstored_caption_paragraphs(&mut caption.paragraphs, styles, dpi, depth + 1);
+                    let mut built = false;
                     for caption_para in &mut caption.paragraphs {
                         if caption_para.line_segs.is_empty()
                             && width > 0.0
                             && caption_para
                                 .controls
                                 .iter()
-                                .all(|c| matches!(c, Control::AutoNumber(_)))
+                                .all(|c| matches!(c, Control::AutoNumber(_)) || c.is_treat_as_char_object())
                             && caption_para.char_count > 0
                             && caption_para.char_shapes.iter().any(|shape| {
                                 styles
@@ -859,14 +862,12 @@ fn from_bytes_inner(
                                 styles,
                                 dpi,
                             );
+                            built = true;
                         }
                     }
-                    Self::reflow_unstored_caption_paragraphs(
-                        &mut caption.paragraphs,
-                        styles,
-                        dpi,
-                        depth + 1,
-                    );
+                    if built {
+                        file_seats::count(&mut caption.paragraphs, styles, dpi);
+                    }
                 }
                 if let Control::Table(table) = control {
                     for cell in &mut table.cells {
@@ -1639,6 +1640,9 @@ fn from_bytes_inner(
         // [hwpx-cowork] 2026-12-04 lastWidth(max_width)는 틀 폭 그대로, 글줄은 4 HU 배수로 내린 폭(Caption::line_width_hu — 한/글 2022
         // 위 캡션 lastWidth 42239 → 저장 줄 42236)
         let cap_w_px = crate::renderer::hwpunit_to_px(Caption::snap_line_width(cap_w_hu), dpi);
+        // [hwpx-cowork] 2026-12-28 캡션 안 개체의 캡션부터 짓는다(한/글 2022 시험지 `x2_caption` 그림캡션: 안쪽 캡션 850 + 1,100 이 바깥 줄에도 든다).
+        Self::reflow_unstored_caption_paragraphs(&mut caption.paragraphs, styles, dpi, 1);
+        let mut built = false;
         for cap_para in &mut caption.paragraphs {
             if Self::needs_line_seg_reflow_in_scope(cap_para, include_empty, section_sized) {
                 if cap_w_hu > 0 {
@@ -1654,7 +1658,14 @@ fn from_bytes_inner(
                     styles,
                     dpi,
                 );
+                built = true;
             }
+        }
+        // [hwpx-cowork] 2026-12-28 캡션도 문단 목록이다(칸과 같은 목록 조판): 첫 문단의 위 간격과 문단 사이 간격이 높이에 들고 끝 문단의 아래 간격은 안 든다. 지은 줄은 문단마다 0 에서 시작해
+        // `tac_caption_extra_height_hu` 가 간격을 못 보았다 — 줄 기록이 있는 캡션은 열 때 센 자리(`file_seats::forget`)로 이미 맞았다(한/글 2022 시험지 `x2_caption` 일곱 꼴 × 개체 여섯. 공개 문서
+        // `issue10087` 문단 349·820·1278, `issue10528` 문단 823, `issue8891` 문단 381).
+        if built {
+            file_seats::count(&mut caption.paragraphs, styles, dpi);
         }
     }
 

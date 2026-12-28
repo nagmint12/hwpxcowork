@@ -50,7 +50,7 @@ impl DocumentCore {
     pub(crate) fn record_tables_in(&self, section: usize, range: Range<usize>) -> Option<Arc<RecordTables>> {
         let owner = self.document.sections.get(section)?;
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&*self.list_memo), ..self.list_cx(&styles, owner) };
         // 구역 측정과 같은 규칙: 어느 문단이 바뀌었는지 모르면 모두, 알면 바뀐 문단만 다시 잰다.
         let dirty = self.dirty_paragraphs.get(section).and_then(|bits| bits.as_deref());
@@ -92,7 +92,7 @@ impl DocumentCore {
             return Vec::new();
         }
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&*self.list_memo), ..self.list_cx(&styles, owner) };
         let measure = |para: usize| RecordTables::measure(&cx, &owner.paragraphs, para..para + 1, None, |_| false);
         hosts.into_iter().map(|para| (para, measure(para))).collect()

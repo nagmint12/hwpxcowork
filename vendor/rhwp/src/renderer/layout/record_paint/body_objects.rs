@@ -38,12 +38,13 @@ impl LayoutEngine {
             }
             let Some(line) = rows.iter().rposition(|row| row.text_start <= *mark) else { continue };
             let width = tables.iter().find(|own| usize::from(own.0) == index).map(|own| own.1);
+            let apart = matches!(control, Control::Table(_));
             if let Control::Table(table) = control {
                 let mut shell = Table { common: table.common.clone(), ..Default::default() };
                 (shell.common.width, shell.common.height, shell.common.hwpx_size_rule) = (1, 1, false);
                 **table = shell;
             }
-            seats.push(Seat { control: index, line, width });
+            seats.push(Seat { control: index, line, width, apart });
         }
         // 줄이 여기서 끝나지 않으면(다음 단으로 이어진다) 마지막 줄이 남은 글을 다 갖는다. 구성은 한 줄 안에서 강제 줄바꿈 뒤에 글자처럼 표가 오면 앞 글을 윗줄에 붙이므로(`제목\n<표>`),
         // 줄바꿈마다 끊어 둔다 — 그리지 않는 줄이라 자리는 쓰이지 않는다.

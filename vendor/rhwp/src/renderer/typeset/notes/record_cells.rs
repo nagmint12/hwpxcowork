@@ -114,23 +114,22 @@ impl TypesetEngine {
 
     fn note_env(&self, styles: &ResolvedStyleSet, grid: Option<i32>) -> Arc<NoteEnv> {
         Arc::new(NoteEnv {
-            styles: self.record_note_styles(styles),
+            styles: self.record_styles(styles),
             grid,
             column_spacing: self.section_column_spacing_hu.get(),
             normalization: self.render_normalization.clone(),
         })
     }
 
-    /// 문단을 다 놓았는데 아무도 등록하지 않은 글자처럼 표의 칸 안 각주를 문단 끝 줄 아래에 놓는다. 표의 줄이 앞 쪽에 있으면 각주가 한 쪽 늦을 수 있다.
-    pub(in crate::renderer::typeset) fn leave_unclaimed_cell_notes(
+    /// 문단을 다 놓았는데 아무도 등록하지 않은 글자처럼 표·글상자 안 각주를 문단 끝 줄 아래에 놓는다. 표의 줄이 앞 쪽에 있으면 각주가 한 쪽 늦을 수 있다.
+    pub(in crate::renderer::typeset) fn leave_unclaimed_notes(
         &self,
         st: &mut TypesetState,
         para: &Paragraph,
         at: (usize, usize),
-        table: &Table,
+        own: Vec<RecordNote>,
         styles: &ResolvedStyleSet,
     ) {
-        let own = self.record_cell_notes(st, table, at, styles);
         if own.is_empty() || st.has_fragment_queued_table_footnotes(at.0, at.1) || st.knows_cell_notes(at) {
             return;
         }
@@ -138,20 +137,6 @@ impl TypesetEngine {
         let after = styles.para_styles.get(usize::from(para.para_shape_id)).map_or(0.0, |s| s.spacing_after.max(0.0));
         st.queue_record_notes(own);
         st.step_record_notes_below(st.current_height - crate::renderer::hwpunit_to_px(gap, self.dpi) - after);
-    }
-
-    /// 구역 스타일의 사본. 각주 든 표마다 베끼지 않게 엔진이 하나를 쥔다(`record_styles` 와 같은 열쇠).
-    fn record_note_styles(&self, styles: &ResolvedStyleSet) -> Arc<ResolvedStyleSet> {
-        let key = (std::ptr::from_ref(styles) as usize, styles.section_tab_key());
-        let mut kept = self.record_note_styles.borrow_mut();
-        match kept.as_ref().filter(|(known, _)| *known == key) {
-            Some((_, own)) => own.clone(),
-            None => {
-                let own = Arc::new(styles.clone());
-                *kept = Some((key, own.clone()));
-                own
-            }
-        }
     }
 }
 

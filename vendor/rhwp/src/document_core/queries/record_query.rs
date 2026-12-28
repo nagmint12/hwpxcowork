@@ -339,7 +339,7 @@ impl DocumentCore {
             return None;
         }
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&self.list_memo), ..self.list_cx(&styles, owner) };
         // 연결된 글상자는 사슬째 짠다 — 한 문단의 줄이 두 상자에 나뉘어 있을 수 있다.
         let linked = match depth {
@@ -379,7 +379,7 @@ impl DocumentCore {
     ) -> Option<std::sync::Arc<ListPiece>> {
         let owner = self.document.sections.get(section)?;
         let _tabs = self.styles.section_tab_scope(owner.section_def.default_tab_spacing, self.dpi);
-        let styles = self.styles.for_lists();
+        let styles = &self.styles;
         let cx = ListCx { memo: Some(&self.list_memo), depth: u8::try_from(depth).ok()?, ..self.list_cx(&styles, owner) };
         let made;
         let spec = match spec {

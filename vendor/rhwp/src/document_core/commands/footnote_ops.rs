@@ -38,9 +38,10 @@ impl DocumentCore {
                         }
                     }
                     Control::Shape(shape) => {
-                        if let Some(text_box) =
-                            shape.drawing_mut().and_then(|d| d.text_box.as_mut())
-                        {
+                        for index in 0..shape.textbox_shape_count() {
+                            let Some(text_box) = shape.textbox_shape_at_mut(index).and_then(|s| s.drawing_mut()).and_then(|d| d.text_box.as_mut()) else {
+                                continue;
+                            };
                             for text_para in &mut text_box.paragraphs {
                                 for text_ctrl in &mut text_para.controls {
                                     if let Control::Footnote(footnote) = text_ctrl {

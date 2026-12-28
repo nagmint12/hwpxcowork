@@ -2590,6 +2590,12 @@ where
         .map_err(xml_error)?;
     orphan_emitted.resize(para.orphan_field_ends.len(), false);
     let text_char_count = para.text.chars().count();
+    // [hwpx-cowork] 2026-12-28 필드가 마지막으로 감싼 개체의 슬롯이 아직 남았는가 — 남았으면 fieldEnd 는 그 개체 뒤다. 글이 든 필드는 마지막 글자 바로 뒤에서 닫아, 누름틀 [빈칸][표] 의 표가
+    // 저장본에서 누름틀 밖으로 나가고 다시 열면 표가 한 줄 아래로 갔다(시험지 `synth10` 구역 6, 줄 조판의 `line_list.rs control_marks` 와 같은 차례).
+    let inner_pending = |fr: &FieldRange, from: usize| {
+        fr.inner_slot_count > 0
+            && slot_ctrl_indices[from..].contains(&(fr.control_idx + fr.inner_slot_count))
+    };
 
     // 빈 문단(text == "")의 0-length 필드: 메인 루프가 실행되지 않아
     // pre-char 검사를 통과하지 못한다. 따라서 슬롯마다 `inner_slot_count`를
@@ -2757,7 +2763,6 @@ where
             // 찍는다(G-순수증식). `inner_slot_count` 가 0 이면 종전과 동일하다.
             for (i, fr) in para.field_ranges.iter().enumerate() {
                 if !field_end_emitted[i]
-                    && fr.start_char_idx == fr.end_char_idx
                     && fr.end_char_idx == idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
@@ -2950,6 +2955,7 @@ where
             if fr.end_char_idx == next_idx
                 && !field_end_emitted[i]
                 && fr.start_char_idx < fr.end_char_idx
+                && !inner_pending(fr, slot_idx)
             {
                 flush_text_fragment_with_storage(
                     &mut splitter.content,
@@ -3002,7 +3008,7 @@ where
         if !field_end_emitted[i] {
             let begin_slot_pending = fr.start_char_idx == fr.end_char_idx
                 && slot_ctrl_indices[slot_idx..].contains(&fr.control_idx);
-            if begin_slot_pending {
+            if begin_slot_pending || inner_pending(fr, slot_idx) {
                 continue;
             }
             let guide_units = emit_field_end_at_with_storage(
@@ -3064,7 +3070,6 @@ where
         // 찍는다(G-순수증식 16경로).
         for (i, fr) in para.field_ranges.iter().enumerate() {
             if !field_end_emitted[i]
-                && fr.start_char_idx == fr.end_char_idx
                 && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
             {
                 let guide_units = emit_field_end_at_with_storage(
