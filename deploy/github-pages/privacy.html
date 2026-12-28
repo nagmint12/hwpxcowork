@@ -10,7 +10,7 @@
   <header class="top"><div class="shell top-inner"><a class="brand" href="./about.html"><img src="./icons/icon-128.png" alt="" width="32" height="32">HWPX Cowork</a></div></header>
   <main class="shell info-main">
     <h1>개인정보처리방침</h1>
-    <p>HWPX Cowork 프로젝트(nagmint12)는 문서를 여는 위치와 사용자가 선택한 기능에 따라 다음과 같이 데이터를 처리합니다. 이 방침의 작성일은 2026년 11월 23일이고, 2026년 12월 18일에 Windows 앱 항목을, 12월 23일에 웹 편집기의 AI 연결 항목을, 12월 24일에 크롬 확장 항목을 더했습니다.</p>
+    <p>HWPX Cowork 프로젝트(nagmint12)는 문서를 여는 위치와 사용자가 선택한 기능에 따라 다음과 같이 데이터를 처리합니다. 이 방침의 작성일은 2026년 11월 23일이고, 2026년 12월 18일에 Windows 앱 항목을, 12월 23일에 웹 편집기의 AI 연결 항목을, 12월 24일에 크롬 확장 항목을, 12월 28일에 Claude·ChatGPT 플러그인 항목을 더했습니다.</p>
     <section><h2>개인 웹 편집기에 보관되는 정보</h2>
       <p>열거나 만든 문서의 파일명·본문, 편집 내용, 메모와 튜토리얼 진도는 현재 브라우저의 사이트 저장소(IndexedDB)에 보관합니다. 로컬 파일을 여는 동작으로 그 파일을 프로젝트 운영자에게 전송하지 않습니다. 공개 웹사이트는 GitHub Pages가 제공합니다. 사이트 접속에 따른 정보 처리는 <a href="https://docs.github.com/ko/site-policy/privacy-policies/github-general-privacy-statement">GitHub 개인정보처리방침</a>에서 확인할 수 있습니다.</p></section>
     <section><h2>웹 편집기에 연결한 내 PC의 AI</h2>
@@ -27,6 +27,11 @@
       <p>AI 연결은 사용자가 PC에 연결 프로그램을 등록하고 확장의 ‘실행기 관리’에서 켰을 때만 동작합니다. AI 작업을 맡기면 요청문과 문서 내용(문서 전체가 될 수 있습니다), 첨부가 이 PC의 연결 프로그램과 Claude Code, Codex 또는 Antigravity를 거쳐, 사용자가 고른 AI 제공자(Claude Code는 Anthropic, Codex는 OpenAI, Antigravity는 Google)로 전송됩니다. 프로젝트 운영자의 서버는 거치지 않으며, 전송된 내용의 보관과 이용은 해당 제공자의 정책과 계정 설정을 따릅니다. 켜지 않으면 아무것도 전송하지 않습니다.</p>
       <p>확장이 다루는 정보의 이용은 <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Chrome 웹 스토어 프로그램 정책</a>의 사용자 데이터 정책과 제한적 사용(Limited Use) 요건을 따릅니다. 문서 편집과 사용자가 맡긴 AI 작업에만 쓰고, 판매하거나 광고·신용 평가에 쓰지 않습니다.</p>
       <p>확장을 제거하면 확장 저장소의 문서도 함께 지워집니다. 보관할 문서는 먼저 ‘한글로 저장’으로 내려받으세요. 연결 프로그램은 함께 들어 있는 <code>unregister.cmd</code>를 실행하면 해제됩니다.</p></section>
+    <section><h2>Claude·ChatGPT 플러그인</h2>
+      <p>Hwpx Cowork Editor 플러그인은 사용자가 Claude 또는 ChatGPT·Codex 대화에서 맡긴 한글 문서를 그 AI의 작업 환경 안에서 읽고 고칩니다. 플러그인은 문서, 요청문, 사용 기록을 프로젝트 운영자나 다른 서비스로 보내지 않습니다. 광고와 이용 분석 도구를 넣지 않았습니다.</p>
+      <p>연 문서의 편집 상태와 배운 서식은 그 작업 환경의 작업 폴더와 사용자 폴더에 파일로 남습니다. 저절로 지우지 않으며, 사용자가 지우거나 AI 제공자가 작업 환경을 없앨 때까지 보관됩니다. 배운 서식을 자기 계정의 스킬이나 플러그인으로 저장하면 그 계정에 남고, 계정에서 지울 수 있습니다.</p>
+      <p>Claude에서 문서를 우측 창(아티팩트)으로 띄우면 문서와 고친 내용이 사용자의 Claude 계정에 만든 아티팩트에 저장됩니다. 처음에는 만든 사람만 볼 수 있고, 공유하면 받은 사람도 문서를 볼 수 있습니다. 아티팩트를 지우면 함께 지워집니다. GitHub에서 받아 직접 올린 판의 우측 창은 기기에 없는 글꼴을 공개 글꼴 서비스(jsDelivr)에서 받을 수 있으며, 이때 문서 내용은 보내지 않습니다.</p>
+      <p>대화와 첨부한 문서를 AI 제공자가 처리하고 보관하는 방식은 해당 제공자(Claude는 Anthropic, ChatGPT·Codex는 OpenAI)의 정책과 계정 설정을 따릅니다.</p></section>
     <section><h2>공동 서버와 선택형 AI</h2>
       <p>설치판에서 공동 서버로 문서를 올리면 해당 서버가 문서와 검토 기록을 보관하며 문서함 권한에 따라 참여자가 볼 수 있습니다. AI 검토를 별도로 요청하면 연결한 실행기 또는 AI 제공자가 요청문과 작업에 필요한 문서 내용·첨부를 처리할 수 있습니다. 어느 서버와 제공자를 사용하는지는 해당 설치의 설정에서 확인할 수 있습니다.</p></section>
     <section><h2>보관 기간, 삭제와 연결 해제</h2>
