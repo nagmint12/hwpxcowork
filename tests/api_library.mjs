@@ -80,7 +80,7 @@ try {
   const m1 = await mcp(srv.base, tok('홍길동'), 'read', { doc_id: dHR.id, view: 'text' });
   ok(m1.isError && /NO_DOC/.test(m1.text), `MCP read → ${m1.text.slice(0, 40)}`);
   const m2 = await mcp(srv.base, tok('홍길동'), 'list_documents', {});
-  ok(!m2.isError && Array.isArray(m2.json) && !m2.json.some((d) => d.id === dHR.id), 'MCP list_documents 에도 없음');
+  ok(!m2.isError && Array.isArray(m2.json.documents) && !m2.json.documents.some((d) => d.id === dHR.id), 'MCP list_documents 에도 없음');
   const bHR = (await B('/api/docs')).find((d) => d.id === dHR.id);
   ok(bHR && !bHR.canEdit && bHR.perms.join() === 'read', `김검토(보기) ${bHR?.perms}`);
   ok((await B.res(`/api/docs/${dHR.id}/memos`, { method: 'POST', body: { ref: 's0/p0', text: '보기 권한도 메모는 남김' } })).status === 200, '김검토 메모는 됨(읽기 전용 = 메모·AI 요청)');

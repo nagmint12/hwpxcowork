@@ -32,7 +32,7 @@ test('저장·검사: 종류별 추론 강도, 모델 ID 글자, 비우면 기�
     // 2026-12-02: Gemini CLI·Antigravity 도 Claude Code 와 동일한 추론 강도(low·medium·high·xhigh·max)를 지원하고, 목록 밖 값은 거절한다
     assert.deepEqual(run.save(me, { kind: 'gemini-cli', model: 'gemini-3.5-pro', effort: 'high' }).settings['gemini-cli'], { model: 'gemini-3.5-pro', effort: 'high' });
     assert.deepEqual(run.save(me, { kind: 'antigravity', model: 'gemini-4-neon-xhigh', effort: 'xhigh' }).settings.antigravity, { model: 'gemini-4-neon-xhigh', effort: 'xhigh' });
-    assert.throws(() => run.save(me, { kind: 'gemini-cli', effort: 'ultra' }), /low·medium·high·xhigh·max/);
+    assert.throws(() => run.save(me, { kind: 'gemini-cli', effort: 'ultra' }), /low·medium·high 중/);
     assert.throws(() => run.save(me, { kind: 'antigravity', effort: 'ultra' }), /low·medium·high·xhigh·max/);
     run.save(me, { kind: 'gemini-cli', model: '', effort: '' });
     run.save(me, { kind: 'antigravity', model: '', effort: '' });

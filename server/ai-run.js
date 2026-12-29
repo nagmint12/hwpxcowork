@@ -15,7 +15,7 @@ import { AI_EFFORTS } from './ai.js';
 import { CODEX_EFFORTS } from './codex-ai.js';
 import { MODEL_SELECTION_MODES } from './codex-model-selection.js';
 import { CLAUDE_EFFORTS } from './claude-cli-ai.js';
-import { GOOGLE_CLI_EFFORTS } from './google-cli-ai.js';
+import { GEMINI_CLI_EFFORTS, GOOGLE_CLI_EFFORTS } from './google-cli-ai.js';
 import { ServiceError } from './service.js';
 import { writeFileAtomic } from './store.js';
 import { quote } from '../engine/errors.js';
@@ -34,7 +34,7 @@ const workerCmd = (provider) => `npm run worker -- --provider ${provider}`;
 export const RUN_KINDS = Object.freeze([
   { id: 'codex', label: 'Codex (ChatGPT 로그인)', efforts: CODEX_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('codex')}` },
   { id: 'claude-code', label: 'Claude Code (Claude 로그인)', efforts: CLAUDE_CODE_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('claude-code')}`, launchNote: '채널(start-agent.bat)은 다음에 띄울 때부터' },
-  { id: 'gemini-cli', label: 'Gemini CLI (Google 로그인)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}` },
+  { id: 'gemini-cli', label: 'Gemini CLI (Google 로그인)', efforts: GEMINI_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}` },
   { id: 'antigravity', label: 'Antigravity (agy -p)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('antigravity')}` },
   { id: 'api', label: 'API 실행기 (사용료 별도)', efforts: AI_EFFORTS.filter((e) => e !== 'none' && e !== 'minimal'), applies: 'request', start: `${workerCmd('openai|anthropic|gemini')} · 실행기 ZIP 의 start-worker.bat` },
 ]);

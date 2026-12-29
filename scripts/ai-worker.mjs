@@ -30,6 +30,7 @@ const HELP = `개인 AI 자동 처리 실행기
   개인 Google CLI: node scripts/ai-worker.mjs --provider gemini-cli|antigravity [--model <모델 ID>] [--effort ${GOOGLE_CLI_EFFORTS.join('|')}]
     gemini 또는 agy로 먼저 로그인. --cli-command <실행 파일> 또는 HWPX_COWORK_GEMINI_COMMAND / HWPX_COWORK_ANTIGRAVITY_COMMAND
     Codex·Claude Code와 동일하게 MCP v3 및 Office(DOCX·PPTX·XLSX) 요청을 직접 처리합니다.
+    Gemini CLI 의 추론 강도는 low|medium|high 입니다(그보다 높은 값은 high 로 보냅니다).
     Google CLI --check는 설치·연결 점검이며 로그인·모델 권한의 실제 유효성은 요청 시 확인합니다.
   [선택 — 사용료 별도]
   개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini [--model <모델 ID>] [--effort ${AI_EFFORTS.join('|')}] [--max-tokens 64000]

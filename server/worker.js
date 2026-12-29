@@ -14,13 +14,15 @@ import { officeSystemInstructions } from './office-agent-prompt.js';
 import { validateImage } from './image-integrity.js';
 import { quote, withWhere } from '../engine/errors.js';
 import { withAiDebug, debugRecord, debugError } from './ai-debug.js';
+import { runnerFailure, withSource } from './provider-error.js';   // 2026-12-29 실패 글에 실제 까닭, 원문은 따로(요청한 사람에게만)
 import { SESSION_KINDS } from './runner-sessions.js';
+import { TOOL_CALL_TIMEOUT_MS, toolCallOptions } from './client-limits.js';
 import { runnerSaveToolResult } from './runner-web-file.js';   // [hwpx-cowork] 2026-12-11 웹 파일은 이 PC 에서 받는다
 
 // modelsMs: 쓸 수 있는 모델 목록을 다시 읽어 웹에 알리는 간격(2026-11-18 — 켤 때만 알리면 새 모델(예: gpt-6.2)이 실행기를 다시 켤 때까지 웹에 안 보였다)
 // cliUpdateMs·cliRetryMs·cliWaitMs(2026-12-23): CLI 새 판을 보는 간격 · CLI 를 누가 쓰는 중이라 미뤘을 때 · 다른 실행기가 바꾸는 동안 다시 보는 간격(maintainCli)
 // settleMs·settleCheckMs(2026-12-16): 서버에서 끝난 요청의 마무리를 기다리는 한도와 확인 간격(server/worker.js settle)
-const DEFAULT_TIMING = { pollMs: 30000, backoffMs: 1000, maxBackoffMs: 30000, connectTimeoutMs: 15000, callTimeoutMs: 120000, deadMs: 50000, modelsMs: 30 * 60 * 1000,
+const DEFAULT_TIMING = { pollMs: 30000, backoffMs: 1000, maxBackoffMs: 30000, connectTimeoutMs: 15000, callTimeoutMs: TOOL_CALL_TIMEOUT_MS, deadMs: 50000, modelsMs: 30 * 60 * 1000,
   settleMs: 120000, settleCheckMs: 60000, cliUpdateMs: 6 * 60 * 60 * 1000, cliRetryMs: 30 * 60 * 1000, cliWaitMs: 3000 };
 // 선점 확인이 이 오류면 그 요청은 이 실행기 것이 아니다(지워졌거나 닫혔거나 다른 연결·시도로 넘어감)
 const SETTLE_GONE = new Set(['NOT_FOUND', 'REQUEST_CLOSED', 'NOT_OWNER', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED']);
@@ -430,7 +432,7 @@ class ApiWorker {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     };
-    const fail = async (error) => { try { await post('fail', { error, agent: this.agent }); } catch { this.say('실패 상태를 전송하지 못했습니다.'); } };
+    const fail = async (error, source = null) => { try { await post('fail', { error, ...(source ? { error_source: source } : {}), agent: this.agent }); } catch { this.say('실패 상태를 전송하지 못했습니다.'); } };
     const label = { docx: 'Word', pptx: 'PowerPoint', xlsx: 'Excel' }[task.kind] || 'office';
     // 맡은 시간 늘리기(HWPX 실행기와 같은 박자 — 남은 시간의 1/3, 많아야 30초마다). 사람이 [취소]했거나 시도가 바뀌었거나 다른 연결이 맡았으면 모델을 멈춘다.
     // 모델이 끝낸(done·failed) 직후 CLI 가 끝나기까지는 늘리지도 멈추지도 않는다
@@ -496,12 +498,13 @@ class ApiWorker {
       if (signal.aborted || this.stopped || e?.code === 'ABORTED') { this.statsValue.cancelled++; return; }
       this.statsValue.failed++;
       if (e?.usage) this.reportUsage(e.usage, e.execution);
+      const { error: cause, source } = runnerFailure(e, { secrets: [this.token, this.ai?.key] });
       const message = e?.code === 'SESSION_FOLDER' || e?.code === 'SESSION_PREFS' ? `${e.message}. 웹 [AI 대화·작업 폴더]의 폴더 위치와 실행기 연결을 확인한 뒤 다시 요청해 주세요.` : e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
-        : `개인 AI 처리에 실패했습니다${e?.cutOff ? `(${e.cutOff})` : ''}. 개인 PC의 AI 로그인(Codex·Claude Code·Gemini CLI·Antigravity)·API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.`;
-      await fail(message);
+        : cause;
+      await fail(message, source);
       await this.persistOfficeUsage(post, e);
-      this.say(message);
-      if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED'])) {
+      this.say(`${message === cause ? '개인 AI 처리에 실패했습니다: ' : ''}${withSource(message, source)}`);
+      if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED'])) {
         this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
         void this.stop();
       }
@@ -531,6 +534,12 @@ class ApiWorker {
     return runnerSaveToolResult({ url: args.url, file_name: args.file_name }, { upload, signal, ...(this.webDownload ? { download: this.webDownload } : {}) });
   }
 
+  /** [hwpx-cowork] 2026-12-28 이 서버가 오래 걸리는 도구의 진행 알림을 보내는가(features.toolProgress). 모르면 고정 시간으로 기다린다(server/client-limits.js toolCallOptions) */
+  async serverProgress(signal) {
+    try { const res = await this.fetch(`${apiBaseFrom(this.url)}/api/config`, { signal: AbortSignal.any([signal, AbortSignal.timeout(this.timing.connectTimeoutMs)]), redirect: 'error' }); return res.ok && !!(await res.json()).features?.toolProgress; }
+    catch { return false; }
+  }
+
   /** [hwpx-cowork 2026-12-02] API v3 실행기가 office(DOCX·PPTX·XLSX) 요청을 처리할 때 여는 MCP 도구 연결(/mcp/<kind>) */
   async officeApiTools(task, attempt, state, signal) {
     const live = (s) => AbortSignal.any([s || signal, this.shutdown.signal]);
@@ -539,11 +548,12 @@ class ApiWorker {
     const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3', 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
     await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: live(signal) });
     try {
+      const progress = await this.serverProgress(live(signal));
       const context = await createApiToolContext({
         docId: task.doc, requestId: task.rid, attempt, extraTools: ['create_file'],   // office MCP 의 새 파일 만들기(2026-12-03)
         listTools: async () => { const tools = []; let cursor; do { const page = await client.listTools(cursor ? { cursor } : undefined, { signal: live(signal) }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
         callTool: (name, args, toolSignal) => (this.webFileCall('office', name, args, live(toolSignal))
-          ?? client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal: live(toolSignal) })),
+          ?? client.callTool({ name, arguments: args }, undefined, toolCallOptions({ progress, signal: live(toolSignal), timing: this.timing }))),
         assertCurrent: async () => {
           const s = await state();
           if (Number(s.attempt) !== attempt) throw Object.assign(stopError(), { code: 'ATTEMPT_CHANGED' });
@@ -637,11 +647,12 @@ class ApiWorker {
     const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3', 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
     await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: live(signal) });
     try {
+      const progress = await this.serverProgress(live(signal));
       const context = await createApiToolContext({
         docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
         listTools: async () => { const tools = []; let cursor; do { const page = await client.listTools(cursor ? { cursor } : undefined, { signal: live(signal) }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
         callTool: (name, args, toolSignal) => (this.webFileCall('docs', name, args, live(toolSignal))
-          ?? client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal: live(toolSignal) })),
+          ?? client.callTool({ name, arguments: args }, undefined, toolCallOptions({ progress, signal: live(toolSignal), timing: this.timing }))),
         assertCurrent: async (toolSignal) => {
           const state = await this.claimState(request, live(toolSignal));
           if (state.status !== 'working') throw Object.assign(stopError(), { code: 'REQUEST_CLOSED' });
@@ -807,30 +818,31 @@ class ApiWorker {
       if (signal.aborted || this.stopped || ['ABORTED', 'ATTEMPT_CHANGED', 'REQUEST_CLOSED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER'].includes(e?.code)) this.statsValue.cancelled++;
       else {
         this.statsValue.failed++;
-        // provider 오류 본문에는 키·지시·첨부가 포함될 수 있으므로 서버나 로그에 그대로 보내지 않는다.
+        // [hwpx-cowork] 2026-12-29 누구나 보는 실패 글에는 사실만(까닭을 짐작해 바꿔 적지 않는다), AI 회사·CLI 가 적은 원문은 error_source 로 따로 보낸다 — 서버가 요청한 사람·관리자에게만
+        // 붙여 보인다(server/provider-error.js). 원문에는 지시·첨부 조각이 섞일 수 있고, 키·토큰·메일·경로는 가린다
         if (e?.usage) this.reportUsage(e.usage, e.execution);
+        const { error: cause, source } = runnerFailure(e, { secrets: [this.token, this.ai?.key] });
         const message = e?.code === 'CODEX_MCP_INCOMPLETE' ? `${this.who()}가 서버에 작업 결과의 완료·실패를 등록하지 않았습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
           : e?.code === 'API_MCP_INCOMPLETE' ? 'AI가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.'
-          : e?.code?.startsWith('API_FILE_') ? 'API에서 생성한 파일을 회수·저장하지 못했습니다. 게이트웨이의 파일 다운로드 지원을 확인해 주세요.'
           : e?.code === 'SERVER_UPDATE_REQUIRED' ? '개인 AI 자동 처리에는 최신 중앙 서버가 필요합니다.'
           : e?.code === 'SESSION_FOLDER' || e?.code === 'SESSION_PREFS' ? `${e.message}. 웹 [AI 대화·작업 폴더]의 폴더 위치와 실행기 연결을 확인한 뒤 다시 요청해 주세요.`
           : e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
           // [hwpx-cowork] 2026-12-13 사례 e5-cc-fail1: 결과 기록 없이 끊긴 실행 — 마지막 기록 요약(종료 코드·기록 종류·사용 한도 상태)을 실패 글에(원인이 보이게)
           : e?.code === 'CLAUDE_CUT_OFF' ? `${this.who()} 실행이 결과 기록 없이 끝났습니다(${e.cutOff || '마지막 기록 미확인'})${e.restarted ? ' — 한 번 다시 시작했지만 다시 끊겼습니다' : ''}. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
-            : `개인 AI 처리에 실패했습니다${e?.cutOff ? `(${e.cutOff})` : ''}. 개인 PC의 AI 로그인(Codex·Claude Code) 또는 API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.`;
+            : cause;
         let closed = null;
-        try { await this.current(request, signal); closed = await this.finishRest(request, { status: 'failed', error: message,
+        try { await this.current(request, signal); closed = await this.finishRest(request, { status: 'failed', error: message, ...(source ? { error_source: source } : {}),
           ...(e.usage ? { usage: e.usage, execution: e.execution || 'tool-agent' } : {}), ...(e.model ? { model: e.model } : {}) }, signal); }
         catch { this.say('실패 상태를 전송하지 못했습니다. 저장된 결과는 유지되며 선점 만료 뒤 다시 확인합니다.'); }
         // [hwpx-cowork] 2026-12-10 서식 점검(2026-12-12 skill 저장 알림)이 되돌린 done 이 있으면 서버가 그 요약으로 완료한다(server/format-check-service.js _completeBounced)
         if (closed?.status === 'done') { this.statsValue.failed--; this.statsValue.completed++; this.say(`${this.who()} 작업을 완료했습니다(되돌린 끝맺음 요약으로). 결과는 편집기에서 확인할 수 있습니다.`); return; }
-        this.say(message);
+        this.say(`${message === cause ? '개인 AI 처리에 실패했습니다: ' : ''}${withSource(message, source)}`);
         // [hwpx-cowork] 2026-12-13 끊긴 실행(CLAUDE_CUT_OFF)은 실행기를 멈추지 않는다(다음 요청은 처리) — 다만 요청 3건이 잇달아 끊기면 CLI 쪽 문제로 보고 멈춘다(남은 대기열은 그대로)
         if (e?.code === 'CLAUDE_CUT_OFF' && (this.cutOffStreak = (this.cutOffStreak || 0) + 1) >= 3) {
           this.say(`${this.who()} 실행이 요청 ${this.cutOffStreak}건 잇달아 결과 기록 없이 끝나 개인 AI 실행기를 중지합니다. CLI 판·사용 한도·연결을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.`);
           void this.stop();
         }
-        if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'])) {
+        if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'])) {
           this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델·API 도구 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
           // process() 안에서 drainTask를 기다리면 자기 자신을 기다리므로 종료를 시작만 한다.
           void this.stop();
@@ -848,7 +860,7 @@ class ApiWorker {
    * 요청 2건이 잇달아 그렇게 끝날 때만(12-18 20:22 한 번 실패로 실행기가 밤새 멈춤). 로그인 만료·CLI 없음 같은 고칠 수 없는 오류는 예전처럼 바로 멈춘다
    */
   stopOnFailure(e, codes) {
-    if (e?.code === 'CODEX_FAILED') {
+    if (e?.code === 'CODEX_FAILED' || e?.code === 'GOOGLE_CLI_FAILED') {   // 구글 쪽도 2026-12-29 부터(사용 한도에 걸리면 대기 요청이 차례로 모두 실패했다)
       this.codexFailStreak = (this.codexFailStreak || 0) + 1;
       if (this.codexFailStreak < 2) { this.say(`${this.who()} 실행이 실패했습니다(잇달아 ${this.codexFailStreak}번) — 다음 요청은 계속 처리합니다. 2번 잇달아 실패하면 실행기를 멈춥니다.`); return false; }
       return true;

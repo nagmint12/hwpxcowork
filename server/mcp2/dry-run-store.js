@@ -3,6 +3,7 @@
 // 메모리에만 둔다(서버를 다시 켜면 사라진다 — preview_figure 의 _rememberFigurePreview 와 같은 수명·문서·사람·요청 경계).
 import crypto from 'node:crypto';
 import { walkBodyRefs } from '../para-trail.js';
+import { parseTsv, textRef } from './edit-texts.js';
 
 export const DRY_RUN_LIMITS = {
   ttlMs: 2 * 60 * 60 * 1000,   // 2시간
@@ -135,6 +136,12 @@ export function lookupDryRun(service, docId, dryRunId, { rid = null, by = null, 
   store.map.delete(id);
   store.map.set(id, e);
   return { entry: e };
+}
+
+/** [hwpx-cowork] 2026-12-28 앞 호출에서 비어 있던 글({t:번호})을 채운 ops 로 바꿔 둔다 — 저장한 뒤 이 번호로 다시 고칠 때 채운 글이 빠지거나 다른 글로 덮이지 않게(server/mcp2/edit-texts.js) */
+export function fillDryRunOps(service, dryRunId, ops) {
+  const store = storeOf(service); const e = store.map.get(String(dryRunId ?? '')); if (!e) return;
+  const chars = JSON.stringify(ops).length; e.ops = structuredClone(ops); store.chars += chars - e.chars; e.chars = chars;
 }
 
 /** 실제 저장에 성공한 dry_run_id 는 다시 커밋되지 않게 표시한다(중복 제안 방지) */
@@ -599,6 +606,16 @@ function applyRowPatches(oi, op, items) {
   const by = new Map();   // [hwpx-cowork] 2026-12-11 행 번호 -> 그 행을 고친 patch 항목(충돌 오류에 적는다)
   const touch = (idx, pi, what) => { const l = by.get(idx) || []; l.push(`patch[${pi}](${what})`); by.set(idx, l); };
 
+  // [hwpx-cowork] 2026-12-29 행을 글 한 덩이로 = TSV(탭 = 칸, 줄바꿈 = 행 — 새 표의 rows:{t:번호} 와 같은 뜻). Claude Code 가 {op, row:1, set:{t:11}} 을 내 '배열이 아니다'로 거절됐다
+  // (네 경로 실험 1라운드). 칸 수가 이 표와 다르면 받지 않는다 — 탭이 빠져 칸 글이 알림 없이 밀리거나 비지 않게
+  const wide = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r.length : 0)));
+  const missing = (v) => { const n = textRef(v); return n == null ? null : `texts 의 ${n}번 글이 없거나 비어 있습니다 — 이 호출의 texts 에 '=== ${n}' 줄과 그 글(탭으로 나눈 줄)을 적습니다`; };
+  const fromText = (text, pi, what, widths) => {
+    const list = parseTsv(text.replace(/(?:\r?\n)+$/, '')); const bad = wide ? list.findIndex((r) => !widths.includes(r.length)) : -1;   // wide 0 = 이 표의 행이 아직 풀리지 않은 글({t})뿐이라 칸 수를 모른다
+    if (bad < 0) return list;
+    fail(pi, `${what} 글의 ${bad + 1}번째 줄이 ${list[bad].length}칸입니다 — 이 표는 ${widths.at(-1)}칸(칸 사이는 탭, 칸 안 줄바꿈은 ⏎ 또는 그 칸을 큰따옴표로 감싼다)`); return null;
+  };
+
   for (const { pi, item } of items) {
     if (item.after_row !== undefined) {
       if (item.row !== undefined || item.rows !== undefined || item.set !== undefined || item.merge !== undefined || item.remove !== undefined) {
@@ -609,9 +626,12 @@ function applyRowPatches(oi, op, items) {
       }
       // add: ["칸1", "칸2"] (한 행) 또는 [["칸1", "칸2"], ...] (여러 행)
       let list;
-      if (Array.isArray(item.add) && item.add.length && item.add.every((r) => Array.isArray(r))) list = item.add;
-      else if (Array.isArray(item.add) && item.add.length && item.add.every((c) => typeof c === 'string')) list = [item.add];
-      else { fail(pi, 'add 는 문자열 배열(한 행) 또는 그 배열(여러 행)이어야 합니다'); continue; }
+      if (missing(item.add)) { fail(pi, `add 가 가리키는 ${missing(item.add)}`); continue; }
+      if (typeof item.add === 'string') { list = fromText(item.add, pi, 'add', [wide]); if (!list) continue; }
+      else if (Array.isArray(item.add) && item.add.length && item.add.every((r) => Array.isArray(r))) list = item.add;
+      // 글마다 이 표의 칸 수대로 나뉘면 행마다 글 한 덩이({t:3},{t:4})다 — 칸 글 하나하나가 똑같이 탭으로 나뉜 한 행이 아니라(예전에는 탭이 든 칸 둘로 말없이 들어갔다)
+      else if (Array.isArray(item.add) && item.add.length && item.add.every((c) => typeof c === 'string')) { const each = item.add.map((c) => parseTsv(c.replace(/(?:\r?\n)+$/, ''))); list = wide > 1 && each.every((l) => l.every((r) => r.length === wide)) ? each.flat() : [item.add]; }
+      else { fail(pi, 'add 는 문자열 배열(한 행) 또는 그 배열(여러 행), 아니면 탭으로 나눈 글이어야 합니다'); continue; }
       const bucket = addsAfter.get(item.after_row) || [];
       for (const r of list) bucket.push(structuredClone(r));
       addsAfter.set(item.after_row, bucket);
@@ -640,9 +660,16 @@ function applyRowPatches(oi, op, items) {
       if (item.remove !== true) { fail(pi, 'remove 는 true 만 받습니다'); continue; }
       removed.add(idx); touch(idx, pi, 'remove');
     } else if (item.set !== undefined) {
+      if (missing(item.set)) { fail(pi, `row 의 set 이 가리키는 ${missing(item.set)}`); continue; }
+      if (typeof item.set === 'string') {
+        const list = fromText(item.set, pi, 'row 의 set', [Array.isArray(rows[idx]) ? rows[idx].length : wide, wide]); if (!list) continue;
+        if (list.length !== 1) { fail(pi, `row 의 set 글이 ${list.length}줄입니다 — 행 하나는 탭으로 나눈 한 줄입니다(여러 행을 더하려면 after_row 와 add)`); continue; }
+        if (replaced.has(idx)) { fail(pi, `rows[${idx}] 를 두 번 set 했습니다(앞서 ${(by.get(idx) || []).join(' · ')})`); continue; }
+        replaced.set(idx, list[0]); touch(idx, pi, 'set'); continue;
+      }
       if (!Array.isArray(item.set) || !item.set.length || item.set.some((c) => typeof c !== 'string')) {
         const bad = Array.isArray(item.set) ? item.set.findIndex((c) => typeof c !== 'string') : -1;
-        fail(pi, `row 의 set 은 문자열 배열(칸 글 목록)이어야 합니다${!Array.isArray(item.set) ? '(배열이 아니다)' : !item.set.length ? '(빈 배열)' : `(set[${bad}] 가 글이 아니다 — 받은 ${JSON.stringify(item.set[bad])?.slice(0, 40)})`}`); continue;
+        fail(pi, `row 의 set 은 문자열 배열(칸 글 목록)이나 탭으로 나눈 글 한 줄이어야 합니다${!Array.isArray(item.set) ? '(배열이 아니다)' : !item.set.length ? '(빈 배열)' : `(set[${bad}] 가 글이 아니다 — 받은 ${JSON.stringify(item.set[bad])?.slice(0, 40)})`}`); continue;
       }
       if (replaced.has(idx)) { fail(pi, `rows[${idx}] 를 두 번 set 했습니다(앞서 ${(by.get(idx) || []).join(' · ')})`); continue; }
       replaced.set(idx, structuredClone(item.set)); touch(idx, pi, 'set');

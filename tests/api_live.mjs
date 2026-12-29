@@ -271,13 +271,13 @@ try {
     && srv.userList.every((u) => !usersRaw.includes(u.token)), `GET /api/users → [{ name, role }] ${users.length}명 — 토큰 없음`);
   ok((await srv.api(null).res('/api/users')).status === 401, 'GET /api/users 는 로그인해야');
   const ld = await mcpOk(srv.base, srv.tokens.b, 'list_documents', {});
-  const ldL = ld.find((x) => x.id === dL.id);
-  ok(eq(ldL.settings, DEF) && ldL.canEdit === true, 'MCP list_documents 에 settings·canEdit(부른 사람 기준)');
-  // v3: 문서 설정·수정 권한은 list_documents 로(예전 read_document 둘째 줄 '문서 정보: {settings, canEdit}' 는 없다), 본문은 read
-  const ldV = (await mcpOk(srv.base, tok('박보기'), 'list_documents', {})).find((x) => x.id === dL.id);
+  const ldL = ld.documents.find((x) => x.id === dL.id);
+  ok(ldL.canEdit === true && !('settings' in ldL), 'MCP list_documents 에 canEdit(부른 사람 기준) — 문서 설정은 싣지 않는다(2026-12-28 찾는 데 쓰는 네 칸만)');
+  // v3: 수정 권한은 list_documents 로(예전 read_document 둘째 줄 '문서 정보: {settings, canEdit}' 는 없다), 본문은 read
+  const ldV = (await mcpOk(srv.base, tok('박보기'), 'list_documents', {})).documents.find((x) => x.id === dL.id);
   const rd = await mcp(srv.base, tok('박보기'), 'read', { doc_id: dL.id });
-  ok(eq(ldV?.settings, DEF) && ldV.canEdit === false && !rd.isError && rd.text.includes('[s0/p3] 넷째 문단'),
-    `viewer 의 MCP: list_documents settings·canEdit false · read 본문 [s0/p3] — ${JSON.stringify({ settings: ldV?.settings, canEdit: ldV?.canEdit })}`);
+  ok(ldV?.canEdit === false && !rd.isError && rd.text.includes('[s0/p3] 넷째 문단'),
+    `viewer 의 MCP: list_documents canEdit false · read 본문 [s0/p3] — ${JSON.stringify({ canEdit: ldV?.canEdit })}`);
 
   // ───────── 2. PATCH /settings ─────────
   section('PATCH /settings: 올린 사람·관리자만 · 값 검사 400 BAD_SETTING · editors 정리 · WS doc settings · 기록·버전 없음(활동만)');

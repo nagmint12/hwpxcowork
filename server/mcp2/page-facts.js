@@ -319,7 +319,7 @@ export function compactPages(list) {
 }
 
 /** 보기 글. pick = 보일 쪽(1부터 Set) — 없으면 모두. head = 머리 줄들, tail = 그림 호출에 붙일 인자 글 */
-export function factsText(f, { head = [], pick = null, tail = '' } = {}) {
+export function factsText(f, { head = [], pick = null, tail = '', idHead = '' } = {}) {
   const out = [...head];
   if (f.sections.length > 1) out.push(`구역: ${f.sections.map((s) => `구역 ${s.sec} = ${s.from === s.to ? `${s.from}쪽` : `${s.from}-${s.to}쪽`}`).join(' · ')}`);
   out.push("채움 = 쪽 본문 높이 가운데 글·개체가 닿은 데까지. 새 쪽 시작 = 쪽 나눔·새 구역으로 시작한 쪽. ⚠ = 그림으로 볼 만한 곳(사실 — 막지 않는다).");
@@ -343,7 +343,7 @@ export function factsText(f, { head = [], pick = null, tail = '' } = {}) {
   const flagged = pick ? f.flagged.filter((n) => pick.has(n)) : f.flagged;
   if (flagged.length) {
     const ids = compactPages(flagged);
-    out.push(`⚠ 쪽 ${ids} — 그림: read(view='preview', id='${ids}'${tail}) 모아 보기 · 글자까지: 같은 호출에 detail=true`);
+    out.push(`⚠ 쪽 ${ids} — 그림: read(view='preview', id='${idHead}${ids}'${tail}) 모아 보기 · 글자까지: 같은 호출에 detail=true`);
   } else out.push('⚠ 없음');
   return out.join('\n');
 }

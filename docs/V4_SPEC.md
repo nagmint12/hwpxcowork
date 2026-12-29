@@ -36,7 +36,7 @@ settings: {
 - **수정 권한** `canEdit(user, meta)` = 관리자이거나, 역할이 `viewer` 가 아니고 (`editors === 'all'` 이거나 `editors` 에 그 이름이 있음). 에이전트(`사용자(에이전트)`)는 그 사용자의 권한. 역할 `viewer`(config users 의 `role`)는 어디서나 읽기 전용 — 새로 받는 역할값(없으면 editor 그대로).
 - **설정 바꾸기**: 관리자 또는 문서를 올린 사람(`meta.createdBy`). `PATCH /api/docs/:id/settings { editMode?, editors?, track?, exportKind?, aiMemo?, aiQuick? }` → `{ settings }`(검사: 값 목록, `editors` 는 `'all'` 이나 이름 배열(200명·이름 100자까지, 중복 제거 — config 에 없는 이름도 받되 경고 없음)); 그 밖 403 `FORBIDDEN`, 400 `BAD_SETTING`. meta 만 고친다(기록·버전 없음, 문서 큐 안). `store.log(meta, by, 'settings', …)`. WS `{ type: 'doc', action: 'settings', settings, by }`.
 - `GET /api/docs`·`GET /api/docs/:id`(`_summary`) 에 `settings` 와 `canEdit`(부른 사람 기준)·`canConfigure`(설정을 바꿀 수 있는가). `GET /api/users` → `[{ name, role }]`(로그인한 사람 누구나 — 토큰은 절대 싣지 않는다; 설정 창의 사람 고르기).
-- MCP `list_documents`·`read_document` 응답(문서 정보)에도 `settings`·`canEdit`. 에이전트의 '기준 바꾸기'(`apply_proposal`) 문은 §4.3.
+- MCP `read_document` 응답(문서 정보)에도 `settings`·`canEdit`(`list_documents` 는 2026-12-29 부터 최대 20건의 id·title·updatedAt·canEdit 만). 에이전트의 '기준 바꾸기'(`apply_proposal`) 문은 §4.3.
 
 ## 2. 실시간 수정(`editMode: 'realtime'`)
 

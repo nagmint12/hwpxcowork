@@ -25,6 +25,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema, ToolListChangedNotificat
 import { connectDebugTransport, debugRecord, debugError } from './ai-debug.js';
 import { saveWebFileOnRunner } from './runner-web-file.js';
 import { attachRefusal } from './file-types.js';   // [hwpx-cowork] 2026-12-11 웹 파일은 이 PC 에서 받는다(공동 서버는 웹에 닿지 않는다)
+import { TOOL_CALL_TIMEOUT_MS, TOOL_IDLE_TIMEOUT_MS, TOOL_TOTAL_TIMEOUT_MS, toolCallOptions, splitTextParts } from './client-limits.js';
 
 export const DEFAULT_URL = 'http://localhost:8787/mcp';
 // instructions 전체 글자 수 한도(채널 안내 포함). Claude Code(2.1.x)는 MCP instructions 를 2048자(UTF-16 단위)에서 자르고
@@ -52,7 +53,9 @@ export const DEFAULT_TIMING = Object.freeze({
   probeBaseMs: 1000,            // 원격 MCP 가 안 될 때 다시 보기(같은 backoff 식)
   probeMaxMs: 30000,
   listTimeoutMs: 15000,
-  callTimeoutMs: 120000,
+  callTimeoutMs: TOOL_CALL_TIMEOUT_MS,   // [hwpx-cowork] 2026-12-28 2분 → 10분(server/client-limits.js — 긴 문서의 큰 edit 이 서버에서 끝나기 전에 끊던 값). 진행 알림을 모르는 앞 판 서버와 파일 올리기·내려받기에
+  idleTimeoutMs: TOOL_IDLE_TIMEOUT_MS,   // 진행 알림을 보내는 서버: 이만큼 아무 신호가 없으면 끊는다(알림이 올 때마다 다시 잰다)
+  totalTimeoutMs: TOOL_TOTAL_TIMEOUT_MS, // 알림이 이어져도 여기까지
 });
 
 const VERSION = (() => {
@@ -384,9 +387,12 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
   const session = suppliedSession || crypto.randomBytes(12).toString('base64url');
   // MCP v3(server/mcp2.js — 작업 도구 다섯 task·read·ask·edit·finish), 도구 범위(--tools core|all)는 X-Hwpx-Tools. 예전 인자를 받았으면 한 줄 알린다
   if (retiredSurfaceAsked({ surface: surfaceOpt, v2: v2Opt, lean: leanOpt, url })) say('MCP 는 v3 만 지원합니다 — v3 로 연결합니다(예전 연결 v1·v2·lean 은 2026-12-03 서버에서 지웠습니다)');
+  let progress = false;   // 이 서버가 오래 걸리는 도구의 진행 알림을 보내는가(features.toolProgress — 2026-12-28)
   {
     const res = await fetchImpl(`${apiBaseFrom(base)}/api/config`, { redirect: 'error', signal: AbortSignal.timeout(timing.connectTimeoutMs) });
-    if (!res.ok || !(await res.json()).features?.mcp3) throw new Error('이 서버는 MCP v3(TSV 표 읽기)를 지원하지 않습니다. 서버를 업데이트하세요.');
+    const features = res.ok ? (await res.json()).features : null;
+    if (!features?.mcp3) throw new Error('이 서버는 MCP v3(TSV 표 읽기)를 지원하지 않습니다. 서버를 업데이트하세요.');
+    progress = !!features.toolProgress;
   }
   const tools2 = ['core', 'all'].includes(toolset) ? toolset : (['core', 'all'].includes(base.searchParams.get('tools')) ? base.searchParams.get('tools') : null);
   const authHeaders = () => ({ Authorization: `Bearer ${token}`, 'X-Hwpx-Agent-Session': session, 'X-Hwpx-Mcp': '3', ...(tools2 ? { 'X-Hwpx-Tools': tools2 } : {}) });
@@ -554,19 +560,31 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
       if (files && FILE_TOOL_NAMES.has(req.params.name)) return fileTool(req.params.name, req.params.arguments || {}, extra?.signal);
       if (req.params.name === 'save_result_file' && req.params.arguments?.url != null && req.params.arguments?.file == null) return webFileTool(req.params.arguments, extra?.signal);
       try {
-        const result = await withRemote((c) => c.callTool({ name: req.params.name, arguments: req.params.arguments || {} }, undefined, { timeout: timing.callTimeoutMs, signal: extra?.signal }));
+        // [hwpx-cowork] 2026-12-28 서버의 진행 알림을 CLI 에도 넘긴다(CLI 가 알림을 달라고 한 호출만 — progressToken). CLI 쪽의 무응답 시간도 함께 되돌아간다
+        const token = extra?._meta?.progressToken;
+        const onProgress = token == null ? null : (p) => { extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: p.progress, ...(p.total != null ? { total: p.total } : {}), ...(p.message ? { message: p.message } : {}) } }).catch(() => {}); };
+        const result = await withRemote((c) => c.callTool({ name: req.params.name, arguments: req.params.arguments || {} }, undefined, toolCallOptions({ progress, signal: extra?.signal, onProgress, timing })));
         if (forwardToolListChanges && req.params.name === 'enable_tools' && !result.isError) {
           // A separate HTTP notification stream may still be connecting. The
           // explicit enablement response also guarantees local invalidation.
           tl.last = null;
           await server.sendToolListChanged().catch(() => {});
         }
-        return transformToolResult ? transformToolResult(req.params.name, result) : result;
+        const shown = transformToolResult ? transformToolResult(req.params.name, result) : result;
+        // [hwpx-cowork] 2026-12-29 Gemini CLI 는 긴 글 한 덩이를 잘라 모델에 준다 — 같은 글을 나눠 준다(server/client-limits.js)
+        return /^gemini-cli/i.test(server.getClientVersion?.()?.name || '') ? { ...shown, content: splitTextParts(shown?.content) } : shown;
       } catch (e) {
         // 원격이 돌려준 MCP 오류(잘못된 인자·없는 도구 등)는 그대로 넘기고, 연결·시간 초과는 도구 오류 결과로
         debugRecord('bridge.tool.error', debugError(e), { tool: req.params.name });
         if (e instanceof McpError && e.code !== ErrorCode.ConnectionClosed && e.code !== ErrorCode.RequestTimeout) throw e;
         say(`도구 ${cleanText(req.params.name, 60)} 호출 실패: ${errText(e)}`);
+        // [hwpx-cowork] 2026-12-28 시간 초과는 '서버가 꺼졌다'가 아니다 — 서버는 받은 호출을 끝까지 처리하므로(12-18 실측: 브리지가 120초에 끊은 edit 이 서버에서 178.9초에 끝남)
+        // 같은 호출을 그대로 다시 보내면 제안이 두 번 생길 수 있다. 무엇을·얼마나 기다렸는지와 먼저 확인할 길을 적는다
+        if (e instanceof McpError && e.code === ErrorCode.RequestTimeout) {
+          const what = cleanText(req.params.name, 60); const sec = (ms) => (ms >= 120000 ? `${Math.round(ms / 60000)}분` : `${Math.round(ms / 1000)}초`);
+          const why = !progress ? `${sec(timing.callTimeoutMs)} 안에 ${what} 의 답을 주지 않았습니다` : e.data?.maxTotalTimeout ? `${sec(timing.totalTimeoutMs).replace(/분$/, '분이').replace(/초$/, '초가')} 지나도 ${what} 을 끝내지 못했습니다` : `${what} 을 처리하다가 ${sec(timing.idleTimeoutMs)} 동안 아무 신호가 없었습니다`;
+          return { content: [{ type: 'text', text: `오류(TOOL_TIMEOUT): hwpx 서버가 ${why}. 서버는 받은 호출을 끝까지 처리하므로 이미 반영됐을 수 있습니다 — 같은 호출을 바로 다시 보내지 말고 ${fileApi === 'office' ? 'read 로 지금 문서를' : "read 로 지금 상태(쓰기였으면 view='proposals')를"} 먼저 확인하세요. 반영되지 않았으면 한 번에 보내는 양(ops 수·읽는 범위)을 나눠 다시 보내세요.` }], isError: true };
+        }
         return { content: [{ type: 'text', text: `hwpx 서버 도구를 부르지 못했습니다(${errText(e)}). 서버가 켜져 있는지 확인한 뒤 다시 시도하세요.` }], isError: true };
       }
     });

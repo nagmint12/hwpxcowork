@@ -12,6 +12,7 @@ import { expandFieldFill } from '../engine/fields.js';
 import { EngineError } from '../engine/errors.js';
 import * as MT from './memotext.js';
 import { carrierShift, stageMarks, stageRemap } from './fill-refs.js';
+import { settleRewrite } from '../engine/agency/snippet.js';
 const STAGE_BUDGET_MS = 30000;   // [hwpx-cowork] 2026-12-13 뼈대 첫 문단 주소·나눠 반영
 
 /** 준비 단계 오류가 '찾기 실패'인가 — 앞 fill 이 그 글을 만들면 풀릴 수 있다(나눠 반영할 근거) */
@@ -109,6 +110,13 @@ export const fillOpsMethods = {
         throw wrap(j, e);
       }
     };
+    // [hwpx-cowork] 2026-12-29 예시와 다른 글로 통째로 바꾸는 문단은 바탕 모양 하나로 고른 뒤 제안을 낸다(engine/agency/snippet.js settleRewrite) — 제안이 서식 지문을 적기 전에
+    const evened = [];
+    for (const step of prep.steps) for (const x of step.kind === 'proposals' ? step.items : []) {
+      const r = x.input; if (r?.type !== 'replace' || r.fieldFill || !r.find || !r.replace || r.occurrence > 1) continue;
+      try { if (src.text(r.ref, 'final') === r.find && settleRewrite(src, r.ref, r.replace) && !r.runs) evened.push(x.index); } catch { /* 모양 고르기는 보조 — 바꾸기는 아래에서 그대로 */ }
+    }
+    if (evened.length) notes.push(`예시와 다른 글로 통째로 바꾼 문단 ${evened.length}개(${evened.slice(0, 6).map((j) => `fill[${kOf(j)}]`).join('·')}${evened.length > 6 ? ' …' : ''})는 예시의 부분 강조(굵게 등)를 옮기지 않고 그 문단의 바탕 모양으로 넣었다 — 일부만 굵게 하려면 with 대신 runs:[{text}, {text, char:{bold:true}}]`);
     for (const step of prep.steps) {
       if (step.kind === 'proposals') {
         for (const x of step.items) {

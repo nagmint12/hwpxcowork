@@ -109,3 +109,13 @@ test('사이에 끝까지 돈 실행이 있으면 셈을 비운다(실패 → �
   assert.equal(n, 4);
   assert.deepEqual(await Promise.all(rs.map(async (r) => (await get(r.rid)).status)), ['failed', 'done', 'failed', 'failed', 'pending']);
 });
+
+test('구글 쪽(GOOGLE_CLI_FAILED)도 잇달아 2번 실패하면 멈추고 남은 대기열은 그대로 — 사용 한도에 걸렸을 때 요청을 모두 태우지 않게', { timeout: 60000 }, async (t) => {
+  const { srv, create, get } = await setup(t); let calls = 0; const lines = [];
+  const ai = { async runV2() { calls++; throw Object.assign(new Error('Antigravity가 작업을 완료하지 못했습니다.'), { code: 'GOOGLE_CLI_FAILED' }); } };
+  const rs = [await create('첫 요청'), await create('둘째 요청'), await create('셋째 요청')];
+  const worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai, agent: '시험 실행기', timing, log: (l) => lines.push(String(l)) }).start(); t.after(() => worker.stop());
+  await until(() => worker.stopped && !worker.stats().active, '두 번 잇달아 실패한 뒤 실행기가 멈추지 않음'); assert.equal(calls, 2);
+  assert.deepEqual([(await get(rs[0].rid)).status, (await get(rs[1].rid)).status, (await get(rs[2].rid)).status], ['failed', 'failed', 'pending']);
+  assert.ok(lines.some((l) => /잇달아 1번\) — 다음 요청은 계속 처리합니다/.test(l)), lines.join('\n'));
+});

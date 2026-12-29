@@ -21,11 +21,17 @@ import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
 import { readPersonalInstructions, geminiPersonalInstructionsPath, antigravityPersonalInstructionsPath, personalInstructionsAppend, runnerShellOn, runnerToolNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
+import { connectionCause, errorSource, limitText, readError } from './provider-error.js';   // 2026-12-29 CLI 가 적은 오류 원문
+import { CLI_TOOL_TIMEOUT_SEC } from './client-limits.js';
 
 const fault = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
 const CONVERSATION_GONE = /conversation \\?"[^"]*" not found|Invalid session identifier|No previous sessions found/i;
 const OUR_FILE = '<!-- hwpx-cowork 실행 지침 — 실행마다 새로 씁니다 -->';
 const ABORTED = () => fault('ABORTED', '개인 AI 요청이 취소되었습니다.');
+// CLI 가 끝까지 돌지 못한 까닭(2026-12-29 — '설치·로그인·사용 한도를 확인하세요' 로 뭉뚱그리지 않는다). runProcess 의 종류 이름은 Codex 기준이다
+const stopped = (name, e) => (e.code === 'CODEX_TIMEOUT' ? fault('GOOGLE_CLI_TIMEOUT', `설정한 ${name} 응답 제한 시간이 지났습니다.`)
+  : e.code === 'CODEX_OUTPUT_LIMIT' ? fault('GOOGLE_CLI_OUTPUT_LIMIT', `${name} 실행 기록이 메모리 보호 한도를 넘었습니다.`)
+    : fault('GOOGLE_CLI_FAILED', `${name}를 시작하지 못했습니다${connectionCause(e)}.`));
 /** [hwpx-cowork 2026-12-02] Antigravity(`agy --effort`) 및 Gemini CLI 공통 추론 강도 옵션(Claude Code 와 동일) */
 export const GOOGLE_CLI_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -46,11 +52,27 @@ export const GEMINI_WEB_TOOLS = Object.freeze(['google_web_search', 'web_fetch']
  */
 // [hwpx-cowork] 2026-12-15 shell: 본인 요청이면 셸 도구(run_shell_command — 0.66 SHELL_TOOL_NAME)도 core 에(server/personal-instructions.js runnerShellOn)
 export const GEMINI_SHELL_TOOL = 'run_shell_command';
-export function geminiCliSettings(mcpName, bridge, { shell = false, web = true } = {}) {
+// [hwpx-cowork] 2026-12-29 Gemini CLI 는 --effort 가 없다 — 생각 강도는 설정 modelConfigs 로 준다(실제 CLI 의 요청으로 확인: tests/gemini_cli_connect.test.mjs).
+// 3 계열은 thinkingLevel(LOW·MEDIUM·HIGH), 2.5 계열은 thinkingBudget(토큰)이라 CLI 의 두 바탕 별칭을 함께 바꾸고, CLI 가 아직 모르는 새 모델은 이름으로 덧붙인다.
+// HIGH 가 가장 높은 값이라 xhigh·max(예전에 저장한 값·명령줄)는 HIGH 로 보낸다
+export const GEMINI_CLI_EFFORTS = Object.freeze(['low', 'medium', 'high']);
+export function geminiModelConfigs(model, effort) {
+  if (!effort) return null;
+  const at = Math.min(GOOGLE_CLI_EFFORTS.indexOf(effort), 2); const thinking = (thinkingConfig) => ({ generateContentConfig: { thinkingConfig } });
+  const level = thinking({ thinkingLevel: ['LOW', 'MEDIUM', 'HIGH'][at] }); const budget = thinking({ thinkingBudget: [1024, 8192, 24576][at] });
+  return { customAliases: { 'chat-base-2.5': { extends: 'chat-base', modelConfig: budget }, 'chat-base-3': { extends: 'chat-base', modelConfig: level } },
+    ...(model && !/^(auto|gemini-(1|2)[.-])/i.test(model) ? { customOverrides: [{ match: { model }, modelConfig: level }] } : {}) };
+}
+export function geminiCliSettings(mcpName, bridge, { shell = false, web = true, model = null, effort = null } = {}) {
+  const modelConfigs = geminiModelConfigs(model, effort);
   return {
+    ...(modelConfigs ? { modelConfigs } : {}),
     tools: { core: ['read_file', 'write_file', 'replace', 'glob', 'list_directory', 'grep_search', 'search_file_content', ...(web ? GEMINI_WEB_TOOLS : []), ...(shell ? [GEMINI_SHELL_TOOL] : []), `mcp_${mcpName}_*`] },
-    mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], trust: true, timeout: 600000 } },
+    mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], trust: true, timeout: CLI_TOOL_TIMEOUT_SEC * 1000 } },   // [hwpx-cowork] 2026-12-28 브리지(도구 한 번 최대 30분)보다 조금 길게(server/client-limits.js)
     mcp: { allowed: [mcpName] },
+    // [hwpx-cowork] 2026-12-29 Gemini CLI 0.66 은 이름에 TOKEN·KEY·AUTH 같은 낱말이 든 환경 변수를 MCP 서버에 넘기지 않는다 — 브리지가 문서 토큰을 받지 못하고 바로 끝나
+    // 문서 도구가 하나도 붙지 않았다(실제 CLI + 가짜 모델: 0개 → 이 칸을 두면 11개, tests/gemini_cli_connect.test.mjs). 값은 파일에 적지 않고 이름만 허용한다
+    security: { environmentVariableRedaction: { allowed: ['HWPX_COWORK_TOKEN'] } },
     // 0.66 의 훅 끄기는 hooksConfig.enabled(enableHooks: settings.hooksConfig.enabled) — hooks 는 사건별 배열이라 { enabled:false } 를 주면
     // 'Invalid configuration … hooks.enabled Expected array' 로 설정 오류가 난다(2026-12-09 실제 실행에서 확인)
     hooksConfig: { enabled: false },
@@ -193,7 +215,7 @@ export async function listGeminiCliModels({ command = 'gemini', spawn, env = pro
 export function parseGoogleCliStream(stdout = '', provider = 'antigravity') {
   let init = null; let result = null; let model = null; let text = ''; let errorText = '';
   let modelCalls = 0; let toolCalls = 0;
-  let input = 0; let output = 0; let cacheRead = 0; let hasUsage = false;
+  let input = 0; let output = 0; let cacheRead = 0; let hasUsage = false; let turnOpen = true;
   const count = (v) => (Number.isSafeInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
   const lines = String(stdout || '').split(/\r?\n/).filter((l) => l.trim());
   for (const line of lines) {
@@ -228,10 +250,13 @@ export function parseGoogleCliStream(stdout = '', provider = 'antigravity') {
         init = ev;
         if (typeof ev.model === 'string' && ev.model) model = ev.model;
       } else if (ev.type === 'message' && ev.role === 'assistant') {
-        modelCalls++;
+        if (turnOpen) { modelCalls++; turnOpen = false; }
         if (typeof ev.content === 'string') text += ev.content;
       } else if (ev.type === 'tool_use') {
+        if (turnOpen) { modelCalls++; turnOpen = false; }
         toolCalls++;
+      } else if (ev.type === 'tool_result') {
+        turnOpen = true;   // 도구 결과를 받은 다음의 글·도구 부르기는 새 모델 호출이다(글은 조각조각 온다)
       } else if (ev.type === 'result' || ev.response !== undefined || ev.stats !== undefined) {
         result = ev;
         if (typeof ev.response === 'string') text = ev.response;
@@ -242,9 +267,11 @@ export function parseGoogleCliStream(stdout = '', provider = 'antigravity') {
             hasUsage = true;
             for (const [mName, m] of Object.entries(s.models)) {
               if (!model && mName) model = mName;
-              input += count(m?.tokens?.input ?? m?.tokens?.prompt);
-              output += count(m?.tokens?.candidates ?? m?.tokens?.output);
-              cacheRead += count(m?.tokens?.cached);
+              // [hwpx-cowork] 2026-12-29 0.66 의 stream-json 은 모델마다 {total_tokens, input_tokens(캐시 포함), output_tokens(생각 빼고), cached} 다 — 예전 꼴(tokens.*)만 읽어 0 으로 남았다.
+              // 생각 토큰은 따로 알리지 않으므로 전체에서 입력을 뺀 값을 출력으로 본다
+              const all = count(m?.total_tokens); const given = count(m?.input_tokens ?? m?.tokens?.input ?? m?.tokens?.prompt); const said = count(m?.output_tokens ?? m?.tokens?.candidates ?? m?.tokens?.output);
+              input += given; output += Math.max(said, all > given ? all - given : 0);
+              cacheRead += count(m?.cached ?? m?.tokens?.cached);
               if (count(m?.api?.totalRequests) > 0) modelCalls = Math.max(modelCalls, count(m.api.totalRequests));
             }
           } else if (s.input_tokens != null || s.output_tokens != null || s.total_tokens != null) {
@@ -312,8 +339,7 @@ export class GoogleCliProposer {
     try { return await runProcess(launch, args, { spawn: this.spawn, env: codexEnvironment(this.env), ...options }); }
     catch (e) {
       if (e.code === 'ABORTED') throw e;
-      const code = e.code === 'CODEX_TIMEOUT' ? 'GOOGLE_CLI_TIMEOUT' : e.code === 'CODEX_OUTPUT_LIMIT' ? 'GOOGLE_CLI_OUTPUT_LIMIT' : 'GOOGLE_CLI_FAILED';
-      throw fault(code, 'Google CLI 실행을 완료하지 못했습니다. 설치·로그인·사용 한도를 확인하세요.');
+      throw stopped(TYPES[this.provider].name, e);
     }
   }
 
@@ -419,7 +445,7 @@ export class GoogleCliProposer {
       let argsFor; let stdinFor;
       if (this.provider === 'antigravity') {
         await place('.agents/mcp_config.json', JSON.stringify({
-          mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], timeoutSeconds: 600 } },
+          mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], timeoutSeconds: CLI_TOOL_TIMEOUT_SEC } },   // [hwpx-cowork] 2026-12-28 브리지(도구 한 번 최대 30분)보다 조금 길게(server/client-limits.js)
         }));
         await place('AGENTS.md', instructions);
         const settingsFile = path.join(configDir, 'settings.json');
@@ -459,7 +485,7 @@ export class GoogleCliProposer {
         // (GEMINI_CLI_SYSTEM_SETTINGS_PATH)이 관리자·SYSTEM 소유가 아닌 폴더에 있으면 'Security Warning: Skipping system settings file' 로 통째로 버리고,
         // 신뢰하지 않은 폴더면 headless 실행을 멈춘다('not running in a trusted directory') — 이 PC 에서 가짜 API 로 확인(모델 호출 없음).
         // 신뢰는 이 실행의 환경 변수 GEMINI_CLI_TRUST_WORKSPACE=true 로 이 임시 작업 폴더에만 준다(--skip-trust 와 같은 값 — 사용자 trustedFolders.json 은 건드리지 않음).
-        await place('.gemini/settings.json', JSON.stringify(geminiCliSettings(mcpName, bridge, { shell, web })));
+        await place('.gemini/settings.json', JSON.stringify(geminiCliSettings(mcpName, bridge, { shell, web, model: this.model, effort: this.effort })));
         env.GEMINI_CLI_TRUST_WORKSPACE = 'true';
         argsFor = () => { const args = [
           '--prompt', 'Process the assigned document request supplied on stdin using the configured MCP tools and finish with edit(done) or finish.',
@@ -483,10 +509,9 @@ export class GoogleCliProposer {
         // 저장된 대화가 없어졌으면 새 대화로 한 번(앞 일은 history/·work/ 에 남아 있다)
         if (conversation?.resume && result.code !== 0 && CONVERSATION_GONE.test(`${result.stdout}${result.stderr}`)) { workspace.dropConversation(); conversation = fresh(); result = await runCli(); }
       } catch (e) {
-        const stopped = conversation && parseGoogleCliStream(e.head || '', this.provider).init; if (stopped) workspace.setConversation(stopped.conversation_id || stopped.session_id || conversation.id);   // 멈춘 실행의 대화도 다음에 잇고, 정리할 수 있게
+        const begun = conversation && parseGoogleCliStream(e.head || '', this.provider).init; if (begun) workspace.setConversation(begun.conversation_id || begun.session_id || conversation.id);   // 멈춘 실행의 대화도 다음에 잇고, 정리할 수 있게
         if (e.code === 'ABORTED') throw Object.assign(ABORTED(), metadata({ modelCallsUnknown: true }));
-        const code = e.code === 'CODEX_TIMEOUT' ? 'GOOGLE_CLI_TIMEOUT' : e.code === 'CODEX_OUTPUT_LIMIT' ? 'GOOGLE_CLI_OUTPUT_LIMIT' : 'GOOGLE_CLI_FAILED';
-        throw Object.assign(fault(code, `${TYPES[this.provider].name} 실행을 완료하지 못했습니다. 설치·로그인·사용 한도를 확인하세요.`), metadata({ modelCallsUnknown: true }));
+        throw Object.assign(stopped(TYPES[this.provider].name, e), metadata({ modelCallsUnknown: true }));
       }
       const parsed = parseGoogleCliStream(result.stdout, this.provider);
       debugRecord('google-cli.mcp.parsed', parsed, { provider: this.provider, exitCode: result.code });
@@ -495,15 +520,23 @@ export class GoogleCliProposer {
         // agy 1.6.1 은 이어 간 대화의 토큰을 처음부터의 누계로 알린다(2026-12-23 실제 실행: 단계별 합 4,450 인데 결과는 26,742) → 이번 몫만
         if (this.provider === 'antigravity') parsed.usage = workspace.sinceLast(id, parsed.usage);
       }
+      // [hwpx-cowork] 2026-12-29 agy 의 input_tokens 는 캐시에서 읽은 몫을 뺀 값이다(실제 실행: 한 차례 입력 7,259 · 캐시 186,224). 우리 기록은 구글·OpenAI 를 '입력 안에 캐시가 든 것'으로
+      // 세므로(server/usage-report.js splitTokens) 더해서 적는다 — 그대로 적으면 새로 읽은 몫이 0 으로 사라졌다. 누계에서 이번 몫을 뺀(sinceLast) 다음에 더한다
+      if (this.provider === 'antigravity' && parsed.usage?.input != null) parsed.usage = { ...parsed.usage, input: parsed.usage.input + (parsed.usage.cacheRead || 0) };
       const meta = metadata(parsed.usage, parsed.model);
       if (signal?.aborted) throw Object.assign(ABORTED(), meta);
       const statusFailed = this.provider === 'antigravity' && parsed.result && parsed.result.status && parsed.result.status !== 'SUCCESS';
       if (result.code !== 0 || statusFailed || parsed.errorText) {
-        const said = `${parsed.errorText || ''} ${result.stderr || ''}`;
+        // [hwpx-cowork] 2026-12-29 까닭을 바꿔 적지 않는다 — CLI 가 JSON 기록에 적은 오류 글을 원문 칸(source)에 싣고(그대로의 stderr 는 디버그 기록에만), 사용 한도면 풀리는 때까지 글에 적는다
+        // (3라운드: 'Individual quota reached. … Resets in 2h44m6s.' 가 '로그인·모델·사용 한도를 확인하세요' 로 바뀌어 까닭을 알 수 없었다)
+        const said = `${parsed.errorText || ''} ${result.stderr || ''}`; const name = TYPES[this.provider].name; const limited = limitText(parsed.errorText || result.stderr);
+        const source = errorSource({ who: name, ...(readError(parsed.errorText) || {}) }, { secrets: [token], local: true }); if (source) meta.source = source;
+        if (limited) throw fault('GOOGLE_CLI_FAILED', `${name} ${limited}`, meta);
         if (/not logged in|login|authenticat|oauth|credential|unauthenticated/i.test(said)) {
           throw fault('GOOGLE_CLI_AUTH_REQUIRED', `${TYPES[this.provider].name} 로그인이 필요합니다. ${TYPES[this.provider].command}를 실행해 본인 Google 계정에 로그인해 주세요.`, meta);
         }
-        throw fault('GOOGLE_CLI_FAILED', `${TYPES[this.provider].name}가 작업을 완료하지 못했습니다. ${TYPES[this.provider].command}로 로그인·모델·사용 한도를 확인하세요.`, meta);
+        const n = String(result.stderr || '').split(/\r?\n/).filter((x) => x.trim()).length;
+        throw fault('GOOGLE_CLI_FAILED', `${name}가 작업을 완료하지 못했습니다(${[`CLI 종료 코드 ${result.code ?? '없음'}`, statusFailed ? `상태 ${String(parsed.result.status).slice(0, 40)}` : '', n && !source ? `stderr ${n}줄(AI 디버그 기록)` : ''].filter(Boolean).join(' · ')})`, meta);
       }
       return { directMcp: true, ...meta };
     } finally {

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { apiBaseFrom, redactUrl, DEFAULT_URL } from '../server/bridge.js';
+import { CLI_TOOL_TIMEOUT_SEC } from '../server/client-limits.js';   // 2026-12-28 네 클라이언트의 도구 대기 시간 = 실행기와 같은 값(브리지보다 조금 길게)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const SERVER_NAME = 'hwpx';
@@ -379,7 +380,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const agyMcpFile = path.join(dir, '.agents', 'mcp_config.json');
     const agyCfg = (fs.existsSync(agyMcpFile) ? readJson(agyMcpFile) : {}) || {};
     if (!agyCfg.mcpServers || typeof agyCfg.mcpServers !== 'object' || Array.isArray(agyCfg.mcpServers)) agyCfg.mcpServers = {};
-    agyCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: stdioEntry.env, timeoutSeconds: 600 };
+    agyCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: stdioEntry.env, timeoutSeconds: CLI_TOOL_TIMEOUT_SEC };
     writeJson(agyMcpFile, agyCfg);
     if (guideText && !fs.existsSync(path.join(dir, 'AGENTS.md'))) fs.writeFileSync(path.join(dir, 'AGENTS.md'), guideText);
     out('  ✓ .agents/mcp_config.json 저장 — Antigravity(agy) MCP v3 작업 공간 준비 완료');
@@ -392,7 +393,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       `command = ${JSON.stringify(stdioEntry.command)}`,
       `args = [${stdioEntry.args.map((a) => JSON.stringify(a)).join(', ')}]`,
       'env_vars = ["HWPX_COWORK_TOKEN"]',
-      'tool_timeout_sec = 600',
+      `tool_timeout_sec = ${CLI_TOOL_TIMEOUT_SEC}`,
       '',
     ].join('\n');
     fs.writeFileSync(path.join(codexDir, 'config.toml'), toml, 'utf8');
@@ -403,7 +404,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const gemFile = path.join(dir, '.gemini', 'settings.json');
     const gemCfg = (fs.existsSync(gemFile) ? readJson(gemFile) : {}) || {};
     if (!gemCfg.mcpServers || typeof gemCfg.mcpServers !== 'object' || Array.isArray(gemCfg.mcpServers)) gemCfg.mcpServers = {};
-    gemCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: { HWPX_COWORK_TOKEN: '$HWPX_COWORK_TOKEN' }, timeout: 600000 };
+    gemCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: { HWPX_COWORK_TOKEN: '$HWPX_COWORK_TOKEN' }, timeout: CLI_TOOL_TIMEOUT_SEC * 1000 };
     writeJson(gemFile, gemCfg);
     if (guideText && !fs.existsSync(path.join(dir, 'GEMINI.md'))) fs.writeFileSync(path.join(dir, 'GEMINI.md'), guideText);
     out('  ✓ .gemini/settings.json 저장 — Gemini CLI MCP 작업 공간 준비 완료');

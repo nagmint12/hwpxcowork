@@ -20,12 +20,13 @@ const badCp = (c) => c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x200e || c 
 const cleanUserName = (s) => [...String(s ?? '')].filter((ch) => !badCp(ch.codePointAt(0))).join('').replace(/\s+/g, ' ').trim();
 const fail = (code, message, status = 400) => new ServiceError(code, message, status);
 
-/** 응답 크기 안내(관리자 화면에 그대로 보인다) — 2026-10-27 확인 값 */
+/** 응답 크기 안내(관리자 화면에 그대로 보인다) — 2026-12-28 다시 확인(Claude Code 2.1.358 실측 — artifacts/runner-limits-20261228/REPORT.md) */
 export const LIMIT_GUIDE = Object.freeze({
-  model: 'Claude Opus 5.5: 대화(컨텍스트) 1M 토큰, 한 번 출력 최대 128K 토큰 — 대화 전체로는 넉넉하다.',
-  client: 'Claude Code 는 MCP 도구 결과 하나가 2만 5천 토큰(MAX_MCP_OUTPUT_TOKENS 기본)을 넘으면 대화에 싣지 않고 파일로 돌린다(1만 토큰부터 경고). 환경 변수로 늘릴 수 있다.',
-  chars: '한글이 섞인 JSON 은 대략 2자 = 1토큰(이 서버의 에이전트 기록에서 1.8~2.9자/토큰). 2만 5천 토큰 ≈ 4만 5천~5만 자.',
-  recommend: '사용 중인 AI 클라이언트의 도구 결과 한도가 더 작으면 응답 최대 글자 수를 낮출 수 있습니다.',
+  model: 'Claude Opus 5.6·5.5: 대화(컨텍스트) 1M 토큰, 한 번 출력 최대 128K 토큰 — 대화 전체로는 넉넉하다.',
+  client: 'Claude Code 는 도구 결과 글이 문턱을 넘으면 대화에 싣지 않고 파일로 돌린다(미리보기 2KB 만 모델에 간다). 문턱은 보통 50,000자인데, 이 서버의 도구는 문턱을 여기서 정한 값과 같게 알린다(50,000~500,000자 — 500,000자가 Claude Code 의 상한). 그래서 이 값까지는 결과가 그대로 모델에 닿는다(새로 맺는 연결부터).',
+  codex: 'Codex 실행기는 결과 하나를 10만 토큰(약 13만 9천 자)까지 모델에 싣고 넘으면 가운데를 줄인다(실행기 PC 의 환경 변수 HWPX_COWORK_CODEX_TOOL_OUTPUT_TOKENS 로 바꾼다).',
+  chars: '한글이 섞인 JSON 은 대략 1.4자 = 1토큰(2026-12 실행 기록에서 0.7토큰/자 안팎). 100,000자 ≈ 7만 토큰, 300,000자 ≈ 21만 토큰.',
+  recommend: '값을 올리면 긴 문서의 틀·서식 자료가 한 번에 닿고, 낮추면 서버가 나눠 준다(이어 읽기). 사용 중인 AI 클라이언트의 도구 결과 한도가 더 작으면 낮춘다.',
 });
 
 // 개인 토큰 스스로 발급의 서버 전체 속도 한도: 공개 주소의 요청은 TCP 중계를 거쳐 모두 127.0.0.1 로 들어와 IP 별로 셀 수 없다(2026-11-12 확인)

@@ -5,8 +5,13 @@
 // 칸 자리는 빈칸을 뺀 글자 수가 가장 많은 모양(글꼴·크기 묶음 → 굵기는 역할 스타일 학습과 같은 셈).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Service } from '../server/service.js';
+import { Store } from '../server/store.js';
 import { makeAgency, loadDoc } from './helpers/agency-fixtures.mjs';
-import { applyFill, baseCharPr } from '../engine/agency/snippet.js';
+import { applyFill, baseCharPr, settleRewrite } from '../engine/agency/snippet.js';
 import { setSlots } from '../server/agency-skill.js';
 
 const CELL = 's0/p13/n1';
@@ -106,4 +111,33 @@ test('D: 칸 자리는 첫 run 이 아니라 그 문장이 가장 많이 쓰는 
   setPara(doc, CELL, run(BOLD, '  ') + run(PLAIN, '공동활용 데이터 지원사업 공고문') + run(BOLD, ' '));
   setSlots(doc, [{ at: CELL, name: '사업' }]);
   assert.deepEqual(runs(doc, CELL).filter(([t]) => t.trim()), [['{{사업}}', PLAIN]]);
+});
+
+// [hwpx-cowork] 2026-12-29 op 꼴의 채우기({op:'replace', whole:true})도 C 와 같은 규칙 — 네 경로 실험 1라운드에서 예시의 굵은 자리가 새 글에 흩어지고 runs 로 준 굵은 자리 말고도 남았다.
+// 옛 글·새 글은 그 실험에서 실제로 나온 꼴을 지어낸 낱말로 바꾼 것
+const boxed = (doc) => setPara(doc, CELL, run(PLAIN, '▪기관·연구소·기업 등과 ') + run(BOLD, '공동장비시설') + run(PLAIN, ' 구축 및 ') + run(BOLD, '공동 R&amp;D') + run(PLAIN, ' 추진'));
+const NEW = '▪(투명성·검증) 생성 결과물의 출처·사실 여부를 교차 검증하고 과제·기록 내 활용 명시';
+/** 서버의 채우기 길 그대로(server/fill-ops.js) — 임시 저장소를 둔 서비스로 */
+async function fillWith(t, doc, items) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-fill-shape-')); t.after(() => { assert.equal(path.dirname(tmp), os.tmpdir()); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const service = new Service({ store: new Store(path.join(tmp, 'store')), hub: { broadcast() {}, broadcastAll() {} }, config: { dataDir: path.join(tmp, 'data'), configFile: path.join(tmp, 'config.json'), ai: {}, agents: { leaseMinutes: 10 }, verify: { pages: false } }, ai: { enabled: false } });
+  return service._fillOpsFor({ id: 'engine-test', meta: { attachments: [] } }, '시험')(doc, items.map((op, k) => ({ k, op })), {});
+}
+test('E: op 꼴 — 예시와 다른 글로 통째로 바꾸면 바탕 모양 하나, runs 로 준 자리만 굵다', async (t) => {
+  let doc = fixture(); boxed(doc);
+  let out = await fillWith(t, doc, [{ op: 'replace', at: CELL, whole: true, with: NEW }]);
+  assert.deepEqual(runs(doc, CELL), [[NEW, PLAIN]], '굵은 자리가 흩어지지 않는다'); assert.match(out.notes.join('\n'), /부분 강조\(굵게 등\)를 옮기지 않고.*runs:/s);
+  doc = fixture(); boxed(doc); const head = '(투명성·검증)';
+  out = await fillWith(t, doc, [{ op: 'replace', at: CELL, whole: true, runs: [{ text: '▪' }, { text: head, char: { bold: true } }, { text: NEW.slice(1 + head.length) }] }]);
+  const got = runs(doc, CELL); assert.deepEqual(got.map(([x]) => x), ['▪', head, NEW.slice(1 + head.length)]); assert.equal(got[0][1], PLAIN); assert.equal(got[2][1], PLAIN); assert.match(doc.header.block('charPr', got[1][1]), /<hh:bold\b/);
+  assert.doesNotMatch(out.notes.join('\n'), /부분 강조/, 'runs 를 주면 알리지 않는다');
+});
+test('E: 문장을 조금 고친 바꾸기·같은 앞머리와 꼬리·모양이 하나인 문단은 예전 그대로', async (t) => {
+  const doc = fixture(); boxed(doc); await fillWith(t, doc, [{ op: 'replace', at: CELL, whole: true, with: '▪기관·연구소·기업 등과 공동장비시설 확충 및 공동 R&D 추진' }]);
+  assert.deepEqual(runs(doc, CELL).map(([x, id]) => [x, id === BOLD]), [['▪기관·연구소·기업 등과 ', false], ['공동장비시설', true], [' 확충 및 ', false], ['공동 R&D', true], [' 추진', false]]);
+  setPara(doc, CELL, run(BOLD, '☞ ') + run(PLAIN, '가나다라마 바사아 ') + run(BOLD, '자차카')); assert.equal(settleRewrite(doc, CELL, '☞ 전혀 다른 새 문장을 넣는다'), true);
+  assert.deepEqual(runs(doc, CELL), [['☞ ', BOLD], ['가나다라마 바사아 자차카', PLAIN]], '같은 글머리는 제 모양');
+  setPara(doc, CELL, run(PLAIN, '▪') + run(BOLD, '석박사급 연구자') + run(PLAIN, ' 양성을 위해 과정 확대와 참여 추진')); assert.equal(settleRewrite(doc, CELL, '▪석사과정 신설과 새로운 상담 창구를 여는 일'), true);
+  assert.deepEqual(runs(doc, CELL).map(([, id]) => id), [PLAIN], '낱말 가운데에서 우연히 맞은 글자(석)는 굵게 남지 않는다');
+  setPara(doc, CELL, run(BOLD, '전부 굵은 제목')); assert.equal(settleRewrite(doc, CELL, '새로 쓴 다른 글'), false);
 });

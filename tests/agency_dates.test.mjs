@@ -58,7 +58,7 @@ test('MCP v3와 양식 복제는 명시한 날짜만 배운 자리와 예시의 
   assert.deepEqual(['s0/p3', 's0/p4', 's0/p5', 's0/p6'].map(p => cloned.text(p)), ['2028. 02. 29. (화)', '2028년 2월 29일(화요일)', '2028. 11.', '원문 2026-01-01']);
   const literal = await api(route, { method: 'POST', body: { fields: { ...fields, 작성일: '직접 편집한 표기' } } });
   assert.equal((await fileOf(literal.doc.id)).text('s0/p3'), '직접 편집한 표기');
-  const before = (await m.call('list_documents', {})).map(row => row.id);
+  const before = (await m.call('list_documents', {})).documents.map(row => row.id);
   for (const [bad, code] of [
     [{ ...fields, 작성일: { date: '2027-02-29' } }, 'BAD_DATE'],
     [{ ...fields, 작성일: { date: '2028-02' } }, 'BAD_DATE'],
@@ -68,7 +68,7 @@ test('MCP v3와 양식 복제는 명시한 날짜만 배운 자리와 예시의 
     const failure = await api.res(route, { method: 'POST', body: { fields: bad } });
     assert.deepEqual([failure.status, failure.data.error], [400, code]);
   }
-  assert.deepEqual((await m.call('list_documents', {})).map(row => row.id), before);
+  assert.deepEqual((await m.call('list_documents', {})).documents.map(row => row.id), before);
 
   const target = await uploadDoc(srv.base, srv.tokens.a, saveDoc(blank()));
   const archive = (await api.res(`/api/chat/skills/${sid}/export`)).data;

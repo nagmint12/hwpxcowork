@@ -3,6 +3,10 @@ import { validateImage } from './image-integrity.js';
 import { imageInfo } from '../engine/picture.js';
 import { mcpOutput } from './api-mcp-tools.js';
 import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+import { errorSource, httpFailure, keepFirst } from './provider-error.js';
+
+/** 파일 주고받기의 거절 → 상태와 회사가 보낸 원문(짐작한 까닭은 적지 않는다 — 2026-12-29) */
+const fileFailure = async (ai, response, code, what) => { const e = httpFailure(ai.apiName || 'OpenAI API', response.status, await response.text().catch(() => ''), { secrets: [ai.key] }); return Object.assign(e, { code, message: `${what}(${e.message})` }); };
 
 const MAX_BYTES = 10 * 1048576;
 const TOUCH_MS = 20000;
@@ -57,7 +61,7 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
     if (inputFiles.has(digest)) return inputFiles.get(digest);
     const form = new FormData(); form.set('purpose', 'user_data'); form.set('file', new Blob([bytes]), name);
     const response = await fetchImpl(`${ai.baseUrl}/files`, { method: 'POST', body: form, headers: { Authorization: `Bearer ${ai.key}` }, redirect: 'error', signal });
-    if (!response.ok) throw fail('API_FILE_UPLOAD', 'API 작업공간에 원본 파일을 전달하지 못했습니다. 게이트웨이의 Files API 지원을 확인하세요.');
+    if (!response.ok) throw await fileFailure(ai, response, 'API_FILE_UPLOAD', 'API 작업공간에 원본 파일을 전달하지 못했습니다');
     const file = await response.json();
     if (!id(file.id)) throw fail('API_FILE_INVALID', 'API 원본 파일 참조가 올바르지 않습니다.');
     uploaded.add(file.id);
@@ -78,12 +82,12 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
     } : null,
     async send(signal) {
       fresh = [];
-      let res;
+      let res; let first = null;   // first = 이 차례의 맨 처음 거절(원문)
       for (;;) {
         try { res = await guarded(signal); break; } catch (e) {
           if (signal?.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'AI 응답 시간이 초과되었습니다' : 'AI 요청이 취소되었습니다');
           if (STOP_CODES.includes(e?.code)) throw e;
-          const rejected = /HTTP 400/.test(e.message);
+          const rejected = /HTTP 400/.test(e.message); first ??= e.source || null;
           // [2026-12-09] 첫 요청이 거절되면 웹 검색을 먼저 빼 본다(모델·추론 강도 minimal·게이트웨이가 받지 않는 경우) — 대화가 쌓인 뒤에는 도구 목록을 바꾸지 않는다
           if (rejected && !answered && web) { web = false; continue; }
           // 비스트리밍·예전 한도로 물러날 때는 웹 검색을 되살려 그 꼴에서 다시 한 번 본다(거절 까닭이 웹 검색이 아니었을 수 있다)
@@ -92,15 +96,19 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
             web = webTop;
             continue;
           }
-          if (tools.length && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격과 작업공간 지원을 확인하세요.');
-          throw e;
+          // [2026-12-29] 종류 이름(실행기를 멈추는 것 — 남은 요청이 차례로 실패하지 않게)만 붙이고, 글과 원문은 회사가 보낸 그대로 둔다. 예전에는 '도구 규격 지원을 확인하세요' 로 바꿔 적어 까닭을 가렸다
+          if (tools.length && /HTTP (400|404|422)/.test(e.message)) e.code = 'API_TOOLS_UNAVAILABLE';
+          throw keepFirst(e, first);
         }
       }
       answered = true;
       try {
       const output = res.output || [];
       const continuation = res.status === 'incomplete' && res.incomplete_details?.reason === 'max_output_tokens';
-      if (res.status && res.status !== 'completed' && !continuation) throw fail('API_INCOMPLETE', 'API 작업이 완료되지 않았습니다. 도구 지원·모델·사용 한도를 확인하세요.');
+      if (res.status && res.status !== 'completed' && !continuation) {
+        const source = errorSource({ who: 'OpenAI API', type: res.error?.code, message: res.error?.message });
+        throw Object.assign(fail('API_INCOMPLETE', `OpenAI API 응답이 끝나지 않았습니다(${[res.status, res.incomplete_details?.reason, res.error?.code].filter((x) => typeof x === 'string' && x).join(' · ')})`), source ? { source } : {});
+      }
       if (continuation) {
         const text = output.filter(o => o.type === 'message').flatMap(o => o.content || []).filter(b => b.type === 'output_text').map(b => b.text).join('');
         partialText += text;
@@ -128,7 +136,7 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
         if (!toolContext) throw fail('API_FILE_UNSUPPORTED', '생성 파일을 저장할 MCP 연결이 없습니다.');
         // provider가 준 임의 URL에는 인증 키를 보내지 않는다. 설정한 API 주소의 파일 경로만 요청한다.
         const response = await fetchImpl(`${ai.baseUrl}/containers/${ref.container_id}/files/${ref.file_id}/content`, { headers: { Authorization: `Bearer ${ai.key}` }, signal, redirect: 'error' });
-        if (!response.ok) throw fail('API_FILE_DOWNLOAD', 'API 생성 파일을 받지 못했습니다. 게이트웨이의 컨테이너 파일 다운로드 지원을 확인하세요.');
+        if (!response.ok) throw await fileFailure(ai, response, 'API_FILE_DOWNLOAD', 'API 생성 파일을 받지 못했습니다');
         const bytes = await readBytes(response, signal);
         const file = await save(bytes, ref.filename || 'result.png', `api:${key}`, toolContext, signal);
         saved.add(key); fresh.push(file);

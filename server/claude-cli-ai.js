@@ -27,10 +27,12 @@ import { claudePersonalMcp, claudePersonalPlugin, stalePersonal, personalToolsNo
 import { validateCodexJob } from './codex-mcp.js';
 import { readPersonalInstructions, claudePersonalInstructionsPath, claudePersonalAppend, runnerShellOn, runnerToolNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
+import { errorSource, limitText } from './provider-error.js';   // 2026-12-29 CLI 가 적은 오류 원문
 import { updateCli, cliUpdateRunning, cliFolders, shimEntry } from './cli-update.js';
 import { MCP_SURFACE } from './tool-profiles.js';
-import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
+import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO, CLAUDE_TEXTS_NOTE } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
+import { CLAUDE_AUTO_COMPACT_WINDOW, autoCompactWindow } from './client-limits.js';
 
 const fault = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
 // server/worker.js 가 실행기를 멈추는 오류 코드(이름은 Codex 때 지었지만 뜻은 같다 — 설치·판·로그인·실행 실패).
@@ -74,7 +76,7 @@ export function claudeMcpPrompt(job, brief, { resumed = null, shell = false, web
   });
   return `hwpx MCP 도구로 배정된 작업 하나를 처리하세요. 문서=${job.docId} 요청=${job.requestId} 시도=${job.attempt}(도구의 doc_id·request_id·expected_attempt 에 이 값을 씁니다).${again}${note ? `\n${note}` : ''}
 ${V3_BRIEF_INTRO}
-받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고(op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='ops')), 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다.
+받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고(op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='ops')), ${CLAUDE_TEXTS_NOTE} 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다.
 ${tools} ${GREP_NOTE} 최종 답변은 처리 사실 한 줄이면 됩니다.
 ${modelBriefText(brief)}`;
 }
@@ -123,6 +125,10 @@ export function claudeEnvironment(env = process.env) {
   // [hwpx-cowork] 2026-12-27 MCP 도구 설명 한도(Claude Code 기본 4,096자, 2.1.296 전 2,048자 — 넘는 글은 잘라 모델에 보인다). edit 설명은 op 꼴 목록까지 5,978자
   // (기관 서식 켬 8,205자)라 뒤쪽 op(fill·toc·figure·replace_all·쪽 구성·code …)가 모델에 닿지 않았다(가짜 API 로 잼 — test-lab/tools/mcp-client-cut.mjs). 2.1.280 부터 받는다
   clean.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = typeof env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH === 'string' && /^[1-9]\d*$/.test(env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH) ? env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH : '20000';
+  // [hwpx-cowork] 2026-12-28 자동 요약(auto-compact) 창: 2.1.334 부터 100만 토큰 모델의 기본이 40만(약 36.7만 토큰에서 요약)이라 긴 문서 작업 도중 지시문·skill·문서 틀이
+  // 요약으로 바뀌었다(12-24 실측 370,973 → 14,537 토큰 · 가짜 API 로 다시 봄 — artifacts/runner-limits-20261228/tools/claude-probe.mjs compact). 모델 창까지 쓴다
+  // (server/client-limits.js — 값은 모델의 실제 창으로 눌린다). 사용자가 이미 정했으면 그 값(CLI 가 받는 꼴 — 숫자·400k·1M, 10만 이상)
+  clean.CLAUDE_CODE_AUTO_COMPACT_WINDOW = autoCompactWindow(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) ?? String(CLAUDE_AUTO_COMPACT_WINDOW);
   return clean;
 }
 
@@ -431,12 +437,14 @@ export class ClaudeCodeProposer {
         throw fault('CLAUDE_CUT_OFF', `Claude Code 실행이 결과 기록 없이 끝났습니다(${cut.text}).`, { ...meta, cutOff: cut.text, cutOffDetail: cut.detail, restartable: true });
       }
       if (result.code !== 0 || !parsed.result || parsed.result.is_error) {
-        const said = String(parsed.result?.result || '');
+        // [hwpx-cowork] 2026-12-29 결과 줄에 Claude Code 가 적은 글을 원문 칸(source)에 그대로 — 예전에는 '로그인·모델·사용 한도를 확인해 주세요' 로 바꿔 적었다. 한도는 한도라고 적힌 글만(문맥 길이 한도 같은 다른 'limit' 은 아니다)
+        const said = String(parsed.result?.result || ''); const limited = limitText(said);
+        const source = errorSource({ who: 'Claude Code', message: said }, { secrets: [token], local: true }); if (source) meta.source = source;
         if (/not logged in|\/login|log ?in again|authenticat|oauth|credential/i.test(said)) throw fault(STOP.auth, 'Claude 로그인이 끊겼습니다. claude auth login 으로 다시 로그인해 주세요.', meta);
-        if (/limit|한도/i.test(said)) throw fault(STOP.failed, 'Claude 사용 한도에 도달했습니다. 한도가 풀린 뒤 실행기를 다시 켜 주세요.', meta);
+        if (limited) throw fault(STOP.failed, `Claude ${limited}. 한도가 풀린 뒤 실행기를 다시 켜 주세요.`, meta);
         // [hwpx-cowork] 2026-12-13 결과 줄도 없으면(시작 줄 전에 끝남) 마지막 기록 요약을 함께 — 실행기 실패 글에 원인이 보이게(server/worker.js)
         const cut = parsed.result ? null : claudeCutOff(result.stdout, result.stderr, result.code);
-        throw fault(STOP.failed, `Claude Code가 작업을 완료하지 못했습니다${cut ? `(${cut.text})` : ''}. 로그인·모델·사용 한도를 확인해 주세요.`, { ...meta, ...(cut ? { cutOff: cut.text, cutOffDetail: cut.detail } : {}) });
+        throw fault(STOP.failed, `Claude Code가 작업을 완료하지 못했습니다(${cut ? cut.text : `CLI 종료 코드 ${result.code ?? '없음'}`})`, { ...meta, ...(cut ? { cutOff: cut.text, cutOffDetail: cut.detail } : {}) });
       }
       return { directMcp: true, ...meta };
     } finally {

@@ -328,7 +328,7 @@ export function lookGuide() {
     "표 꼴(look) — 새 표의 모양을 서버가 입힌다(AI 는 칸 글과 꼴만 낸다): table {after, rows, header_rows?, total_row?, look}.",
     "· header_rows를 생략하면 학습한 머리행 수를 쓴다. 새 표 끝 첫 칸이 합계·소계·총계·계면 합계 꼴을 쓴다. total_row:true 또는 false로 직접 정할 수 있다.",
     "· skill 의 꼴: look:{attachment_id:<.skill 첨부>, name:'예산 표'} — SKILL.md '표 꼴' 절의 이름. 꼴 갈래 grid(자료 표 — 줄 수 자유: 머리행·본문·합계 줄 × 열마다 한 모양, 열 수가 달라도 첫·끝 열의 선·배경은 그 꼴 — 열 너비는 칸 글 길이로) / fixed(장식 표 — rows·cols 가 꼴과 같아야 한다, 덮이는 칸·빈 칸은 '').",
-    "· 직접 묘사: look:{kind:'grid', col_widths_mm:[15,90,32,32], header_rows:1, header:[{height_mm:9.4, cells:[칸 꼴…]}], body:{height_mm:8, cells:[칸 꼴…]}, total?:{cells:[…], merges:[[0,1]]}} 또는 {kind:'fixed', rows, cols, cells:[[칸 꼴…]…], merges?:['r0c1:r1c1'], row_heights_mm?}.",
+    "· 직접 묘사: look:{kind:'grid', col_widths_mm:[15,90,32,32], header_rows:1, header:[{height_mm:9.4, cells:[칸 꼴…]}], body:{height_mm:8, cells:[칸 꼴…]}, total?:{cells:[…], merges:[[0,1]]}}(cells 는 열마다 하나, 하나만 적으면 그 줄의 모든 열에 같은 꼴) 또는 {kind:'fixed', rows, cols, cells:[[칸 꼴…]…], merges?:['r0c1:r1c1'], row_heights_mm?}.",
     "· 칸 꼴: {lines:{left,right,top,bottom: 'SOLID 0.12 #000000'|'DOUBLE_SLIM 0.5 #000000'|'DASH 0.2 #1C3D62'|'NONE'}, fill?:'#E6EEF7'|{gradient:{colors:['#3057B9','#A0B4E6'], angle?:90}}, valign?:'CENTER', style?:'스타일 이름', char?:{font, sizePt, bold?, color?}, paragraph?:{align:'CENTER'}}.",
     "· 칸 안 여백: 칸 꼴의 padding_mm:{left,right,top,bottom}(mm). 있는 표에 입히기(줄·칸·글 그대로): table_edit {table, ops:[{op:'look', look:{name}|{skeleton:'뼈대 이름'}|꼴 JSON}]} — 문서에 지정한 skill 이면 attachment_id 생략.",
     "· 맞닿은 변은 서버가 한 값으로 맞춘다(머리행 아래 선 = 머리행의 bottom, 합계 줄 위 선 = 합계 줄의 top). page_break_before:true = 표 문단을 새 쪽에서(장 머리 띠).",
@@ -1006,6 +1006,14 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
    * | null(오류를 적었다). [hwpx-cowork] 2026-12-22 — 예전에는 styles{define} 과 그 스타일을 쓰는 insert·replace 를 한 호출에 내면 '문서에 없습니다'로 호출 전체가 거절돼
    * AI 가 스타일 정의를 버리고 다시 냈다(운영 12-15~12-21 호출 7번). format 은 전부터 이름으로 싣는다(아래 styleName)
    */
+  // [hwpx-cowork] 2026-12-29 없는 스타일 이름의 오류 글 — 앞 글자가 길게 같은 이름부터(이 호출의 styles 가 들일 이름도). 예전에는 문서 차례로 앞 20개만 적어, 기관 서식의
+  // '… 빈 줄 12pt' 를 찾는 AI 가 있는 '빈 줄 10pt·15pt' 를 보지 못하고 같은 이름을 한 번 더 냈다(네 경로 실험 1라운드)
+  const nearStyles = (name) => {
+    const want = String(name).trim(); const names = [...new Set([...styles, ...coming].filter((x) => x.type !== 'CHAR').map((x) => x.name))];
+    const same = (x) => { let i = 0; while (i < want.length && want[i] === x[i]) i++; return i; };
+    const near = names.map((x, i) => ({ x, i, n: same(x) })).filter((y) => y.n >= 3).sort((a, b) => b.n - a.n || a.i - b.i).map((y) => y.x);
+    return [...near, ...names.filter((x) => !near.includes(x))].slice(0, 20).join(' · ');
+  };
   const styleOf = (name, index, opName) => {
     const late = (list) => list.find((x) => x.name === name && x.type !== 'CHAR') || list.find((x) => x.name === name) || list.find((x) => x.name.trim() === String(name).trim());
     const byName = (x) => { lateUsers.add(index); return { styleName: x.name, ...(x.type === 'CHAR' ? { styleType: 'CHAR' } : {}) }; };
@@ -1028,7 +1036,7 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
         }
       }
     }
-    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((s) => s.type !== 'CHAR').slice(0, 20).map((s) => s.name).join(' · ')})${STANDARD_HINT(name)}`)); return null; }
+    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${nearStyles(name)})${STANDARD_HINT(name)}`)); return null; }
     if (incomingNames.has(hit.name)) return byName(hit);
     return { styleId: String(hit.id) };
   };
@@ -1044,7 +1052,7 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
       hit = cands[0];
       if (hit && !fuzzyNoted.has(name)) { fuzzyNoted.add(name); notes.push({ op: index, note: `스타일 「${name}」 → 「${hit.name}」` }); }
     }
-    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((x) => x.type !== 'CHAR').slice(0, 20).map((x) => x.name).join(' · ')})${STANDARD_HINT(name)}`)); return null; }
+    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${nearStyles(name)})${STANDARD_HINT(name)}`)); return null; }
     if (coming.includes(hit)) lateUsers.add(index);
     return hit.name;
   };

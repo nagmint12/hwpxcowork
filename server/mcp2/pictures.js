@@ -275,15 +275,16 @@ export async function readImages(service, id, { item = null } = {}) {
   const { containerFromBytesSync } = await import('../../engine/toc.js');
   const snap = await service._read(id, async () => {
     const { doc, meta } = await service._loadView(id);
-    return { pics: pictureList(doc), atts: (meta.attachments || []).filter((a) => /\.hwpx$/i.test(a.name || '')).map((a) => ({ aid: a.aid ?? a.id, name: a.name })) };
+    return { pics: pictureList(doc), atts: (meta.attachments || []).filter((a) => /\.hwpx?$/i.test(a.name || '')).map((a) => ({ aid: a.aid ?? a.id, name: a.name })) };
   });
   const load = (bytes) => new HwpxDoc(containerFromBytesSync(bytes));
   const docs = [{ label: '이 문서', key: null, pics: snap.pics }];
   for (const a of snap.atts.slice(0, 6)) {
-    try { const { bytes } = await service.getAttachment(id, a.aid); docs.push({ label: `첨부 ${a.aid}`, key: a.aid, doc: load(bytes) }); } catch { /* HWPX 가 아니면 건너뛴다 */ }
+    // [hwpx-cowork] 2026-12-29 HWP 첨부도(올릴 때 바꿔 둔 HWPX 로) — 쪽 보기의 안내가 이 보기를 권했는데 HWP 라 거절됐다
+    try { docs.push({ label: `첨부 ${a.aid}`, key: a.aid, doc: /\.hwp$/i.test(a.name || '') ? (await service._attachedHangul(id, a.aid)).doc : load((await service.getAttachment(id, a.aid)).bytes) }); } catch { /* 읽지 못하는 첨부는 건너뛴다 */ }
   }
   const target = item == null || item === '' ? docs[0] : docs.find((d) => d.key === String(item));
-  if (!target) throw new ServiceError('BAD_ARGS', `view='images' 의 id 는 이 문서의 HWPX 첨부 aid 입니다(read view='attachments'): ${item}`);
+  if (!target) throw new ServiceError('BAD_ARGS', `view='images' 의 id 는 이 문서의 한글(HWP·HWPX) 첨부 aid 입니다(read view='attachments'): ${item}`);
   const others = docs.filter((d) => d !== target);
   const out = await compareImages(target, others);
   const content = [{ type: 'text', text: out.lines.join('\n') }];

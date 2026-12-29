@@ -129,3 +129,28 @@ test('④ 저장해 둔 dry_run 의 그림을 다시 미리 본 id 로 바꾸는
   const both = await service.agentEdit(docId, { rid, dryRun: true, dryRunId: dry2.dry_run_id, patch: [{ op: 0, merge: { preview: first.preview, svg: svg('#000000') } }] }, user, AGENT);
   assert.equal(both.failed?.length, 1, JSON.stringify(both)); assert.match(both.failed[0].error, /preview·svg·attachment_id 가운데 하나만/);
 });
+
+// [hwpx-cowork] 2026-12-29 네 경로 실험 1라운드(같은 지시를 Codex·Claude Code·Claude API·Antigravity 에)에서 막힌 꼴
+test('⑤ 미리 해 본 사본의 번호 점검 — read(view=\'numbering\', dry_run_id): 저장하기 전에 캡션 번호를 본다', { timeout: 120000 }, async (t) => {
+  const { service, docId } = setup(t); const rid = await request(service, docId);
+  const out = await service.agentEdit(docId, { rid, dryRun: true, ops: [BODY, { op: 'table', after: 's0/p0', caption: '연도별 투자', rows: [['구분', '금액'], ['2027년', '10']] }] }, user, AGENT);
+  assert.ok(!out.failed?.length, JSON.stringify(out.failed));
+  const got = await service.agentRead(docId, { view: 'numbering', dryRunId: out.dry_run_id }, user);
+  assert.match(got.text, /dry_run\('dr[0-9a-f]+'\) 사본/); assert.match(got.text, /연도별 투자/); assert.match(got.text, /표 1/);
+  assert.match((await service.agentRead(docId, { view: 'numbering' }, user)).text, /문서에 표·그림·수식이 없다/, '저장한 문서는 그대로');
+  await assert.rejects(() => service.agentRead(docId, { view: 'memos', dryRunId: out.dry_run_id }, user), (e) => e.code === 'BAD_ARGS' && /저장한 문서의 보기다/.test(e.message), '사본에 없는 보기는 전처럼 알린다');
+});
+
+test('⑥ 없는 스타일 이름 — 앞 글자가 길게 같은 이름부터 보인다(기관 서식의 빈 줄 스타일)', { timeout: 120000 }, async (t) => {
+  const { service, docId } = setup(t); const rid = await request(service, docId);
+  const define = ['3pt', '10pt', '15pt'].map((x) => ({ name: `가상부 업무계획 빈 줄 ${x}` })).concat([{ name: '가상부 업무계획 1수준 네모' }]);
+  const out = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'styles', define }, { op: 'insert', after: 's0/p0', paragraphs: [{ text: '', style: '가상부 업무계획 빈 줄 12pt' }] }] }, user, AGENT);
+  const why = String(out.failed?.[0]?.error); const list = /있는 스타일: ([^)]*)/.exec(why)?.[1].split(' · ') || [];
+  assert.deepEqual(list.slice(0, 2).sort(), ['가상부 업무계획 빈 줄 10pt', '가상부 업무계획 빈 줄 15pt'], why.slice(0, 300)); assert.equal(list[2], '가상부 업무계획 빈 줄 3pt'); assert.ok(list.includes('바탕글'), '문서의 다른 스타일도 이어서');
+});
+
+test('⑦ 표 꼴의 한 칸 줄 — 머리행 한 칸은 모든 열에 같은 꼴로 받는다', { timeout: 120000 }, async (t) => {
+  const { service, docId } = setup(t); const rid = await request(service, docId); const c = { valign: 'CENTER', paragraph: { align: 'CENTER' } };
+  const ops = [BODY, { op: 'table', after: 's0/p0', rows: [['가', '나', '다'], ['1', '2', '3']], look: { kind: 'grid', header_rows: 1, header: [{ cells: [{ ...c, fill: '#3A3C84' }] }], body: { cells: [c, c, c] } } }];
+  const out = await service.agentEdit(docId, { rid, dryRun: true, ops }, user, AGENT); assert.ok(!out.failed?.length, JSON.stringify(out.failed));
+});

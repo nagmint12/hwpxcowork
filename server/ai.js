@@ -13,6 +13,7 @@ import { runGeminiAgent } from './api-gemini-agent.js';
 import { MCP_SURFACE, isTaskSurface } from './tool-profiles.js';
 import { taskEditorInstructions, API_V2_HOSTED_NOTE, apiTaskPromptV2, outputLimitNote } from './editor-instructions.js';
 import { withAiDebug, debugRecord, debugError, debugHttpResponse } from './ai-debug.js';
+import { connectionCause, errorSource, httpFailure, withSource } from './provider-error.js';   // 2026-12-29 AI 회사가 보낸 오류 원문을 그대로
 
 /**
  * MCP 연결(ai.mcp): 2026-12-03 부터 v3 하나다. 예전 값('v1'·'1'·false·'v2'·'2' — 이미 적힌 config.ai.mcp·실행 인자)은 받되 'v3' 로 본다(설정 오류로 AI 를 끄지 않는다).
@@ -146,6 +147,18 @@ export class AiProposer {
     const via = this.customBase || this.gateway === 'baze' ? '게이트웨이' : AI_GATEWAYS[this.gateway]?.label;
     return via ? `${name} (${via})` : name;
   }
+  /** 오류 글에 적는 이름 — agentName 은 '모델 · 개인 키' 같은 표시 이름이라 '개인 키 오류'로 읽혔다(2026-12-29) */
+  get apiName() {
+    const name = { anthropic: 'Claude API', openai: 'OpenAI API', gemini: 'Gemini API' }[this.provider] || 'AI API';
+    return this.customBase || this.gateway === 'baze' ? `${name}(게이트웨이)` : name;
+  }
+  /** 거절된 답 → 오류: 누구나 보는 글(상태·종류 이름)과 회사가 보낸 원문(source) — server/provider-error.js */
+  async _rejected(res, label) {
+    let body = ''; try { body = await res.text(); } catch { /* 본문을 받지 못했으면 상태만 */ }
+    return httpFailure(this.apiName, res.status, body, { requestId: res.headers?.get?.('request-id') || res.headers?.get?.('x-request-id'), secrets: [this.key], label });
+  }
+  /** 키 주인·관리자만 보는 화면(키 확인·모델 목록·잔액)의 오류 — 원문을 바로 붙인다 */
+  async _refused(res, label, head = '') { const e = await this._rejected(res, label); e.message = withSource(head ? `${head}(HTTP ${res.status})` : e.message, e.source); return e; }
 
   // 웹의 연결별 모델·추론 강도(server/ai-run.js — 개인 API 실행기). 실행기가 요청마다 바꿔 끼운다
   get runKind() { return 'api'; }
@@ -212,10 +225,9 @@ export class AiProposer {
     const timeout = AbortSignal.timeout(15000);
     let res;
     try { res = await (this._fetch || fetch)(url, { method: 'GET', headers: this._authHeaders({}), signal: signal ? AbortSignal.any([signal, timeout]) : timeout }); }
-    catch { throw new Error(`${this.agentName}에 연결하지 못했습니다`); }
-    if (res.status === 401 || res.status === 403) throw new Error('API 키가 맞지 않거나 삭제된 키입니다');
-    if (!res.ok) throw new Error(`${this.agentName} 조회 오류 HTTP ${res.status}`);
-    try { return await res.json(); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
+    catch (e) { throw new Error(`${this.apiName}에 연결하지 못했습니다${connectionCause(e)}`); }
+    if (!res.ok) throw await this._refused(res, '조회 오류', [401, 403].includes(res.status) ? 'API 키가 맞지 않거나 삭제된 키입니다' : '');
+    try { return await res.json(); } catch { throw new Error(`${this.apiName} 응답이 JSON이 아닙니다`); }
   }
 
   /** 게이트웨이 경유면 Bearer, 공식 주소면 제공자 고유 헤더 */
@@ -272,7 +284,7 @@ export class AiProposer {
         else out.push({ type: 'text', text: label }, a.kind === 'pdf' ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: a.base64 }, title: a.name } : { type: 'image', source: { type: 'base64', media_type: a.mime, data: a.base64 } });
       }
       const included = attachments.filter(a => !(provider === 'gemini' && a.mime === 'image/gif')).map(a => a.aid);
-      const text = apiTaskPromptV2(brief, { included });
+      const text = apiTaskPromptV2(brief, { included, claude: provider === 'anthropic' || /claude/i.test(String(this.cfg.model || '')) });   // 게이트웨이로 부르는 Claude 도
       out.push(provider === 'openai' ? { type: 'input_text', text } : provider === 'gemini' ? { text } : { type: 'text', text });
       return out;
     };
@@ -336,11 +348,9 @@ export class AiProposer {
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let res;
     try { res = await (this._fetch || fetch)(url, { method: 'GET', headers, signal: combined }); }
-    catch { throw new Error(`${this.agentName}에 연결하지 못했습니다`); }
-    if (res.status === 401 || res.status === 403) throw new Error('API 키가 맞지 않거나 권한이 없습니다');
-    if (res.status === 404) throw new Error('모델 ID를 찾지 못했습니다(제공자·모델 ID를 확인하세요)');
-    if (!res.ok) throw new Error(`${this.agentName} 확인 오류 HTTP ${res.status}`);
-    try { return await res.json(); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
+    catch (e) { throw new Error(`${this.apiName}에 연결하지 못했습니다${connectionCause(e)}`); }
+    if (!res.ok) throw await this._refused(res, '확인 오류', [401, 403].includes(res.status) ? 'API 키가 맞지 않거나 권한이 없습니다' : res.status === 404 ? '모델 ID를 찾지 못했습니다' : '');
+    try { return await res.json(); } catch { throw new Error(`${this.apiName} 응답이 JSON이 아닙니다`); }
   }
 
   /** POST 한 번 → { res, combined(취소·시간 제한 신호) }. 응답 본문은 진단 파일에 먼저 남기고(HTTP 오류 본문도), 오류 상태면 던진다 */
@@ -356,23 +366,23 @@ export class AiProposer {
     catch (e) {
       debugRecord('http.error', debugError(e), { stage: 'fetch', provider: this.provider });
       if (combined?.aborted) throw stopped();
-      throw new Error(`${this.agentName}에 연결하지 못했습니다`);
+      throw new Error(`${this.apiName}에 연결하지 못했습니다${connectionCause(e)}`);
     }
     // 스트리밍 응답은 여기서 본문이 다 올 때까지 기다린다(진단 기록이 사본을 끝까지 읽는다) — 받는 도중 끊기거나 취소되면 같은 글로 알린다
     try { await debugHttpResponse(res, { provider: this.provider, stage: 'before-json' }); }
     catch (e) {
       if (e?.code === 'AI_DEBUG_WRITE_FAILED') throw e;
       if (combined?.aborted) throw stopped();
-      throw new Error(`${this.agentName} 응답을 받는 도중 연결이 끊겼습니다`);
+      throw new Error(`${this.apiName} 응답을 받는 도중 연결이 끊겼습니다${connectionCause(e)}`);
     }
-    // 원문은 비공개 진단 파일에만 남긴다. 공유 오류 문구에는 원격 본문을 넣지 않는다.
-    if (!res.ok) throw new Error(`${this.agentName} 오류 HTTP ${res.status}(키·모델·사용 한도를 확인하세요)`);
+    // 공유 오류 문구(message)에는 상태와 종류 이름만, 회사가 보낸 원문은 source 에 — 요청한 사람·관리자에게만 보인다(2026-12-29 — 예전에는 어떤 거절이든 '키·모델·사용 한도를 확인하세요'였다)
+    if (!res.ok) throw await this._rejected(res);
     return { res, combined, stopped };
   }
 
   async _jsonRequest(url, body, headers, signal) {
     const { res } = await this._post(url, body, headers, signal);
-    try { return await res.json(); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
+    try { return await res.json(); } catch { throw new Error(`${this.apiName} 응답이 JSON이 아닙니다`); }
   }
 
   async _sseRequest(url, body, headers, signal, parseSse) {
@@ -382,16 +392,18 @@ export class AiProposer {
     catch (e) {
       debugRecord('http.error', debugError(e), { stage: 'body', provider: this.provider });
       if (combined?.aborted) throw stopped();
-      throw new Error(`${this.agentName} 응답을 받는 도중 연결이 끊겼습니다`);
+      throw new Error(`${this.apiName} 응답을 받는 도중 연결이 끊겼습니다${connectionCause(e)}`);
     }
     if (/text\/event-stream/i.test(String(res.headers.get('content-type') || ''))) {
       try { return parseSse(text); }
       catch (e) {
         debugRecord('http.error', debugError(e), { stage: 'stream', provider: this.provider });
-        throw new Error(e.code === 'API_STREAM_ERROR' ? `${this.agentName} 응답이 오류로 끝났습니다(${e.type} — 잠시 뒤 다시 요청해 주세요)` : `${this.agentName} 응답이 끝나기 전에 끊겼습니다`);
+        if (e.code !== 'API_STREAM_ERROR') throw new Error(`${this.apiName} 응답이 끝나기 전에 끊겼습니다`);
+        const source = errorSource({ who: this.apiName, type: e.type, message: e.detail }, { secrets: [this.key] });
+        throw Object.assign(new Error(`${this.apiName} 응답이 오류로 끝났습니다(${e.type})`), source ? { source } : {});
       }
     }
-    try { return JSON.parse(text); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
+    try { return JSON.parse(text); } catch { throw new Error(`${this.apiName} 응답이 JSON이 아닙니다`); }
   }
 
   /**

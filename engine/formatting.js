@@ -1495,6 +1495,11 @@ export function formattingTransaction(doc, operation, { assets = false } = {}) {
   }
 }
 
+/** 보이는 글자 [start, end) 의 글자 모양 id 를 하나로(글·부호는 그대로) — 기관 서식 채우기(engine/agency/snippet.js settleRewrite) */
+export function setCharShapes(doc, ref, start, end, charPrId) {
+  const { sec, p } = doc.resolve(ref); const fc = Section.visibleChars(p, 'final');
+  commit(doc, sec, p, characterShapeEdits(sec, p, fc.map((c, i) => (i >= start && i < end ? charPrId : c.run?.charPr ?? '0'))));
+}
 export function applyInsertedFormatting(doc, ref, start, text, options, shapeIds) {
   const { format, runs } = options; const { sec, p } = doc.resolve(ref); const fc = Section.visibleChars(p, 'final');
   const desired = fc.map(c => c.run?.charPr ?? '0'); const length = Array.from(normalizedInsertedText(text)).length;

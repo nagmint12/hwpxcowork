@@ -159,11 +159,11 @@ test('커스텀 헤더 없는 같은 ChatGPT 두 연결도 세션·선점을 분
     await a.transport.terminateSession();
     const deleted = await raw(srv, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { session: oldSession });
     assert.equal(deleted.response.status, 404, 'DELETE 뒤 세션을 재사용할 수 없음');
-    assert.ok(value(await b.client.callTool(args('list_documents'))).some((d) => d.id === doc.id), '다른 연결은 유지');
+    assert.ok(value(await b.client.callTool(args('list_documents'))).documents.some((d) => d.id === doc.id), '다른 연결은 유지');
     const legacy = await raw(srv, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: args('list_documents') });
     assert.equal(legacy.response.status, 200);
     assert.equal(legacy.response.headers.get('mcp-session-id'), null);
-    assert.ok(value(legacy.json.result).some((d) => d.id === doc.id));
+    assert.ok(value(legacy.json.result).documents.some((d) => d.id === doc.id));
     assert.equal((await raw(srv, null, { method: 'GET' })).response.status, 405);
     assert.equal((await raw(srv, null, { method: 'DELETE' })).response.status, 405);
   } finally {

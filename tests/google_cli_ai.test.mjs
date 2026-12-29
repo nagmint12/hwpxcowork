@@ -205,7 +205,7 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
         const settingsPath = args.includes('--settings') ? args[args.indexOf('--settings') + 1] : path.join(cwd, '.gemini', 'settings.json');
         const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
         fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ args, input, agyMcp, agentsMd, geminiMd, settings, hasTokenEnv: Boolean(process.env.HWPX_COWORK_TOKEN), job: JSON.parse(process.env.HWPX_CODEX_JOB || '{}') }));
-        if (${JSON.stringify(provider)} === 'antigravity') console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', model: 'gemini-4-neon-xhigh', response: 'done', usage: { input_tokens: 10, output_tokens: 5 } } }));
+        if (${JSON.stringify(provider)} === 'antigravity') console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', model: 'gemini-4-neon-xhigh', response: 'done', usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 200 } } }));
         else console.log(JSON.stringify({ type: 'result', stats: { input_tokens: 10, output_tokens: 5 } }));
       `);
       const ai = new GoogleCliProposer(
@@ -216,6 +216,7 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
       const res = await ai.runMcp({ type: 'request', docId: 'doc1', requestId: 7, attempt: 1, surface: 'v3' },
         { url: 'http://127.0.0.1:8787/mcp', token: 'secret-tok', session: 'sess1', brief, personal: true });
       assert.equal(res.directMcp, true);
+      assert.deepEqual([res.usage.input, res.usage.output, res.usage.cacheRead ?? 0], provider === 'antigravity' ? [210, 5, 200] : [10, 5, 0], 'agy 의 입력은 캐시를 뺀 값이라 더해서 적는다');
       const saved = JSON.parse(await fs.readFile(receipt, 'utf8'));
       assert.equal(saved.hasTokenEnv, true, '토큰은 브리지용 환경 변수로만 전달');
       assert.ok(!saved.args.join(' ').includes('secret-tok'), '명령줄에 토큰 없음');

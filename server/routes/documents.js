@@ -272,7 +272,7 @@ export function installDocumentRoutes(routeCtx) {
     if (b.error != null && !(typeof b.error === 'string' && b.error.length <= 4000)) throw new ServiceError('INVALID', 'error 는 4000자 이하 글입니다', 400);
     const extra = { session, ...(b.usage != null ? { usage: b.usage } : {}), ...(b.model != null ? { model: b.model } : {}), ...(b.execution != null ? { execution: b.execution } : {}) };
     // [hwpx-cowork] 2026-12-10 서식 점검이 done 을 되돌린 뒤 모델이 멈춰 실행기가 실패로 닫으려 하면 그 done 요약으로 완료한다(server/format-check-service.js _completeBounced)
-    if (b.status === 'failed') { if (!(await service._completeBounced(id, rid, actor, agent, extra))) await service.failRequest(id, rid, { ...extra, error: typeof b.error === 'string' ? b.error : undefined }, actor, agent); }
+    if (b.status === 'failed') { if (!(await service._completeBounced(id, rid, actor, agent, extra))) await service.failRequest(id, rid, { ...extra, error: typeof b.error === 'string' ? b.error : undefined, source: b.error_source }, actor, agent); }
     else if (b.status === 'done') await service.completeRequest(id, rid, { ...extra, summary: typeof b.summary === 'string' ? b.summary : undefined, noChangesReason: typeof b.no_changes_reason === 'string' ? b.no_changes_reason : undefined }, actor, agent);
     else throw new ServiceError('INVALID', "status 는 'done' 또는 'failed' 입니다", 400);
     runnerNote(id, rid, session, req.user, b.status === 'failed' ? 'fail_request' : 'complete_request');

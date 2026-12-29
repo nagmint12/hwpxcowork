@@ -240,10 +240,10 @@ test('고정 서식 전체 복제에서 지정한 본문·표 칸 값만 바꾸�
   }] });
   assert.deepEqual(learned.failed ?? [], [], JSON.stringify(learned));
   const route = `/api/chat/skills/${learned.skills[0].skill.id}/template`;
-  const listed = await rpc('list_documents', {});
+  const listed = (await rpc('list_documents', {})).documents;
   const invalid = await api.res(route, { method: 'POST', body: { example: 1, fields: { 미등록: '잘못된 자리' } } });
   assert.deepEqual([invalid.status, invalid.data.error], [400, 'BAD_SLOT_FIELDS']);
-  assert.deepEqual((await rpc('list_documents', {})).map(x => x.id), listed.map(x => x.id));
+  assert.deepEqual((await rpc('list_documents', {})).documents.map(x => x.id), listed.map(x => x.id));
 
   const nextTitle = '새 제목 & <붙임>';
   const made = await api(route, { method: 'POST', body: { example: 1, fields: { 제목: nextTitle } } });

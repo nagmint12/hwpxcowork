@@ -96,7 +96,7 @@ const LABELS = {
   finish: (a, v) => (v?.completed === true ? (a?.error ? '못 한 것을 요약에 적음' : '요약 남김') : a?.error ? '실패로 기록' : '완료'),
 };
 const READ_VIEWS = { text: '문서 읽기', layout: '개체 배치 읽기', outline: '제목 얼개 확인', map: '문서 얼개 확인', tables: '표 확인', objects: '개체 확인', format: '서식 확인', memos: '메모 확인',
-  proposals: '제안 목록 확인', changes: '변경 추적 확인', fields: '누름틀 확인', figures: '그림 목록 확인', attachments: '첨부 목록 확인', attachment: '첨부 읽기', page: '쪽 구성 확인', tighten: '쪽 맞추기 분석', styles: '스타일 확인', guide: '작성 지침 확인', history: '문서 이력 확인', requests: '요청 목록 확인', chat: '앞 대화 읽기', codes: '조판 부호 확인', preview: '쪽 그림 보기', pages: '쪽 사실표 확인', check: '서식 점검 확인', frame: '문서 틀 읽기', skill_draft: '서식 학습 초안 읽기', diagram: '도식 표 읽기' };
+  proposals: '제안 목록 확인', changes: '변경 추적 확인', fields: '누름틀 확인', figures: '그림 목록 확인', attachments: '첨부 목록 확인', attachment: '첨부 읽기', page: '쪽 구성 확인', tighten: '쪽 맞추기 분석', dry_run: '미리 해 본 편집 다시 읽기', styles: '스타일 확인', guide: '작성 지침 확인', history: '문서 이력 확인', requests: '요청 목록 확인', chat: '앞 대화 읽기', codes: '조판 부호 확인', preview: '쪽 그림 보기', pages: '쪽 사실표 확인', check: '서식 점검 확인', frame: '문서 틀 읽기', skill_draft: '서식 학습 초안 읽기', diagram: '도식 표 읽기' };
 const EDIT_OPS = { replace: '수정 제안', insert: '문단 추가', table: '표 제안', table_edit: '표 고치기', format: '서식 제안', tighten: '쪽 맞추기 조이기', delete_objects: '개체 지우기', delete_paragraphs: '문단 지우기', move_paragraphs: '문단 옮기기', alternatives: '여러 안', memo: '의견', fill: '누름틀 채우기', toc: '차례 새로 고침',
   chart: '차트 제안', figure: '그림 제안', objects_to_body: '개체 → 본문', paper: '쪽 구성', section: '쪽 구성', split_section: '쪽 구성', merge_section: '쪽 구성', header: '쪽 구성', footer: '쪽 구성', page_number: '쪽 구성', master_page: '쪽 구성',
   replace_all: '일괄 바꾸기', withdraw: '제안 거두기', styles: '스타일 들여오기', restyle: '서식 제안', figure_edit: '그림 고치기',

@@ -233,8 +233,12 @@ test('임시 서버: 작업 도구 다섯으로 맡기 → 읽기 → 고치기(
   //  · 12-20 TSV 칸 문단(사용자 결정) +12 — edit 의 표 op 꼴 '칸 글 줄바꿈 = 칸 안 줄 나눔' → '칸 안 문단(⏎ = 문단 안 줄바꿈)' — 잰 값 14,701자, 한도 = 잰 값 + 여유 30
   //  · 12-21 표·그림 번호 점검 +84(read 의 view 'numbering' — 이름 12·설명 72) · 여러 수준 차례 +27(toc 의 styles?·lists?·replace?) ·
   //    12-26 넣는 문단의 꼴(insert 'style?(빼면 앞 문단 꼴)') +7 · 표 줄 −9 — 잰 값 14,810자, 한도 = 잰 값 + 여유 30
+  //  · 12-28 요약 뒤 복구 길(사용자 지시) +96 — read 의 view 'dry_run'(미리 해 본 편집의 op 원문, 이름 10·설명 76)과 dry_run_id 설명의 그 이름(+10). 근거: 대화가 요약으로 바뀐 뒤
+  //    dry_run_id + patch 로 고치려던 실행이 op 원문을 찾으려고 자기 세션 파일을 명령으로 뒤졌다(명령을 끈 요청에는 그 길도 없다). 쓰는 법은 응답의 목차·목록이 알려 주므로 설명은 짧게 뒀다
   // 이 한도는 바깥 제약이 아니라 늘어나는 것을 알아채려고 스스로 정한 값이다. 바깥 제약은 도구 하나의 설명 길이(Claude Code 4,096자)이고 tests/claude_cli_ai.test.mjs 가 본다
-  assert.ok(size < 14840, `v3(core) 도구 정의 ${size}자`);
+  //  · 12-29 edit 의 글 칸 texts(사용자 지시) +268, Claude 연결이면 '먼저 texts 에' 한 문장까지 +350. 근거: 배열 인자 속 한글은 Claude 의 다음 호출부터 글자마다 약 3.6토큰 더 되읽힌다
+  //    (한글 10,045자 +36,253토큰 ↔ texts +154토큰 — test-lab 실행 1302) — 위 복구 길과 합쳐 14,810 → 15,256자(큰 쪽), 한도 = 잰 값 + 여유 34
+  assert.ok(size < 15290, `v3(core) 도구 정의 ${size}자`);
   assert.match(v3.client.getInstructions(), /task\(맡기/);
   const all = await connect(srv, 'a'); open.push(all);
   const allNames = (await all.client.listTools()).tools.map((x) => x.name);

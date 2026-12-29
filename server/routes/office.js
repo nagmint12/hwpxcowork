@@ -193,7 +193,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     nostore(res).json({ doc: t.doc, kind: t.kind, rid: t.rid, by: t.by ?? null, attempt: t.attempt, expires: t.expires || null, run_settings: t.runSettings || null, brief });
   }));
   app.get('/api/office-agent/:id/requests/:rid', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentState(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), detail: req.query.detail === '1' }))));
-  app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt, error: req.body?.error }))));
+  app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt, error: req.body?.error, source: req.body?.error_source }))));
   // 맡은 시간 늘리기(실행기가 맡은 시간의 1/3 마다 — HWPX 실행기의 start_request 갱신과 같은 뜻) · 사용량·모델(HWPX complete_request 의 usage·model 과 같은 뜻)
   app.post('/api/office-agent/:id/requests/:rid/renew', auth, on, wrap(async (req, res) => nostore(res).json(await office.renew(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt ?? null }))));
   // 실행기 결과 파일(브리지 upload_result_file — 2026-12-02, HWPX POST /api/docs/:id/requests/:rid/files 와 같은 뜻): 맡은 요청·시도·실행기 세션일 때만 이 문서 첨부로

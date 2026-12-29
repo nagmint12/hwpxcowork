@@ -4,6 +4,7 @@
 // 그 길의 '같은 결과 다시 저장하지 않기'(stats.duplicated)·workerInput 은 지웠다 — 이어받은 요청은 brief.existing 으로 모델에 알린다
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import fs from 'node:fs';
 import { createApiWorker } from '../server/worker.js';
 import { parseWorkerArgs } from '../scripts/ai-worker.mjs';
@@ -168,7 +169,9 @@ test('개인 worker: 취소 신호가 늦은 AI 결과를 버리고 다음 요�
   } finally { late.resolve(); await worker.stop(); await srv.stop(); }
 });
 
-test('개인 worker: API 오류를 실패로 알리고 비밀값·provider 오류원문은 저장·로그에 남기지 않음', { timeout: 15000 }, async () => {
+// [2026-12-29 사용자 지시 '실제 원인이 보이게 고쳐주고 임의로 변경하지 않도록'] 원문을 버리고 '로그인·API 키·모델을 확인하세요' 로 바꿔 적던 것 → 원문은 요청한 사람·관리자에게만,
+// 다른 참여자에게는 사실만(server/provider-error.js). 비밀값은 여전히 저장·로그 어디에도 남기지 않는다
+test('개인 worker: API 오류를 실패로 알리고 비밀값은 저장·로그에 남기지 않음 — 오류 원문은 요청한 사람에게만', { timeout: 15000 }, async () => {
   const { srv, api, D, create } = await setup(); const logs = [];
   const secret = `secret-api-key ${srv.tokens.a}`;
   const usage = { input: 123, output: 17, modelCalls: 2, toolCalls: 1 };
@@ -176,7 +179,12 @@ test('개인 worker: API 오류를 실패로 알리고 비밀값·provider 오�
   try {
     const req = await create('실패 검증'); worker.start();
     const failed = await until(async () => { const view = await api(`${D}/requests/${req.rid}`); return view.status === 'failed' && view; }, '실패 상태 기록');
-    assert.match(failed.error, /개인 AI 처리에 실패/);
+    assert.match(failed.error, /^실행기 안에서 오류가 났습니다\(Error\) — 원문: Provider raw private document: secret-api-key <키>$/);
+    const other = await srv.api('b')(`${D}/requests/${req.rid}`); assert.equal(other.error, '실행기 안에서 오류가 났습니다(Error)'); assert.ok(!JSON.stringify([other, await srv.api('b')(D)]).includes('raw private'), '다른 참여자에게는 원문이 가지 않는다');
+    assert.ok(!JSON.stringify(failed).includes(srv.tokens.a)); assert.ok(!logs.join('\n').includes(srv.tokens.a)); assert.match(logs.join('\n'), /개인 AI 처리에 실패했습니다: 실행기 안에서 오류가 났습니다\(Error\)/);
+    // 디스크에 남은 문서 기록(meta·이력)에도 토큰이 없다 — AI 디버그 기록(runtime/)은 예전부터 받은 그대로 두는 비공개 자리라 뺀다
+    const files = fs.readdirSync(srv.dataDir, { recursive: true, withFileTypes: true }).filter((x) => x.isFile() && !/[\\/]runtime([\\/]|$)/.test(x.parentPath) && /\.(json|jsonl|log|txt)$/.test(x.name)).map((x) => path.join(x.parentPath, x.name));
+    const text = files.map((f) => fs.readFileSync(f, 'utf8')); assert.ok(text.some((x) => x.includes('errorSource')), '원문 칸은 저장된다'); assert.deepEqual(files.filter((_, i) => text[i].includes(srv.tokens.a)), []);
     assert.deepEqual(failed.usage, usage); assert.equal(failed.model, 'failed-native-api-model'); assert.equal(failed.execution, 'tool-agent');
     assert.ok(!JSON.stringify(failed).includes(secret));
     assert.ok(!logs.join('\n').includes(secret));

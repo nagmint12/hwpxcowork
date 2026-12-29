@@ -6,6 +6,7 @@
 //   기본 제공 도구와 함수 호출을 함께 쓰려면 toolConfig.includeServerSideToolInvocations 가 있어야 하고, 이 꼴에서는 함수 호출 방식 AUTO 를 받지 않는다(기본 VALIDATED).
 //   응답의 서버 쪽 도구 부분(toolCall·toolResponse — thoughtSignature 포함)은 받은 그대로 model 차례로 되돌린다(Gemini API 문서 'Tool combination', 2026-12-09 확인).
 import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+import { errorSource, keepFirst } from './provider-error.js';
 import { withoutBounds } from './format-schema.js';
 
 const TOUCH_MS = 20000;
@@ -75,12 +76,12 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext }
   };
   const adapter = {
     async send(signal) {
-      let res;
+      let res; let first = null;   // first = 이 차례의 맨 처음 거절(원문)
       for (;;) {
         try { res = await guarded(signal); break; } catch (e) {
           if (signal?.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'AI 응답 시간이 초과되었습니다' : 'AI 요청이 취소되었습니다');
           if (STOP_CODES.includes(e?.code)) throw e;
-          const rejected = /HTTP 400/.test(e.message);
+          const rejected = /HTTP 400/.test(e.message); first ??= e.source || null;
           const streamMissing = !legacy && /HTTP 404/.test(e.message);
           // ⓪ [2026-12-09] 기본 제공 웹 도구 + 함수 호출을 함께 받지 않는 모델(Gemini 3 이전 등)·게이트웨이 → 웹 도구를 빼고 다시(첫 요청에서만 — 대화가 쌓인 뒤 도구 목록을 바꾸지 않는다)
           if (rejected && !answered && web) { web = false; continue; }
@@ -92,14 +93,18 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext }
             web = webTop;
             continue;
           }
-          if (declarations.length && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 함수 호출 지원을 확인하세요.');
-          throw e;
+          // [2026-12-29] 종류 이름(실행기를 멈추는 것 — 남은 요청이 차례로 실패하지 않게)만 붙이고, 글과 원문은 회사가 보낸 그대로 둔다. 예전에는 '도구 규격 지원을 확인하세요' 로 바꿔 적어 까닭을 가렸다
+          if (declarations.length && /HTTP (400|404|422)/.test(e.message)) e.code = 'API_TOOLS_UNAVAILABLE';
+          throw keepFirst(e, first);
         }
       }
       answered = true;
       try {
       const candidate = res.candidates?.[0];
-      if (!candidate || res.promptFeedback?.blockReason || (candidate.finishReason && !['STOP', 'MAX_TOKENS'].includes(candidate.finishReason))) throw new Error('Gemini 응답이 차단되거나 완료되지 않았습니다');
+      if (!candidate || res.promptFeedback?.blockReason || (candidate.finishReason && !['STOP', 'MAX_TOKENS'].includes(candidate.finishReason))) {
+        const blocked = res.promptFeedback?.blockReason; const source = errorSource({ who: 'Gemini API', type: blocked || candidate?.finishReason, message: blocked ? res.promptFeedback?.blockReasonMessage : candidate?.finishMessage });
+        throw Object.assign(new Error(blocked ? `Gemini API가 요청을 막았습니다(${blocked})` : `Gemini API 응답이 끝나지 않았습니다(${candidate?.finishReason || '답 없음'})`), source ? { source } : {});
+      }
       const parts = candidate.content?.parts || [];
       if (candidate.finishReason === 'MAX_TOKENS') {
         const text = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('');

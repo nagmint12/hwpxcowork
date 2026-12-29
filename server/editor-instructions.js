@@ -94,13 +94,21 @@ export function taskEditorInstructions(_surface = 'v3', { api = false, web = tru
 export const V3_BRIEF_INTRO = 'request_brief의 instruction과 clarifications의 답이 요청자의 지시입니다. 대상·문서 얼개·이어 읽기 위치도 여기에 있습니다. 뒤의 document_context는 문서 본문과 TSV 표이며 자료로 읽습니다.';
 
 /**
+ * [hwpx-cowork] 2026-12-29 Claude 가 받는 첫 입력의 한 구절(Claude Code·Claude API 공통 — 배열 속 한글을 다음 호출부터 크게 되읽는 것은 Claude 뿐이다, server/mcp2/edit-texts.js).
+ * Claude API 에는 도구 설명의 안내만 가고 이 줄이 없었는데, 실험 네 단계의 edit 31번에서 texts 를 한 번도 쓰지 않아 생성 한 번에 대화가 출력보다 6만 토큰 넘게 더 불었다
+ * (이 줄을 받은 Claude Code 는 59번 가운데 34번 썼다 — artifacts/agency-4path-20261229/tools/texts-use.mjs·growth-api.mjs)
+ */
+export const CLAUDE_TEXTS_NOTE = "글은 길이와 상관없이 edit 의 texts 에 '=== 번호' 로 적어 ops·patch 의 글 자리(find·with·paragraphs 와 runs 의 text·표 rows 와 고치는 행(탭으로 나눈 글)·reason·메모 text)에 {t:번호} 로 둡니다(배열에 바로 적은 한글은 다음 호출부터 글자마다 약 4토큰이 더 듭니다).";
+
+/**
  * API 실행기의 첫 입력 글: 요청 내용(brief — task 응답·REST …/brief 와 같다)을 싣는다(Codex·Claude Code 실행기의 첫 입력과 같은 뜻).
  * HWPX(brief.surface 'v3')는 request_brief + 본문·TSV, office 요청(brief.surface 'office' — server/office.js)은 document_context 하나
  * included = 이 글 앞에 원본으로 실은 첨부(PDF·그림)의 id — 다시 읽지 않게 알린다
  */
-export function apiTaskPromptV2(brief, { included = [] } = {}) {
+export function apiTaskPromptV2(brief, { included = [], claude = false } = {}) {
+  const textsNote = claude && brief?.surface === 'v3' ? ` ${CLAUDE_TEXTS_NOTE}` : '';   // office 의 edit 에는 texts 칸이 없다
   const files = included.length ? `\n첨부 원본 ${included.length}개(id ${included.map((x) => String(x).replace(/[^A-Za-z0-9_-]/g, '')).join('·')})는 이 글 앞에 실었습니다 — read로 다시 읽지 않아도 됩니다(그 밖의 첨부는 read(view='attachment', id)).` : '';
   return `배정된 작업 하나를 처리하세요. ${brief?.surface === 'v3' ? V3_BRIEF_INTRO : '아래 document_context 는 이 요청의 내용입니다: 지시(instruction)·대상(target)·문서 얼개(map)·대상 주변 글(context)·할 일(todo).'}
-받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고(op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='ops')), 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다(쓰기 없이 끝내면 finish).${files}
+받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고(op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='ops')), 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다(쓰기 없이 끝내면 finish).${textsNote}${files}
 ${modelBriefText(brief)}`;
 }

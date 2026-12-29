@@ -284,8 +284,8 @@ export async function positionsOf(doc, at) {
  * id → null(없음) | { all } | { changed } | { flagged } | { pages:[1부터], from(끝까지 열린 범위의 시작) } | { error }
  * '3' · '9-12' · '9~12' · '9..12' · '1,3,5-7' · '20-' · 'all' · 'flagged' · 'changed'
  */
-// [hwpx-cowork] 2026-12-23 첨부 번호를 준 것 — 첨부의 쪽 그림은 없는 기능인데 쪽 번호 쓰는 법만 알려 다시 헤맸다(12-22 재시험 여섯 건 중 셋 · 12-23 학습)
-const ATT_PAGE = (aid) => `${aid} 는 첨부 번호입니다 — 쪽 그림은 이 문서의 쪽만 그립니다. 한글 첨부의 그림 목록은 read(view='images', id='${aid}'), 글·표는 read(view='text', id='${aid}'). `
+// [hwpx-cowork] 2026-12-23 첨부 번호를 섞어 준 것('3,a1') — 2026-12-29 부터 첨부 하나의 쪽은 받는다(attachmentPages)
+const ATT_PAGE = (aid) => `${aid} 는 첨부 번호입니다 — 첨부의 쪽은 id='${aid}'(모든 쪽)·'${aid}:3-5' 처럼 첨부 하나만 줍니다. 글·표는 read(view='text', id='${aid}'). `
   + `${agencySkillOn() ? `기관 서식 묶음(.skill)의 예시 글은 read(view='text', id='${aid}', resource='agency/example.hwpx'), 영역별 예시 답변은 read(view='frame', id='${aid}'). ` : ''}이 문서의 쪽은 id='3'·'9-12'·'all'`;
 const badPart = (part) => `쪽 「${part}」을 읽지 못했습니다 — '3'·'9-12'·'1,3,5-7'·'20-'·'all'·'flagged'·'changed'`;
 export function parsePageSpec(spec) {
@@ -344,10 +344,27 @@ function limitsOf(cfg) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-29 첨부한 한글 문서(HWP·HWPX)와 기관 서식 묶음(.skill)의 예시도 쪽으로 본다 — id='a1'(모든 쪽) · 'a1:3-5'. 서식을 배우거나 본뜰 때 예시의 모습을 먼저 보려는 것은
+ * 자연스러운데 없는 기능이었다(12-22 재시험 여섯 건 중 셋 · 12-23 학습 · 12-29 네 경로 학습 중 둘이 거절되고, 거절 글이 권한 그림 목록도 HWP 첨부라 또 거절됐다)
+ */
+export function attachmentPages(item) { const m = /^(a\d+)(?:\s*[:/]\s*|\s+|$)(.*)$/i.exec(String(item ?? '').trim()); return m ? { aid: m[1].toLowerCase(), rest: m[2].trim() } : null; }
+/** id 와 at → { spec, aid }: 첨부면 그 뒤의 쪽 범위(없으면 모든 쪽, at 이 있으면 그 문단의 쪽) */
+function specOf(item, at) { const att = attachmentPages(item); if (!att) return { spec: parsePageSpec(item), aid: null }; return { spec: parsePageSpec(att.rest || (at != null && at !== '' ? '' : 'all')), aid: att.aid }; }
+async function attachmentSource(service, id, { at, status, dryRunId, user, view, aid }) {
+  const { ServiceError } = await import('../service.js'); const { docBytesSync } = await import('../../engine/toc.js');
+  if ((dryRunId != null && String(dryRunId).trim() !== '') || (status != null && status !== '')) throw new ServiceError('BAD_ARGS', `view='${view}' 에서 첨부 ${aid} 의 쪽은 id 만으로 봅니다 — dry_run_id·status 는 이 문서의 것입니다`);
+  const { doc, label } = await service._attachedHangul(id, aid, user); const posList = await positionsOf(doc, at); if (posList?.error) throw new ServiceError('BAD_ARGS', posList.error);
+  return { bytes: Buffer.from(docBytesSync(doc)), version: null, posList, state: `${label}의 쪽(주소는 첨부의 것)`, tail: '', tracked: doc.changes().length, copy: false, att: aid };
+}
+/** 응답 머리의 '어느 문서의 어느 판인가' · 다시 부를 호출의 id 앞머리 */
+const whose = (src) => (src.att ? src.state : `판 ${src.version} · ${src.state}`); const idHead = (src) => (src.att ? `${src.att}:` : '');
+
+/**
  * 볼 문서 바이트: 지금 반영된 문서 · status 'pending' = 대기 제안을 사본에 반영해 본 것 · dry_run_id = 그 dry_run 결과를 반영해 본 것.
  * → { bytes, version, posList, state, tail(다음 호출 인자), tracked, copy(사본인가) }
  */
-async function pageSource(service, id, { at = null, status = null, dryRunId = null, user = null, view = 'preview' } = {}) {
+async function pageSource(service, id, { at = null, status = null, dryRunId = null, user = null, view = 'preview', aid = null } = {}) {
+  if (aid) return attachmentSource(service, id, { at, status, dryRunId, user, view, aid });
   const { ServiceError } = await import('../service.js');
   const { docBytesSync, containerFromBytesSync } = await import('../../engine/toc.js');
   const { lookupDryRun } = await import('./dry-run-store.js');
@@ -461,15 +478,15 @@ const ENGINE_NOTE = '편집기 엔진으로 그린 모습이다(글자 자리·�
  */
 export async function readPreview(service, id, { at = null, item = null, status = null, detail = null, dryRunId = null, user = null, session = null } = {}) {
   const { ServiceError } = await import('../service.js');
-  const spec = parsePageSpec(item);
+  const { spec, aid } = specOf(item, at);
   if (spec?.error) throw new ServiceError('BAD_ARGS', `view='preview' 의 id: ${spec.aid ? ATT_PAGE(spec.aid) : spec.error}`);
   if (spec && at != null && at !== '') throw new ServiceError('BAD_ARGS', "view='preview' 는 id(쪽)와 at(문단) 가운데 하나만 줍니다");
-  const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'preview' });
+  const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'preview', aid });
   const mode = detail === true ? 'color' : 'sheet';
   const lim = limitsOf(service.cfg);
   const deadline = Date.now() + lim.totalMs;
   const left = () => Math.max(1, deadline - Date.now());
-  const seenKey = `${id}\u0001${session || user?.name || ''}`;
+  const seenKey = `${id}\u0001${session || user?.name || ''}${src.att ? `\u0001${src.att}` : ''}`;
   let docMemo = null;
   const docOf = async () => {
     if (docMemo) return docMemo;
@@ -495,7 +512,7 @@ export async function readPreview(service, id, { at = null, item = null, status 
       if (pos2 && !pos2.error) { const [pg] = await pw.locate([{ sec: pos2.sec, para: pos2.para }], left()); if (pg >= 0) picked = { pages: [pg] }; }
     }
     picked ??= await pickPages(pw, spec, src.posList, { left, docOf, seenKey });
-    if (picked.none) return { content: [{ type: 'text', text: `쪽 그림 · 판 ${src.version} · ${src.state}\n${picked.none}` }] };
+    if (picked.none) return { content: [{ type: 'text', text: `쪽 그림 · ${whose(src)}\n${picked.none}` }] };
     try {
       done = await pw.render({ pages: picked.pages, mode, widthPx: PREVIEW_WIDTH, until: deadline - 1500, budget: lim },
         { timeoutMs: left(), onImage: (m) => images.push(m) });
@@ -521,7 +538,7 @@ export async function readPreview(service, id, { at = null, item = null, status 
     ? `모아 보기(회색 16단계 · 쪽마다 가로 ${SHEET_TILE}px · ${SHEET_COLS * SHEET_ROWS}쪽씩 한 장 — 칸 위 띠에 쪽 번호)`
     : `자세히 보기(컬러 · 쪽마다 가로 ${images[0]?.width ?? PREVIEW_WIDTH}px 한 장)`;
   const lines = [
-    `쪽 ${compact(shown)}/${N}${one && !trimmed ? ` · [${one.ref}] 이 시작하는 쪽` : ''} · ${how} · 판 ${src.version} · ${src.state}`,
+    `쪽 ${compact(shown)}/${N}${one && !trimmed ? ` · [${one.ref}] 이 시작하는 쪽` : ''} · ${how} · ${whose(src)}`,
     images.length > 1 || mode === 'sheet' ? images.map((m, i) => `그림 ${i + 1} = 쪽 ${compact(m.pages.map((p) => p + 1))}`).join(' · ') : '',
     picked.note || '',
     `${ENGINE_NOTE}${src.tracked ? ' 처리하지 않은 변경 추적이 있어 지운 글도 보일 수 있다.' : ''}`,
@@ -533,7 +550,7 @@ export async function readPreview(service, id, { at = null, item = null, status 
       const R = physRefs(await docOf());
       const firsts = images.flatMap((m) => m.pages.map((p, k) => [p, m.firsts?.[k]]));
       const parts = firsts.filter(([, f]) => f).map(([p, f]) => `${p + 1} ${R.ref(f[0], f[1]) || '?'}${f[2] ? '(이어짐)' : ''}`);
-      if (parts.length) lines.push(`쪽 → 첫 문단${src.copy ? '(사본 주소)' : ''}: ${parts.join(' · ')}`);
+      if (parts.length) lines.push(`쪽 → 첫 문단${src.copy ? '(사본 주소)' : src.att ? '(첨부 주소)' : ''}: ${parts.join(' · ')}`);
     } catch { /* 주소 잇기는 덤 */ }
   }
   if (trimmed) lines.push(`문서가 커서 ${Math.round(lim.timeoutMs / 1000)}초 안에 못 그려 [${src.posList?.list[0]?.ref || 's0/p0'}] 앞뒤 문단만 남긴 사본으로 다시 그렸다(본문 ${trimmed.cut}문단을 뺌 — 쪽 번호·앞쪽 흐름은 사본 기준). 다른 자리는 at 으로 고른다`);
@@ -542,20 +559,20 @@ export async function readPreview(service, id, { at = null, item = null, status 
   const detailTail = mode === 'color' ? ', detail=true' : '';
   if (rest.length) {
     const why = done.reason === 'time' ? `시간(${secText(lim.totalMs)}) 안에 다 그리지 못해` : `한 호출 크기(그림 어림 ${Math.round(lim.tokens / 1000)}천 토큰·PNG ${mbText(lim.bytes)})를 넘어`;
-    lines.push(`남은 쪽 ${compact(rest)} — ${why} 앞쪽부터 담았다. 나머지: read(view='preview', id='${compact(rest)}'${detailTail}${src.tail})`);
+    lines.push(`남은 쪽 ${compact(rest)} — ${why} 앞쪽부터 담았다. 나머지: read(view='preview', id='${idHead(src)}${compact(rest)}'${detailTail}${src.tail})`);
   }
-  if (mode === 'sheet' && !trimmed) lines.push(`자세히 보기(오타·글자 모양·작은 차이 — 컬러 가로 ${PREVIEW_WIDTH}px, 쪽마다 한 장): read(view='preview', id='쪽', detail=true${src.tail})`);
+  if (mode === 'sheet' && !trimmed) lines.push(`자세히 보기(오타·글자 모양·작은 차이 — 컬러 가로 ${PREVIEW_WIDTH}px, 쪽마다 한 장): read(view='preview', id='${idHead(src)}쪽', detail=true${src.tail})`);
   return { content: [{ type: 'text', text: lines.filter(Boolean).join('\n') }, ...images.map((m) => ({ type: 'image', mimeType: 'image/png', data: Buffer.from(m.png).toString('base64') }))] };
 }
 
 /** service.agentRead(view='pages') 몸통 — 쪽 사실표(글). id·at 은 보일 쪽을 고른다(없으면 모두) */
 export async function readPageFacts(service, id, { at = null, item = null, status = null, dryRunId = null, user = null } = {}) {
   const { ServiceError } = await import('../service.js');
-  const spec = parsePageSpec(item);
+  const { spec, aid } = specOf(item, at);
   if (spec?.error) throw new ServiceError('BAD_ARGS', `view='pages' 의 id: ${spec.aid ? ATT_PAGE(spec.aid) : spec.error}`);
   if (spec?.changed) throw new ServiceError('BAD_ARGS', "view='pages' 의 id 는 쪽 범위·'all'·'flagged' 다('changed' 는 view='preview' 에서)");
   if (spec && at != null && at !== '') throw new ServiceError('BAD_ARGS', "view='pages' 는 id(쪽)와 at(문단) 가운데 하나만 줍니다");
-  const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'pages' });
+  const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'pages', aid });
   const lim = limitsOf(service.cfg);
   const deadline = Date.now() + lim.totalMs;
   const left = () => Math.max(1, deadline - Date.now());
@@ -572,9 +589,9 @@ export async function readPageFacts(service, id, { at = null, item = null, statu
     if (e.code === 'PAGE_RANGE') throw new ServiceError('PAGE_RANGE', e.message);
     throw new ServiceError(e.code || 'PREVIEW_FAILED', e.message, e.code === 'PREVIEW_UNAVAILABLE' ? 501 : 500);
   } finally { giveBack(pwKey, pw); }
-  const head = [`쪽 사실표 · 문서 ${facts.pages.length}쪽 · 판 ${src.version} · ${src.state}${src.copy ? ' (주소는 사본의 것)' : ''}`];
+  const head = [`쪽 사실표 · 문서 ${facts.pages.length}쪽 · ${whose(src)}${src.copy ? ' (주소는 사본의 것)' : ''}`];
   if (picked?.outside?.length) head.push(`범위 밖 쪽 ${compact(picked.outside)} 은 뺐다 — 이 문서는 ${facts.pages.length}쪽`);
-  return { text: factsText(facts, { head, pick, tail: src.tail }) };
+  return { text: factsText(facts, { head, pick, tail: src.tail, idHead: idHead(src) }) };
 }
 
 // ── 작업 스레드 ──

@@ -15,8 +15,10 @@ import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
 import { codexPersonalNote, runnerShellOn } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, debugStream, currentAiDebug } from './ai-debug.js';
+import { errorSource, limitText, readError } from './provider-error.js';   // 2026-12-29 CLI 가 적은 오류 원문
 import { MODEL_SELECTION_MODES, MODEL_SELECTION_INSTRUCTIONS, selectableCodexModels,
   modelSelectionSchema, modelSelectionPrompt, parseModelSelection, combineCodexUsage } from './codex-model-selection.js';
+import { CLI_TOOL_TIMEOUT_SEC } from './client-limits.js';
 
 // 2026-11-17(작업 M): 첫 입력에 싣는 edit op 꼴 — 도구 설명과 같은 글(server/mcp2/ops.js opsBrief('v3'))을 그대로 쓴다(손으로 베끼지 않음).
 // 개인 실행기 ZIP(server/worker-package.js)에는 mcp2/ 와 그 엔진 파일이 없다 → 그때는 op 목록 없이 부르는 꼴만 싣는다(그 밖의 import 오류는 그대로 낸다).
@@ -100,7 +102,8 @@ export function codexExecArgs({ model, effort, platform = process.platform, inst
     const bridge = fileURLToPath(new URL('./codex-mcp.js', import.meta.url));
     if (!/^[a-z][a-z0-9_]{0,31}$/.test(mcpName)) throw new Error('MCP 서버 이름이 올바르지 않습니다');
     const m = `mcp_servers.${mcpName}`;
-    for (const config of [`${m}.command=${JSON.stringify(process.execPath)}`, `${m}.args=${JSON.stringify([bridge])}`, `${m}.env_vars=["HWPX_COWORK_TOKEN","HWPX_CODEX_JOB","HWPX_COWORK_DEBUG_DIR"]`, `${m}.required=true`, `${m}.startup_timeout_sec=30`, `${m}.tool_timeout_sec=120`, `${m}.default_tools_approval_mode="auto"`,
+    // [hwpx-cowork] 2026-12-28 tool_timeout_sec 120 → 브리지(도구 한 번 최대 30분)보다 조금 길게(server/client-limits.js — 긴 문서의 큰 edit 을 CLI 가 먼저 끊던 값)
+    for (const config of [`${m}.command=${JSON.stringify(process.execPath)}`, `${m}.args=${JSON.stringify([bridge])}`, `${m}.env_vars=["HWPX_COWORK_TOKEN","HWPX_CODEX_JOB","HWPX_COWORK_DEBUG_DIR"]`, `${m}.required=true`, `${m}.startup_timeout_sec=30`, `${m}.tool_timeout_sec=${CLI_TOOL_TIMEOUT_SEC}`, `${m}.default_tools_approval_mode="auto"`,
       // 2026-12-09: save_result_file 은 openWorldHint(웹에서 받음) 표시라 'auto' 가 승인을 묻는데 approval_policy=never 라 거절된다
       // ('MCP tool call requires approval, but approval policy is never' — 실제 Codex 실행에서 확인). 이 도구 하나만 묻지 않고 승인한다
       // (값 auto·prompt·writes·approve — codex-cli 0.174 의 설정 검사 오류로 확인)
@@ -131,6 +134,16 @@ export function codexExecArgs({ model, effort, platform = process.platform, inst
 export function codexThreadId(stdout) {
   for (const line of String(stdout || '').split('\n')) { if (!line.includes('thread.started')) continue; try { const e = JSON.parse(line); if (e.type === 'thread.started' && e.thread_id) return String(e.thread_id); } catch { /* 다음 줄 */ } }
   return null;
+}
+
+/** [hwpx-cowork] 2026-12-29 JSON 기록에 Codex 가 적은 오류 글 — 차례가 실패한 까닭(turn.failed), 없으면 마지막 error 줄. 없으면 '' */
+export function codexErrorText(stdout) {
+  let failed = ''; let last = '';
+  for (const line of String(stdout || '').split('\n')) {
+    if (!line.includes('"turn.failed"') && !line.includes('"error"')) continue; let e; try { e = JSON.parse(line); } catch { continue; }
+    if (e.type === 'turn.failed') failed = String(e.error?.message || e.message || '') || failed; else if (e.type === 'error') last = String(e.message || e.error?.message || '') || last;
+  }
+  return failed || last;
 }
 
 /** 이번 CLI 실행의 공개 JSON 이벤트만 집계한다. CLI turn은 내부 모델 호출 수가 아니다. */
@@ -589,11 +602,13 @@ export class CodexProposer {
       // 서버·실행기 로그로 보내지 않는다, Claude Code 길의 claude.cut_off 와 같은 자리). 로그인이 풀린 꼴이면 CODEX_AUTH_REQUIRED(바로 멈춤), 아니면 CODEX_FAILED(잇달아 2번이면 멈춤)
       if (result.code !== 0) {
         const n = String(result.stderr || '').split(/\r?\n/).filter((x) => x.trim()).length;
+        // [hwpx-cowork] 2026-12-29 Codex 가 JSON 기록에 적은 오류 글은 원문 칸(source)에 그대로 — 그대로의 stderr 는 여전히 디버그 기록에만
+        const said = codexErrorText(result.stdout); const limited = limitText(said); const source = errorSource({ who: 'Codex', ...(readError(said) || {}) }, { secrets: [token], local: true });
         const code = CODEX_AUTH_LOST.test(String(result.stderr || '')) ? 'CODEX_AUTH_REQUIRED' : 'CODEX_FAILED';
         const cutOff = `CLI 종료 코드 ${result.code ?? '없음'} · ${n ? `stderr ${n}줄(AI 디버그 기록)` : 'stderr 없음'}`;
         debugRecord('codex.failed', { code, exitCode: result.code, text: cutOff, detail: stderrTail(result.stderr) });
-        throw Object.assign(error(code, code === 'CODEX_AUTH_REQUIRED' ? 'Codex 로그인이 풀렸거나 인증이 거절되었습니다. 이 PC 에서 Codex 에 다시 로그인해 주세요.' : 'Codex가 검토를 완료하지 못했습니다. 로그인·모델·사용 한도·기관 정책을 확인해 주세요.'),
-          metadata, { exitCode: result.code, cutOff });
+        throw Object.assign(error(code, code === 'CODEX_AUTH_REQUIRED' ? 'Codex 로그인이 풀렸거나 인증이 거절되었습니다. 이 PC 에서 Codex 에 다시 로그인해 주세요.' : limited ? `Codex ${limited}` : 'Codex가 작업을 완료하지 못했습니다'),
+          metadata, { exitCode: result.code, cutOff, ...(source ? { source } : {}) });
       }
       return { directMcp: true, ...metadata };
 

@@ -7,6 +7,7 @@
 //   서버 도구 블록(server_tool_use·web_search_tool_result·web_fetch_tool_result·인용 citations — encrypted_content 포함)은 받은 그대로 되돌리고,
 //   서버 쪽 반복이 한도에 닿아 멈춘 차례(stop_reason 'pause_turn')는 사용자 글 없이 그 차례를 되돌려 이어 가게 한다.
 import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+import { errorSource, keepFirst } from './provider-error.js';
 import { mcpClaudeContent } from './api-mcp-tools.js';
 
 const cached = { type: 'ephemeral' };
@@ -41,7 +42,10 @@ export const WEB_TOOLS = Object.freeze({
  * 근거: Claude API 문서 programmatic tool calling·code execution tool·server tools(2026-12-25 확인). 실제 API 에서의 동작은 운영 실행 기록으로 본다
  */
 export const CODE_CALLER = 'code_execution_20260120';
-export const CODE_CALL_TOOLS = Object.freeze(['preview_figure']);
+export const CODE_CALL_TOOLS = Object.freeze(['preview_figure', 'read']);
+// [hwpx-cowork] 2026-12-29 read — 첨부한 자료(CSV·표)를 코드가 바로 읽는다. 코드 실행 컨테이너에는 문서의 첨부가 없어, 서버 AI 가 조사 자료 240줄을 읽은 뒤 코드에 한 줄씩 다시 적었고
+// (네 경로 실험 1라운드 — 생성·수정 두 번 모두 '막힌 점'으로 적었다) 실행기 경로의 AI 는 파일을 내려받아 그대로 썼다. 첫 요청이 거절되면 read 부터 빼고 다시 보낸다(단계 — 0 없음·1 그림·2 read 까지)
+const CODE_CALL_STEPS = Object.freeze([Object.freeze([]), Object.freeze(['preview_figure']), CODE_CALL_TOOLS]);
 const CODE_EXECUTION_TOOL = Object.freeze({ type: 'code_execution_20260120', name: 'code_execution' });
 const fromCode = (block) => typeof block?.caller?.type === 'string' && block.caller.type.startsWith('code_execution');
 /**
@@ -55,17 +59,25 @@ const CODE_CALL_FIELDS = {
     const id = /preview id: (pv[0-9a-z]+)/i.exec(text)?.[1]; const mm = /(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)mm/.exec(text); const px = /(\d+)×(\d+)px/.exec(text);
     return { ...(id ? { preview: id } : {}), ...(mm ? { width_mm: Number(mm[1]), height_mm: Number(mm[2]) } : {}), ...(px ? { px: [Number(px[1]), Number(px[2])] } : {}) };
   },
+  // 첨부 읽기(view='attachment')는 감싼 줄을 벗긴 글을 data 로(같은 글을 text 에 되풀이하지 않는다), 남은 글이 있으면 이어 읽을 cursor. 다른 보기는 text 그대로
+  read: (text) => {
+    const m = /^<attachment name="(.*)" kind="([^"\n]*)">\n([\s\S]*)\n<\/attachment>(?:\n([\s\S]*))?$/.exec(text); if (!m) return {};
+    const next = /cursor='([^']+)'/.exec(m[4] || '')?.[1];
+    return { name: m[1], kind: m[2], data: m[3], ...(next ? { cursor: next } : {}) };
+  },
 };
 /** 코드 안에서 부를 수 있게 낸 도구의 설명 끝에 붙이는 글 — 부르는 꼴과 결과의 꼴(사실만) */
 export const CODE_CALL_NOTE = Object.freeze({
   preview_figure: " 코드 실행 안에서도 부를 수 있다: r = json.loads(await preview_figure({\"svg\": s, \"width_mm\": 150})) — 결과는 JSON 글자열 {\"ok\": true, \"preview\": \"pv…\", \"width_mm\", \"height_mm\", \"px\": [가로, 세로], \"text\": 안내 글}, 실패하면 {\"ok\": false, \"error\": 까닭}. 그림은 도구 호출로 직접 부를 때 함께 온다.",
+  read: " 코드 실행 안에서도 부를 수 있다 — 첨부한 자료를 옮겨 적지 않고 계산할 때: r = json.loads(await read({\"view\": \"attachment\", \"id\": \"a1\"})) — 결과는 JSON 글자열 {\"ok\": true, \"name\", \"kind\", \"data\": 첨부의 글(표 파일은 시트마다 '## 시트: 이름 (행×열)' 줄 다음부터 탭으로 나눈 줄), \"cursor\": 남은 글이 있을 때만 — 같은 인자에 더해 이어 읽는다}, 다른 보기는 {\"ok\": true, \"text\"}, 실패하면 {\"ok\": false, \"error\": 까닭}. 코드 실행은 한 번에 하나만 돈다 — 한 응답에 둘 이상 부르면 뒤의 것은 돌지 않으니 한 코드로 합치고, 자료 여럿은 그 안에서 asyncio.gather 로 함께 읽는다.",
 });
 export function codeCallText(name, output, isError) {
   const blocks = Array.isArray(output) ? output : [{ type: 'text', text: String(output ?? '') }];
   const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') || '(빈 결과)';
   if (isError) return JSON.stringify({ ok: false, error: text });
   const image = blocks.some((b) => b?.type === 'image') ? { image: "코드 실행 안에서 부른 호출이라 그림은 싣지 않았다 — 눈으로 보려면 문서에 넣은 뒤 read(view='preview') 의 쪽 그림으로 보거나 이 도구를 도구 호출로 직접 부른다" } : {};
-  return JSON.stringify({ ok: true, ...(CODE_CALL_FIELDS[name]?.(text) || {}), text, ...image });
+  const fields = CODE_CALL_FIELDS[name]?.(text) || {};
+  return JSON.stringify({ ok: true, ...fields, ...('data' in fields ? {} : { text }), ...image });
 }
 /** 동적 거르기판 웹 도구를 받는 모델인가(모델 ID 안의 이름으로 — 날짜 꼬리·지역 접두어·게이트웨이 접두어가 붙어도) */
 export function dynamicWebModel(model) {
@@ -87,6 +99,51 @@ function withoutOrphanServerCalls(content) {
   const answered = new Set(content.filter((b) => typeof b?.tool_use_id === 'string' && b.type !== 'tool_result').map((b) => b.tool_use_id));
   return content.filter((b) => b?.type !== 'server_tool_use' || answered.has(b.id));
 }
+
+/**
+ * [hwpx-cowork] 2026-12-29 겹친 코드 실행 — 모델이 한 차례에 코드 실행을 둘 이상 부르면 API 는 하나만 돌린다: 첫 코드(A)가 우리 도구를 부르고 멈춘 사이 나머지(B…)는
+ * 'This code didn't run because an earlier code_execution call … hadn't finished' 결과로 바로 닫혀, 응답이 [A, B, 도구호출(A), B의 결과] 로 온다(server_tool_use 는 앞 차례에 있기도 하다).
+ * 문서에는 되돌리는 법이 없고(2026-12-29 세 쪽 확인), 실제 API 의 답은 이렇다(운영 실행 기록 — 네 경로 실험 3라운드 수정 두 번, abcd 실험):
+ *   받은 그대로            → 400 '`tool_use` ids were found without `tool_result` blocks immediately after'
+ *   B 의 결과만 호출 앞으로 → 400 'This model does not support assistant message prefill. The conversation must end with a user message.'(끝의 코드가 닫힌 것으로 본다)
+ * 그래서 닫힌 짝(B, B의 결과)을 멈춘 코드 A 앞으로 옮긴다('pairs'). 저장해 둔 대화(messages)는 받은 그대로 두고 보낼 사본에서만, 블록의 내용은 바꾸지 않는다.
+ * 거절되면 다음 꼴로(send): 'raw' 받은 그대로 → 'without' 돌지 않은 짝을 뺀 것 → 그래도 안 되면 그 코드들을 물리고 모델에 하나씩 다시 부르게 한다(abandonCode)
+ */
+export const CODE_ORDERS = Object.freeze(['pairs', 'raw', 'without']);
+const isServerResult = (b) => /_tool_result$/.test(b?.type || '');
+/** 도구 호출 뒤에 다른 코드의 결과가 온 자리들 → [{ at(메시지), result, pending(멈춘 코드 id) }] */
+export function crossedResults(messages) {
+  const out = [];
+  messages.forEach((m, at) => {
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) return;
+    const first = m.content.findIndex((b) => b?.type === 'tool_use' && fromCode(b)); if (first < 0) return;
+    const pending = m.content[first].caller.tool_id;
+    for (const b of m.content.slice(first)) if (isServerResult(b) && b.tool_use_id !== pending) out.push({ at, result: b, pending });
+  });
+  return out;
+}
+export function orderCode(messages, order = 'pairs') {
+  const crossed = order === 'raw' ? [] : crossedResults(messages); if (!crossed.length) return messages;
+  const copy = messages.map((m) => (Array.isArray(m?.content) && m.role === 'assistant' ? { ...m, content: [...m.content] } : m));
+  for (const { at, result, pending } of crossed) {
+    const home = copy.findLastIndex((m, i) => i <= at && m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b.type === 'server_tool_use' && b.id === result.tool_use_id)); if (home < 0) continue;
+    const call = copy[home].content.find((b) => b.type === 'server_tool_use' && b.id === result.tool_use_id);
+    copy[at].content = copy[at].content.filter((b) => b !== result); copy[home].content = copy[home].content.filter((b) => b !== call); if (order === 'without') continue;
+    const before = copy[home].content.findIndex((b) => b.type === 'server_tool_use' && b.id === pending);
+    copy[home].content.splice(before < 0 ? copy[home].content.length : before, 0, call, result);
+  }
+  return copy;
+}
+/** 겹친 코드들을 물린다: 멈춘 코드와 그 코드가 부른 호출·답, 돌지 않은 짝을 대화에서 빼고 사용자 글로 까닭을 알린다. 생각·글과 직접 부른 호출은 그대로 → 물렸으면 true */
+export function abandonCode(messages) {
+  const crossed = crossedResults(messages).filter((c) => c.at === messages.length - 2); if (!crossed.length || messages.at(-1)?.role !== 'user') return false;
+  const gone = new Set([crossed[0].pending, ...crossed.map((c) => c.result.tool_use_id)]); const calls = new Set();
+  for (const m of messages) if (m.role === 'assistant' && Array.isArray(m.content)) { for (const b of m.content) if (b.type === 'tool_use' && gone.has(b.caller?.tool_id)) calls.add(b.id); m.content = m.content.filter((b) => !(b.type === 'server_tool_use' && gone.has(b.id)) && !(isServerResult(b) && gone.has(b.tool_use_id)) && !calls.has(b.id)); }
+  const last = messages.at(-1); last.content = [...last.content.filter((b) => !calls.has(b.tool_use_id)), { type: 'text', text: ABANDONED(gone.size) }];
+  const left = messages.at(-2).content; if (!left.length || /thinking$/.test(left.at(-1).type)) left.push({ type: 'text', text: '(코드 실행을 함께 불렀다)' });   // 빈 차례·생각으로 끝나는 차례는 API 가 받지 않는다
+  return true;
+}
+const ABANDONED = (n) => `함께 부른 코드 실행 ${n}개는 한 번에 하나만 돌 수 있어 끝나지 못했고 결과가 없습니다. 새 작업 공간에서 이어 갑니다(앞의 변수·파일이 없습니다). 필요한 일을 코드 하나로 합쳐 한 응답에 하나만 다시 부르세요.`;
 
 /**
  * [hwpx-cowork 2026-12-01] 대화 끝에 옮겨 붙이는 캐시 표지. 저장해 둔 대화(messages)는 바꾸지 않고 보낼 사본에만 붙인다(표지는 요청마다 4개까지 —
@@ -136,12 +193,14 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
   // 응답에 container 가 없는 차례에는 가진 ID 를 그대로 둔다. 근거: Claude API 문서 code execution tool 'Container reuse'·server tools 'Keep the container'(2026-12-24 확인)
   let container = null; let sentContainer = false; let containerOff = false;
   // [hwpx-cowork 2026-12-25] 코드 안에서 부를 수 있는 도구(위 CODE_CALL_TOOLS) — 새 동적판 웹 도구와 그 도구가 함께 있을 때만. 첫 요청이 거절되면 끈다(send)
-  let codeCalls = webTop >= 3 && tools.some((x) => CODE_CALL_TOOLS.includes(x.name)); const codeReplies = new WeakSet();
+  let codeCalls = webTop >= 3 && tools.some((x) => x.name === 'preview_figure') ? CODE_CALL_STEPS.length - 1 : 0; const codeReplies = new WeakSet();
+  let codeOrder = 0;   // 겹친 코드 실행을 되돌리는 꼴(CODE_ORDERS) — 받아들여진 꼴을 이 실행 동안 그대로 쓴다
   const once = (sig) => {
-    const sending = tailCache ? withTailCache(messages, (m) => codeReplies.has(m)) : messages;
-    sentTail = sending !== messages;
-    const callable = codeCalls && web >= 3;
-    const sendTools = web ? [...(callable ? tools.map((x) => (CODE_CALL_TOOLS.includes(x.name) ? { ...x, ...(CODE_CALL_NOTE[x.name] && typeof x.description === 'string' ? { description: x.description + CODE_CALL_NOTE[x.name] } : {}), allowed_callers: ['direct', CODE_CALLER] } : x)) : tools), ...webToolsAt(web), ...(callable ? [{ ...CODE_EXECUTION_TOOL }] : [])] : tools;
+    const ordered = orderCode(messages, CODE_ORDERS[codeOrder]);
+    const sending = tailCache ? withTailCache(ordered, (m) => codeReplies.has(m)) : ordered;
+    sentTail = sending !== ordered;
+    const inCode = web >= 3 ? CODE_CALL_STEPS[codeCalls] : []; const callable = inCode.length > 0;
+    const sendTools = web ? [...(callable ? tools.map((x) => (inCode.includes(x.name) ? { ...x, ...(CODE_CALL_NOTE[x.name] && typeof x.description === 'string' ? { description: x.description + CODE_CALL_NOTE[x.name] } : {}), allowed_callers: ['direct', CODE_CALLER] } : x)) : tools), ...webToolsAt(web), ...(callable ? [{ ...CODE_EXECUTION_TOOL }] : [])] : tools;
     sentContainer = !!container && !containerOff;
     return (legacy ? ai._jsonRequest : ai._messagesRequest).call(ai, url, { ...nativeBody, ...(sentContainer ? { container } : {}), ...(sendTools.length ? { tools: sendTools } : {}), max_tokens: maxTokens, messages: sending }, headers, sig);
   };
@@ -168,19 +227,25 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
   };
   const adapter = {
     async send(signal) {
-      let res;
+      let res; let first = null;   // first = 이 차례의 맨 처음 거절(원문) — 꼴을 바꿔 다시 보낸 뒤의 거절이 처음 까닭을 가리지 않게
       for (;;) {
         try { res = await guarded(signal); break; } catch (e) {
           if (signal.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'AI 응답 시간이 초과되었습니다' : 'AI 요청이 취소되었습니다');
           if (STOP_CODES.includes(e?.code)) throw e;
-          const rejected = /HTTP 400/.test(e.message);
-          if (rejected && ai.needsAnthropicWorkspace) throw fail('API_WORKSPACE_REQUIRED', '이 Claude 키(계정·서비스 계정 연결형)는 워크스페이스 ID가 필요합니다. 내 AI 키에서 워크스페이스 ID(wrkspc_…)를 넣어 주세요.');
+          const rejected = /HTTP 400/.test(e.message); first ??= e.source || null;
+          if (rejected && ai.needsAnthropicWorkspace) throw Object.assign(fail('API_WORKSPACE_REQUIRED', '이 Claude 키(계정·서비스 계정 연결형)는 워크스페이스 ID가 필요합니다. 내 AI 키에서 워크스페이스 ID(wrkspc_…)를 넣어 주세요.'), e.source ? { source: e.source } : {});
           // [hwpx-cowork 2026-12-01] 거절(400)되면 예전에 되던 꼴로 한 번씩 물러난다 — 새 꼴을 받지 않는 모델·호환 서버(게이트웨이)에서도 예전처럼 돈다(거절된 요청은 값이 들지 않는다):
           //  ⓪ [2026-12-25] 컨테이너 ID 를 실어 보낸 요청이 거절되면(만료된 컨테이너·그 칸을 모르는 호환 서버) 컨테이너 없이 다시 보내고 이 실행에서는 싣지 않는다 —
           //     새 컨테이너에서 이어 간다(고치기 전과 같은 동작). 캐시 표지보다 먼저 본다: 표지를 끄면 남은 실행 내내 대화 캐시를 못 쓴다
-          if (sentContainer && /HTTP (400|404|410|422)/.test(e.message)) { containerOff = true; continue; }
-          //  ⓪-2 [2026-12-25] 첫 요청이면 코드 안 도구 호출(allowed_callers·코드 실행 도구)을 끄고 다시 보낸다 — 그 꼴을 모르는 모델·게이트웨이에서도 고치기 전과 같은 요청이 된다
-          if (rejected && !answered && codeCalls) { codeCalls = false; continue; }
+          //  ⓪-1 [2026-12-29] 겹친 코드 실행이 든 대화면 되돌리는 꼴을 바꿔 다시 보낸다 — 다 안 되면 그 코드들을 물리고 새 컨테이너에서 잇는다(실행 전체가 실패하지 않게)
+          if (rejected && crossedResults(messages).length) {
+            if (codeOrder < CODE_ORDERS.length - 1) { codeOrder += 1; continue; }
+            if (abandonCode(messages)) { codeOrder = 0; container = null; continue; }
+          }
+          const waiting = messages.at(-1)?.role === 'user' && codeReplies.has(messages.at(-1));   // 멈춘 코드에 주는 답 — 컨테이너 ID 없이는 받지 않는다(문서)
+          if (sentContainer && !waiting && /HTTP (400|404|410|422)/.test(e.message)) { containerOff = true; continue; }
+          //  ⓪-2 [2026-12-25] 첫 요청이면 코드 안 도구 호출(allowed_callers·코드 실행 도구)을 한 단계씩 줄여(read → 모두) 다시 보낸다 — 그 꼴을 모르는 모델·게이트웨이에서도 고치기 전과 같은 요청이 된다
+          if (rejected && !answered && codeCalls) { codeCalls -= 1; continue; }
           //  ① 대화 끝 캐시 표지를 붙여 보낸 요청이면 표지 없이 다시 보내고 이 실행에서는 붙이지 않는다
           if (rejected && sentTail) { tailCache = false; continue; }
           //  ①-2 [2026-12-09] 첫 요청이면 웹 도구를 한 단계씩 낮춘다(새 동적판 → 동적판 → 기본판 → 없음) — 그 판을 모르는 모델·게이트웨이, 조직에서 웹 도구를 끈 키.
@@ -193,14 +258,15 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
             web = Math.min(webTop, 1);
             continue;
           }
-          if (tools.length && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격 지원을 확인하세요.');
-          throw e;
+          // [2026-12-29] 종류 이름(실행기를 멈추는 것 — 남은 요청이 차례로 실패하지 않게)만 붙이고, 글과 원문은 회사가 보낸 그대로 둔다. 예전에는 '도구 규격 지원을 확인하세요' 로 바꿔 적어 까닭을 가렸다
+          if (tools.length && /HTTP (400|404|422)/.test(e.message)) e.code = 'API_TOOLS_UNAVAILABLE';
+          throw keepFirst(e, first);
         }
       }
       answered = true;
       if (typeof res?.container?.id === 'string' && res.container.id) container = res.container.id;
       try {
-      if (res.stop_reason === 'refusal') throw new Error(`모델이 요청을 거절했습니다${res.stop_details?.category ? ` (${res.stop_details.category})` : ''}`);
+      if (res.stop_reason === 'refusal') { const source = errorSource({ who: 'Claude API', type: res.stop_details?.category, message: res.stop_details?.explanation }); throw Object.assign(new Error(`모델이 요청을 거절했습니다${res.stop_details?.category ? ` (${res.stop_details.category})` : ''}`), source ? { source } : {}); }
       let content = res.content || [];
       // 스트리밍 조립이 인수를 끝까지 못 읽은 도구 호출(server/api-messages-stream.js cutInputs)이 있으면 길이 한도로 끊긴 차례와 같이 다룬다 — 빈 인수로 실행하지 않는다
       const cutInput = Array.isArray(res.cutInputs) && res.cutInputs.length > 0;

@@ -25,6 +25,7 @@ import { loadMacros, macroButtons, macroPayload, deriveMacros, skeletonFragment,
 import { TableLookSchema } from './agency-look.js';
 import { sentencesBlock } from './agency-sentences.js';
 import { quote, someOf } from '../engine/errors.js';
+import { withSource } from './provider-error.js';   // 2026-12-29 AI 회사가 보낸 오류 원문
 
 export const CHAT_MODES = Object.freeze(['ask', 'edit', 'review']);
 export const MODE_LABEL = Object.freeze({ ask: '질문', edit: '편집', review: '검토' });
@@ -1120,7 +1121,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     if (!r) return null;
     return {
       rid: r.rid, by: r.by, status: r.status, ...(r.clarifications?.length && !instructionHidden(meta, r, user) ? { clarifications: r.clarifications } : {}), route: r.route ?? null, handledBy: r.handledBy || null, at: r.at, doneAt: r.doneAt || null,
-      reply: replyOf(r), error: r.error || null, results: resultCounts(r, meta), attempt: 1 + (r.log || []).filter((l) => l.action === 'retry' || l.action === 'answer').length,
+      reply: replyOf(r), error: (r.status === 'failed' && !instructionHidden(meta, r, user) ? withSource(r.error, r.errorSource) : r.error) || null, results: resultCounts(r, meta), attempt: 1 + (r.log || []).filter((l) => l.action === 'retry' || l.action === 'answer').length,
       model: r.model || null,
     };
   }

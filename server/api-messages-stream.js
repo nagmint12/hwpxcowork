@@ -28,7 +28,7 @@ const streamFault = (code, message) => Object.assign(new Error(message), { code 
  * SSE 본문 글 → 메시지 객체({ id, model, role, content, stop_reason, stop_details?, usage … }).
  * 길이 한도로 끊겨 JSON 이 끝나지 않은 도구 호출 인수는 비스트리밍 응답과 같게 input: {} 로 두고, 그 블록의 id 를 숨은 속성 cutInputs 에 남긴다
  * (열거되지 않아 대화에 되돌릴 때 실리지 않는다).
- * 스트림 오류 이벤트·끝나지 않은 스트림은 던진다(code 'API_STREAM_ERROR'·'API_STREAM_INCOMPLETE', type = 제공자가 준 오류 종류 이름).
+ * 스트림 오류 이벤트·끝나지 않은 스트림은 던진다(code 'API_STREAM_ERROR'·'API_STREAM_INCOMPLETE', type = 제공자가 준 오류 종류 이름, detail = 제공자가 적은 글 그대로).
  */
 export function messageFromSse(text) {
   let message = null; let stopped = false;
@@ -48,7 +48,7 @@ export function messageFromSse(text) {
     const type = ev?.type || event;
     if (type === 'error') {
       const kind = String(ev.error?.type || 'error').replace(/[^a-z_]/gi, '').slice(0, 40) || 'error';
-      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind });
+      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind, detail: ev.error?.message });
     }
     if (type === 'message_start') {
       message = { ...ev.message, content: Array.isArray(ev.message?.content) ? [...ev.message.content] : [], usage: { ...(ev.message?.usage || {}) } };
@@ -103,7 +103,7 @@ export function responseFromSse(text) {
     if (type === 'error' || type === 'response.failed') {
       const err = ev?.error || ev?.response?.error || ev;
       const kind = String(err?.code || err?.type || 'error').replace(/[^a-z0-9_]/gi, '').slice(0, 40) || 'error';
-      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind });
+      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind, detail: err?.message });
     }
     if (type === 'response.created' || type === 'response.in_progress') {
       if (ev.response && typeof ev.response === 'object') baseResponse = structuredClone(ev.response);
@@ -164,7 +164,7 @@ export function geminiResponseFromSse(text) {
   let modelVersion = null;
   let usageMetadata = null;
   let promptFeedback = null;
-  let finishReason = null;
+  let finishReason = null; let finishMessage = null;
   let role = 'model';
   // [2026-12-09] 웹 검색·URL 읽기의 근거 정보(후보 단위 — 대화에 되돌리지 않고 사용 수 셈·진단에만 쓴다)
   let groundingMetadata = null, urlContextMetadata = null;
@@ -176,7 +176,7 @@ export function geminiResponseFromSse(text) {
     try { ev = JSON.parse(data); } catch { continue; }
     if (ev?.error) {
       const kind = String(ev.error?.status || ev.error?.code || 'error').replace(/[^a-z0-9_]/gi, '').slice(0, 40) || 'error';
-      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind });
+      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind, detail: ev.error?.message });
     }
     sawChunk = true;
     if (typeof ev.modelVersion === 'string' && ev.modelVersion) modelVersion = ev.modelVersion;
@@ -186,6 +186,7 @@ export function geminiResponseFromSse(text) {
     if (!cand) continue;
     if (cand.content?.role) role = cand.content.role;
     if (cand.finishReason) finishReason = cand.finishReason;
+    if (typeof cand.finishMessage === 'string') finishMessage = cand.finishMessage;   // 멈춘 까닭을 회사가 적은 글(2026-12-29 — 실패 글의 원문)
     if (cand.groundingMetadata && typeof cand.groundingMetadata === 'object') groundingMetadata = structuredClone(cand.groundingMetadata);
     if (cand.urlContextMetadata && typeof cand.urlContextMetadata === 'object') urlContextMetadata = structuredClone(cand.urlContextMetadata);
     for (const part of cand.content?.parts || []) {
@@ -205,6 +206,6 @@ export function geminiResponseFromSse(text) {
   if (modelVersion) out.modelVersion = modelVersion;
   if (usageMetadata) out.usageMetadata = usageMetadata;
   if (promptFeedback) out.promptFeedback = promptFeedback;
-  if (parts.length || finishReason) out.candidates = [{ ...(finishReason ? { finishReason } : {}), content: { role, parts }, ...(groundingMetadata ? { groundingMetadata } : {}), ...(urlContextMetadata ? { urlContextMetadata } : {}) }];
+  if (parts.length || finishReason) out.candidates = [{ ...(finishReason ? { finishReason } : {}), ...(finishMessage ? { finishMessage } : {}), content: { role, parts }, ...(groundingMetadata ? { groundingMetadata } : {}), ...(urlContextMetadata ? { urlContextMetadata } : {}) }];
   return out;
 }

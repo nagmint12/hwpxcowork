@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { createMcpServer } from './mcp.js';
 import { createApiToolContext } from './api-mcp-tools.js';
+import { toolCallOptions } from './client-limits.js';
 
 export async function openServiceApiTools({ service, user, agent, docId, requestId, attempt, assertCurrent, requestStatus }) {
   const server = createMcpServer({ service, user, agentName: agent, session: `api-${requestId}`, toolset: 'core' });
@@ -19,7 +20,7 @@ export async function openServiceApiTools({ service, user, agent, docId, request
       touch: () => assertCurrent(),
       surface: MCP_SURFACE, requestStatus,
       listTools: () => client.listTools(),
-      callTool: (name, args, signal) => client.callTool({ name, arguments: args }, undefined, { signal, timeout: 120000 }),
+      callTool: (name, args, signal) => client.callTool({ name, arguments: args }, undefined, toolCallOptions({ progress: true, signal })),   // [hwpx-cowork] 2026-12-28 고정 2분 → 진행 알림(같은 프로세스의 서버 — server/client-limits.js)
       uploadFile: (file) => service.addRequestFile(docId, { name: file.name, bytes: file.bytes, sourceFileId: file.sourceFileId, rid: requestId }, user, agent),   // 칸을 골라 넘긴다(2026-12-11 — internal 같은 서버 칸이 섞이지 않게)
     });
     return { context, close: async () => { await client.close().catch(() => {}); await server.close().catch(() => {}); } };

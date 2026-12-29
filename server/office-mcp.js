@@ -33,6 +33,9 @@ import { pptxPreview, pptxPreviewAvailable } from './pptx-preview.js';   // [hwp
 // [hwpx-cowork 2026-12-18] Word(DOCX) — HWPX 꼴 op(replace·insert·format …)와 기관 서식(사용자 지시 '워드도 hwpx 처럼, 기관서식도 동일하게')
 import { learnDocxSchema, docxSkillGuide, readDocxSkill, DOCX_SCENE_IDS, docxSceneGuide, DOCX_FILL_FORMS } from './docx-skill-format.js';
 import { learnDocxSkill } from './docx-agency.js';
+import { resultSizeMeta } from './client-limits.js';
+import { startToolProgress } from './tool-progress.js';
+import { dryRunView } from './mcp2/dry-run-view.js';
 import { docxExampleBlocks, docxFrame, docxSkillDraft, docxLeftover, docxNativeOp, DOCX_SERVER_OPS } from '../integrations/genoffice/docx-agency.mjs';
 /** 기관 서식이 있는 office 종류(PPT·Word) */
 const agencyKind = (kind) => (kind === 'pptx' || kind === 'docx') && agencySkillOn();
@@ -276,6 +279,7 @@ export async function officeMcpTools(office, kind) {
   // [hwpx-cowork] 2026-12-21 E2 기관 서식 평가 보기(HWPX read(view='skill_eval') 와 같은 글 — server/agency-eval-service.js viewText). 평가 작업자를 쓰는 서버에서만
   const skillEval = agency && !!office.service?.agencyEval?.available;
   if (skillEval) views.push('skill_eval');
+  views.push('dry_run');   // [hwpx-cowork] 2026-12-28 미리 해 본 편집의 op 원문(HWPX read(view='dry_run') 와 같은 보기 — server/mcp2/dry-run-view.js)
   if (kind === 'pptx') views.push('check');   // [2026-12-15] slides_audit + 기관 서식 남은 예시 글(id=dry_run_id 면 사본)
   // [2026-12-16] 쪽 그림 미리보기(HWPX read(view='preview') 와 같은 꼴) — 서버에 PPT 쪽 그림 묶음(electron-host/dist/slide-render.cjs)이 있을 때만
   const preview = kind === 'pptx' && pptxPreviewAvailable();
@@ -285,10 +289,10 @@ export async function officeMcpTools(office, kind) {
       description: `맡은 AI 작업을 받는다(${spec.label} 문서만). 인자 없이 부르면 가장 오래된 내 대기 요청, doc_id·request_id 를 주면 그 요청을 맡는다(이미 맡은 요청이면 맡은 시간을 늘리고 같은 내용을 다시 준다). 지시·대상·문서 얼개(map — GenOffice ${spec.read} 결과)·할 일(todo)·첨부 목록·대화 맥락 JSON. 없으면 {none:true}.`,
       inputSchema: { type: 'object', properties: ids } },
     { name: 'read', annotations: READ_HINT,
-      description: `문서를 읽는다 — GenOffice 읽기 도구를 그대로 부른다(결과도 그대로). view: ${spec.viewHelp} · ${Object.values(COMMON_VIEWS).join(' · ')}. 나머지 인자는 ${spec.read} 와 같다. 필요한 범위만 읽는다. attachment=첨부 id 를 주면 이 문서 대신 그 첨부 파일(DOCX·PPTX·XLSX·PDF)을 그 종류의 보기로 읽는다 — 예: PPTX 첨부의 마스터·레이아웃 view='layouts', 요소·자리·글꼴·색 view='slides'|'full', PDF 첨부 view='pages'.${agency ? " PPT 기관 서식 skill 묶음(.skill) 첨부는 그 안의 예시 PPTX(resource — 빼면 pptx/example-1.pptx)를 같은 보기로 읽는다." : ''}${preview ? PREVIEW_HELP : ''}`,
+      description: `문서를 읽는다 — GenOffice 읽기 도구를 그대로 부른다(결과도 그대로). view: ${spec.viewHelp} · ${Object.values(COMMON_VIEWS).join(' · ')} · dry_run(id='dr…' 의 op 원문, op_numbers='3,8-10'. 없으면 목차·목록 — 대화가 요약된 뒤 patch 할 때). 나머지 인자는 ${spec.read} 와 같다. 필요한 범위만 읽는다. attachment=첨부 id 를 주면 이 문서 대신 그 첨부 파일(DOCX·PPTX·XLSX·PDF)을 그 종류의 보기로 읽는다 — 예: PPTX 첨부의 마스터·레이아웃 view='layouts', 요소·자리·글꼴·색 view='slides'|'full', PDF 첨부 view='pages'.${agency ? " PPT 기관 서식 skill 묶음(.skill) 첨부는 그 안의 예시 PPTX(resource — 빼면 pptx/example-1.pptx)를 같은 보기로 읽는다." : ''}${preview ? PREVIEW_HELP : ''}`,
       inputSchema: { type: 'object', properties: { doc_id: ids.doc_id, view: { type: 'string', enum: [...new Set([...views, ...Object.values(ATTACHMENT_VIEWS).flatMap((x) => Object.keys(x.views))])], description: `기본 ${spec.defaultView}(attachment 를 주면 그 첨부 종류의 기본 보기)` }, id: { type: 'string', description: `pictures의 그림 id · charts의 차트 part · guide의 op 이름 · attachment의 첨부 id · chat·proposals의 요청 번호${agency ? ` · frame 의 영역 번호 · dry_run_id('dr…' — 그 dry_run 을 반영한 사본을 읽는다)${skillEval ? ' · skill_eval 의 skill id(없으면 이 문서에 지정된 skill)' : ''}` : ''}` }, attachment: { type: 'string', description: '이 첨부 파일을 문서로 읽는다(첨부 id — DOCX·PPTX·XLSX·PDF)' },
         // [hwpx-cowork] 2026-12-21 E2 스키마 일치 — 처리기가 받는 resource(skill 묶음 첨부 안 예시 파일)를 꼴에도
-        ...(agency ? { resource: { type: 'string', description: `attachment 가 ${KIND_WORD[kind]} 기관 서식 skill 묶음(.skill)일 때 읽을 예시 파일(${kind === 'pptx' ? "'pptx/example-1.pptx'" : "'docx/example-1.docx'"} — 빼면 첫 예시)` } } : {}), from: { type: 'integer', description: 'attachment의 글자 위치 또는 charts의 계열 내 자료 위치(next_from)' }, max_rows: { type: 'integer', description: 'charts의 계열별 자료 수(기본 100, 최대 1000)' }, cursor: { type: 'string', description: 'chat 이어 읽기' }, ...strip(readDef?.inputSchema?.properties), ...(kind === 'xlsx' ? TRACE_PROPS : {}), ...(preview ? PREVIEW_PROPS : {}) }, required: ['doc_id'] } },
+        ...(agency ? { resource: { type: 'string', description: `attachment 가 ${KIND_WORD[kind]} 기관 서식 skill 묶음(.skill)일 때 읽을 예시 파일(${kind === 'pptx' ? "'pptx/example-1.pptx'" : "'docx/example-1.docx'"} — 빼면 첫 예시)` } } : {}), from: { type: 'integer', description: 'attachment의 글자 위치 또는 charts의 계열 내 자료 위치(next_from)' }, max_rows: { type: 'integer', description: 'charts의 계열별 자료 수(기본 100, 최대 1000)' }, cursor: { type: 'string', description: 'chat·dry_run 이어 읽기' }, op_numbers: { type: 'string', description: "dry_run 의 op 번호('3,8-10'·'all')" }, ...strip(readDef?.inputSchema?.properties), ...(kind === 'xlsx' ? TRACE_PROPS : {}), ...(preview ? PREVIEW_PROPS : {}) }, required: ['doc_id'] } },
     { name: 'ask', annotations: FLOW_HINT, description: ASK_DESCRIPTION,
       inputSchema: { type: 'object', properties: { ...ids, question: { type: 'string', maxLength: 500 },
         options: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', maxLength: 160 } } }, required: ['doc_id', 'request_id', 'expected_attempt', 'question', 'options'] } },
@@ -702,6 +706,12 @@ async function callTool(ctx, name, args = {}) {
       try { contents = await describePptxMacros(bundle); } catch { /* 목록을 못 만들어도 매크로 이름은 보인다 */ }
       return text({ ...bundle.manifest, ...(contents ? { macro_contents: contents, fill_rule: PPTX_FILL_RULE } : {}) });
     }
+    // [hwpx-cowork] 2026-12-28 미리 해 본 편집의 op 원문 — 읽기만
+    if (view === 'dry_run') {
+      if (a.id != null && String(a.id).trim() !== '' && !DRY_ID.test(String(a.id))) return fault('BAD_ARGS', `dry_run 보기의 id 는 dry_run 번호('dr…')다(받은 id: ${clip(String(a.id), 20)}) — op 번호는 op_numbers 로 준다`);
+      try { return text(dryRunView(office, doc, { dryRunId: a.id ?? null, item: a.op_numbers ?? null, cursor: a.cursor ?? null, user, dryParam: 'id', idParam: 'op_numbers' }).text); }
+      catch (e) { return fault(e.code || 'ERR', e.message); }
+    }
     // [hwpx-cowork 2026-12-15] 점검·dry_run 사본 읽기(HWPX read(view='check'|…, id=dry_run_id) 와 같은 뜻) — check 는 GenOffice 점검 도구 + (PPT 기관 서식) 남은 예시 글
     const dryId = typeof a.id === 'string' && DRY_ID.test(a.id) ? a.id : null;
     const checkTool = { pptx: 'slides_audit', docx: 'docs_check', xlsx: 'sheet_check' }[kind];
@@ -965,12 +975,15 @@ export function createOfficeMcpServer({ office, user, kind, agentName = null, ag
     try { const ci = server.getClientVersion?.(); const n = (ci?.name || '').toLowerCase(); return AGENT_NAMES[n] || cleanName(ci?.name) || 'AI'; } catch { return 'AI'; }
   };
   const ctx = { office, user, kind, get agent() { return agent(); }, get session() { return agentSession || `${user.name}|${agent()}`; } };
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await officeMcpTools(office, kind) }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  // [hwpx-cowork] 2026-12-28 Claude Code 가 결과 글을 파일로 돌리는 문턱을 서버 응답 한도와 같게(server/client-limits.js — HWPX 연결 server/mcp.js 와 같은 값)
+  server.setRequestHandler(ListToolsRequestSchema, async () => { const meta = resultSizeMeta(office.service?.mcpLimit?.()); return { tools: (await officeMcpTools(office, kind)).map((t) => ({ ...t, _meta: { ...meta, ...t._meta } })) }; });
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params?.name; const args = req.params?.arguments || {};
     const t0 = Date.now(); let out;
+    const progressDone = startToolProgress(extra, name);   // [hwpx-cowork] 2026-12-28 오래 걸리는 호출의 진행 알림(HWPX 연결과 같다 — server/tool-progress.js)
     try { out = await callTool(ctx, name, args); }
     catch (e) { out = fault(e.code || 'ERR', e.message); }
+    finally { progressDone(); }
     // 텔레메트리(server/telemetry.js — 기본 끔, 2026-12-03): 도구 호출 하나 = 그 요청 시도 추적의 자식 구간(오류 포함). 요청 번호는 인자 → task 결과 → 같은 세션 어림
     traceOfficeToolCall(office.service?.telemetry, { kind, name, args, out, start: t0, end: Date.now(), session: ctx.session, agent: ctx.agent });
     return out;

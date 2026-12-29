@@ -373,10 +373,26 @@ export function fixedAsGrid(look) {
   };
 }
 
+/**
+ * [hwpx-cowork] 2026-12-29 한 칸만 적은 줄 = 그 줄의 모든 열에 같은 꼴(네 경로 실험 1라운드 — 세 경로의 표 10개가 '머리행 1칸·본문 3칸', '줄마다 1칸·열 너비 7개' 꼴을 내
+ * 막혔다. 모든 줄이 한 칸인 꼴은 전부터 모든 열에 입혔다 — 같은 뜻을 줄마다). 열 수는 두 칸 이상 적은 줄·열 너비·cols 가 말하는 하나의 값이고, 서로 다르면 그대로 두어 아래 검사가 알린다
+ */
+export function evenLook(look) {
+  if (look?.kind !== 'grid' || !look.body?.cells?.length) return look;
+  const rows = [look.body, ...(look.header || []), ...(look.total ? [look.total] : []), ...(look.band?.rows || [])];
+  const counts = new Set([...rows.map((r) => r?.cells?.length || 0), look.col_widths_mm?.length || 0, look.cols || 0].filter((n) => n > 1));
+  if (counts.size !== 1 || !rows.some((r) => r?.cells?.length === 1)) return look;
+  const [L] = counts;
+  const wide = (r) => (r?.cells?.length === 1 ? { ...r, cells: Array.from({ length: L }, () => r.cells[0]) } : r);
+  return { ...look, cols: L, body: wide(look.body), ...(look.header ? { header: look.header.map(wide) } : {}), ...(look.total ? { total: wide(look.total) } : {}), ...(look.band ? { band: { ...look.band, rows: look.band.rows.map(wide) } } : {}),
+    ...(look.bottom_lines?.length === 1 ? { bottom_lines: Array.from({ length: L }, () => look.bottom_lines[0]) } : {}) };
+}
+
 export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel, totalRow, merges: given = [], keepGrid = false } = {}) {
   // [hwpx-cowork] 2026-12-11 오류 자리: 받은 값·꼴의 크기·어느 병합 범위인지
   if (!look || typeof look !== 'object') fail('TABLE_LOOK', `표 꼴(look)이 없습니다(받은 ${look === undefined ? '없음' : quote(JSON.stringify(look))})`);
   if (keepGrid && look.kind === 'fixed' && (look.rows !== nRows || look.cols !== nCols) && look.cells?.length) look = fixedAsGrid(look);
+  look = evenLook(look);
   if (!['fixed', 'grid'].includes(look.kind)) fail('TABLE_LOOK', `표 꼴의 kind는 fixed 또는 grid입니다(받은 kind ${look.kind === undefined ? '없음' : quote(String(look.kind))})`);
   // [hwpx-cowork] 2026-12-04 좌표 배열을 만들기 전에 v3 표의 지원 크기와 꼴의 행·열 수를 검사한다.
   if (!Number.isInteger(nRows) || !Number.isInteger(nCols) || nRows < 1 || nCols < 1 || nRows > 1000 || nCols > 60) fail('TABLE_LOOK', `표 꼴은 1~1000행, 1~60열에서 쓸 수 있습니다(새 표 ${nRows}×${nCols})`);
@@ -408,7 +424,7 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
     if ([look.body, ...head, ...(look.total ? [look.total] : [])].some(row => row.cells?.length !== L) || (look.col_widths_mm && look.col_widths_mm.length !== L)) {
       const rows = [['body', look.body], ...head.map((h, i) => [`header[${i}]`, h]), ...(look.total ? [['total', look.total]] : [])];
       const bad = [...rows.filter(([, row]) => row.cells?.length !== L).map(([n, row]) => `${n} ${row.cells?.length ?? 0}칸`), ...(look.col_widths_mm && look.col_widths_mm.length !== L ? [`col_widths_mm ${look.col_widths_mm.length}개`] : [])];
-      fail('TABLE_LOOK', `자료 표 꼴의 각 행과 너비 배열은 같은 열 수여야 합니다(꼴 ${L}열 — ${someOf(bad, 5)})`);
+      fail('TABLE_LOOK', `자료 표 꼴의 각 행과 너비 배열은 같은 열 수여야 합니다(한 칸만 적은 줄은 모든 열에 같은 꼴) — 꼴 ${L}열, ${someOf(bad, 5)}`);
     }
     const total = nRows > hr && (totalRow ?? totalLabel(lastLabel)) ? look.total : null;
     // [hwpx-cowork] 2026-12-15 본문 줄 묶음(band — extractTableLook): 본문 줄 r 은 묶음의 (r − 머리행 수) % k 번째 줄 꼴
@@ -425,8 +441,12 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
     // 선·배경·여백·칸 글 모양은 열 대응(colMap)으로 그대로 입힌다
     const sameShape = !keepGrid || L === nCols;
     if (sameShape) for (let r = 0; r < nRows; r++) { const h = regionOf(r).height; if (h) heights.push({ rows: [r], height_mm: h }); }
+    // [hwpx-cowork] 2026-12-29 한 칸 꼴(모든 열에 같은 꼴)인데 병합 가운데 하나라도 둘째 열부터 가리키면 그 꼴의 병합은 모두 새 표의 열이다 — 합계 줄 merges:[[0,6]] 이 '꼴 1열'이라
+    // 막혔다(네 경로 실험 2라운드). 모두 첫 열만 가리키면 예전처럼 그 열(= 모든 열)에. 꼴을 새 표 열 수로 넓히지는 않는다: 있는 표에 입힐 때 줄 높이가 바뀌고 끝 줄 아랫선이 첫 열에만 들었다(독립 검증)
+    const ownCols = L === 1 && [...(look.header_merges || []), ...(look.band?.merges || [])].map((s) => rangeOf(s)[3]).concat((look.total?.merges || []).map((m) => m[1])).some((b) => b > 0);
     const project = (r0, a, r1, b) => {
-      if (a > b || b >= L || r0 > r1) fail('TABLE_LOOK', `예시 표 꼴의 병합 범위가 잘못되었습니다(r${r0}c${a}:r${r1}c${b} — 꼴 ${L}열, 0부터)`);
+      if (a > b || b >= (ownCols ? nCols : L) || r0 > r1) fail('TABLE_LOOK', `예시 표 꼴의 병합 범위가 잘못되었습니다(r${r0}c${a}:r${r1}c${b} — ${ownCols ? `새 표 ${nCols}` : `꼴 ${L}`}열, 0부터)`);
+      if (ownCols) { if (r0 !== r1 || a !== b) merges.push(`r${r0}c${a}:r${r1}c${b}`); return; }
       const cols = Array.from({ length: nCols }, (_, c) => c).filter((c) => map(c) >= a && map(c) <= b);
       if (cols.length && (r0 !== r1 || cols.length > 1)) merges.push(`r${r0}c${cols[0]}:r${r1}c${cols.at(-1)}`);
     };

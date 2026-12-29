@@ -1273,7 +1273,8 @@ try {
   await A(`/api/docs/${mid}/change-requests/${crMA.cid}/submit`, { method: 'POST', body: { title: '개요 보강' } });
   const crMB = (await putDraft(B, mid, await makeHead(B, mid, (d) => replaceIn(d, 's0/p5', '1억 원', '1억 5천만 원')))).cr;
   const docsMcp = await mcp(srv.base, TB, 'list_documents', {});
-  ok(!docsMcp.isError && eq(docsMcp.json.find((x) => x.id === mid)?.crs, { draft: 1, open: 1 }), `list_documents(MCP): crs ${JSON.stringify(docsMcp.json?.find((x) => x.id === mid)?.crs)}`);
+  // 2026-12-28 AI 의 문서 찾기는 찾는 데 쓰는 네 칸만(변경 요청 수는 list_change_requests 로) — 웹 목록은 아래 REST 그대로
+  ok(!docsMcp.isError && eq(Object.keys(docsMcp.json.documents.find((x) => x.id === mid) || {}), ['id', 'title', 'updatedAt', 'canEdit']), `list_documents(MCP): ${JSON.stringify(docsMcp.json.documents?.find((x) => x.id === mid))}`);
   ok(eq((await A('/api/docs')).find((x) => x.id === mid)?.crs, { draft: 1, open: 1 }) && eq((await A(`/api/docs/${mid}`)).crs, { draft: 1, open: 1 }), 'REST 문서 목록·문서 하나: crs { draft: 1, open: 1 }');
 
   const lcr = await mcp(srv.base, TB, 'list_change_requests', { doc_id: mid });

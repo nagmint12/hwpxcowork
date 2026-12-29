@@ -14,6 +14,8 @@ import { connectDebugTransport, debugRecord, debugError } from './ai-debug.js';
 import { compactToolSchema } from './tool-schema.js';
 import { registerTaskTools, keepsTool, taskInstructions } from './mcp2.js';
 import { toolErrorCode } from './telemetry.js';
+import { resultSizeMeta } from './client-limits.js';
+import { startToolProgress } from './tool-progress.js';
 
 export const AGENT_NAMES = { 'claude-ai': 'Claude', 'claude': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude', 'chatgpt': 'ChatGPT', 'openai-mcp': 'ChatGPT', 'cursor': 'Cursor', 'codex': 'Codex', 'gemini-cli': 'Gemini', 'gemini': 'Gemini', 'antigravity': 'Antigravity', 'agy': 'Antigravity' };
 
@@ -71,12 +73,15 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
     if (!keepsTool(name, toolset)) return undefined;   // 도구 범위 core 면 보조 도구 일부를 싣지 않는다
     const readOnly = /^(list_|read_|search_|get_)/.test(name);
     const destructive = /^(delete_|update_)/.test(name);
-    return registerBase(name, { ...config, annotations: {
+    // [hwpx-cowork] 2026-12-28 Claude Code 가 결과 글을 파일로 돌리는 문턱(표시 없으면 50,000자)을 서버 응답 한도와 같게 — 한도 안에서 준 글은 그대로 모델에 닿는다
+    // (server/client-limits.js · 값은 이 연결이 만들어질 때의 관리 화면 'AI 응답 크기'). 다른 클라이언트는 모르는 _meta 를 무시한다
+    return registerBase(name, { ...config, _meta: { ...resultSizeMeta(service.mcpLimit?.()), ...config._meta }, annotations: {
       readOnlyHint: readOnly, destructiveHint: destructive,
       idempotentHint: readOnly, openWorldHint: false, ...config.annotations,
     } }, (args, extra) => trackOperation(async () => {
       // 텔레메트리(server/telemetry.js — 기본 끔): 모든 도구 호출을 접근 거절·오류까지 구간 하나로(finally)
       const t0 = Date.now(); let result; let thrown = null;
+      const progressDone = startToolProgress(extra, name);   // [hwpx-cowork] 2026-12-28 오래 걸리는 호출은 20초마다 '처리 중'을 알린다(server/tool-progress.js)
       try {
         // 문서함 접근 문(docs/LIBRARY_SPEC.md): 볼 수 없는 문서는 없는 것처럼
         if (args?.doc_id != null) {
@@ -87,7 +92,7 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
         result = await handler(args, extra);
         note(name, args, result, Date.now() - started);
         return result;
-      } catch (e) { thrown = e; throw e; } finally { trace(name, args, result, thrown, t0); }
+      } catch (e) { thrown = e; throw e; } finally { progressDone(); trace(name, args, result, thrown, t0); }
     }));
   };
   // AI 작업 진행 기록(server/activity.js): 도구 호출 하나를 그 요청의 기록에 남겨 편집기가 '지금 무슨 일을 하는지' 실시간으로 보이게 한다.
@@ -146,8 +151,11 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
   };
   const expectedAttempt = z.number().int().min(1).optional().describe('task 의 attempt. 다시 요청한 뒤 옛 실행 결과가 섞이지 않도록 같은 시도인지 검사');
 
-  register('list_documents', { title: '문서 목록', description: '서버에 올라온 HWPX 문서 목록(id, 제목, 버전, 제안 수, 대기 요청 수, 진행 중인 변경 요청 수 crs: { draft 수정 중, open 검토 중 }, 문서 설정 settings(editMode realtime 실시간 수정/review 승인 후 반영 …), canEdit = 이 사용자의 수정 권한)', inputSchema: {} },
-    wrap(async () => text(await service.listDocuments(user))));
+  // [hwpx-cowork] 2026-12-28 문서 찾기(사용자 지시 '절대 전체 목록을 보내는 일은 없어야 한다'): 10-22 부터 웹 문서함의 목록(문서마다 23칸)을 개수 제한 없이 그대로 보내
+  // 문서 835건에 713,722자가 됐다. 이제 제목으로 찾고 한 번에 20건·네 칸까지만 준다 — 더 받는 길(개수·쪽 넘김 인자)은 두지 않는다(service.findDocuments)
+  register('list_documents', { title: '문서 찾기', description: '제목(파일 이름)으로 HWPX 문서를 찾는다. query 의 낱말이 모두 든 문서를 최근 고친 차례로 20건까지 준다(띄어쓰기·대소문자는 가리지 않는다. query 를 빼면 최근 고친 20건). id = 다른 도구의 doc_id, canEdit = 이 사용자의 수정 권한, total = 조건에 맞는 문서 수. 찾는 문서가 보이지 않으면 query 를 제목의 다른 낱말로 바꿔 다시 찾는다',
+    inputSchema: { query: z.string().max(200).optional().describe("찾을 제목의 낱말 — 예: '업무계획 2027'") } },
+    wrap(async ({ query }) => text(await service.findDocuments(user, { query }))));
 
   register('create_document', {
     title: '새 한글 문서 만들기',
@@ -288,7 +296,7 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
   }, wrap(async ({ doc_id, request_id, expected_attempt, question, options }) =>
     text(await service.askRequest(doc_id, request_id, { question, options }, actor(expected_attempt), agent()))));
 
-  registerTaskTools({ register, service, user, wrap, text, actor, agent, sessionId });
+  registerTaskTools({ register, service, user, wrap, text, actor, agent, sessionId, agentName });
   // 도구 목록의 입력 스키마에서 'null 허용' 가지·값 범위를 빼 싣는다(받는 쪽 zod 검사는 그대로 — server/tool-schema.js).
   // SDK 가 만든 목록 처리기를 감싼다(없으면 손대지 않는다 — 목록은 SDK 기본 꼴로 나간다)
   const listTools = server.server._requestHandlers?.get('tools/list');

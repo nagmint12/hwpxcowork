@@ -14,6 +14,8 @@ export const WORKER_PACKAGE_FILES = Object.freeze([
   'engine/table.js',   // engine/table-edit.js 가 불러온다(2026-12-21 칸 글의 뜻 한 곳 cellParagraphs — table.js 는 xmlscan 만 불러온다)
   'server/editor-instructions.js', 'server/tool-schema.js', 'server/edit-usage.js', 'server/codex-model-selection.js', 'server/ai-debug.js', 'server/desktop-pipe.js',
   'server/office-agent-prompt.js',   // office(GenOffice) 요청의 모델 지침·첫 입력(codex-ai·claude-cli-ai 가 불러온다 — 2026-12-01)
+  'server/provider-error.js', 'server/memotext.js',   // AI 회사가 보낸 오류 원문(ai·api-*-agent·CLI 실행기·worker 가 불러온다 — 2026-12-29)
+  'server/client-limits.js',   // 실행기 CLI·브리지가 함께 쓰는 한도 값(bridge·codex-ai·claude-cli-ai·google-cli-ai 가 불러온다 — 2026-12-28)
   'server/api-messages-stream.js', 'server/runner-web-file.js', 'server/file-types.js', 'server/file-names.js', 'server/word-doc.js', 'server/work-file-download.js', 'server/webhook-http.js', 'server/archive.js', 'server/web-page-links.js',   // Claude Messages API 스트리밍 응답 조립(ai.js 가 불러온다 — 2026-12-01)
   'scripts/codex-agent.mjs', 'scripts/ai-debug.mjs', 'agent/.claude/ai-debug-hook.mjs',
 ]);

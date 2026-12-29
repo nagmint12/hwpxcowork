@@ -14,6 +14,8 @@ import { BoundedMemo, docContentKey, CONTENT_MEMO_OFF } from '../content-key.js'
 import { shareDocSync, cloneContainerShared, zipImage } from '../doc-share.js';   // [hwpx-cowork] 2026-12-21 E-perf C5·C6 — 예시 사본을 다시 읽지 않고 · 조각을 ZIP 없이
 import { agencySlotMarkerName as slotName, fillAgencyFieldSlots, planAgencyFieldFill } from './field-slots.js';
 import { isFillOp } from './fill-ops.js';   // [hwpx-cowork] 2026-12-11 fill 의 op 항목(engine/agency/fill-ops.js — 글 바꾸기 앞에 따로 반영)
+import { charOps } from '../diff.js';
+import { setCharShapes } from '../formatting.js';
 
 // 오류 끝에 붙이는 꼴(v3 insert_document — server/mcp2/ops.js INSERT_DOCUMENT_V3.sig 와 같은 인자)
 const SIG = " — 꼴: {op:'insert_document', after, attachment_id, resource?, from?, to?}(from·to = 원본의 본문 문단 주소, from 이 앞)";
@@ -355,6 +357,30 @@ export function baseCharPr(doc, chars) {
   const boldN = ids.filter(([id]) => shape(id).bold).reduce((s, [, n]) => s + n, 0);
   const pool = boldN > 0 && boldN < total && boldN / total <= 0.85 ? ids.filter(([id]) => !shape(id).bold) : ids;
   return most(pool, ([, n]) => n)[0];
+}
+
+/**
+ * [hwpx-cowork] 2026-12-29 예시 문단을 통째로 새 글로 바꾸는 fill 의 replace(op) 앞에서 그 문단의 글자 모양을 바탕 모양 하나로 고른다. {find, with} 꼴은 12-07 부터 '모양이 섞인
+ * 구간의 새 글은 바탕 모양 하나로'(applyFill)인데 op 꼴(12-11)은 보통 바꾸기의 셈(engine/format-projection.js — 옛 글과 맞은 글자·바뀐 자리의 모양을 잇는다)이라, 예시와 전혀 다른
+ * 글을 넣으면 예시의 굵은 자리가 새 글에 흩어졌고 runs 로 굵은 자리를 정확히 줘도 나머지 조각에 남았다(네 경로 실험 1라운드 — Codex 상자 2개·Antigravity 상자 4개).
+ * 문장을 조금 고친 바꾸기는 그대로 둔다 — 실제 채우기 85건에서 같은 글자의 몫은 새로 쓴 글 30% 미만, 고친 글 70% 이상이고 그 사이는 없었다. 낱말이 끊기지 않는 같은
+ * 앞머리(글머리 기호)·꼬리는 제 모양을 지킨다. 고르게 했으면 true
+ */
+const SAME_SHARE = 0.4;
+export function settleRewrite(doc, ref, text) {
+  const fc = Section.visibleChars(doc.resolve(ref).p, 'final'); const old = fc.map((c) => c.ch); const neu = Array.from(String(text ?? ''));
+  const ink = (list) => list.filter((ch) => ch.trim()).length;
+  if (!ink(neu) || new Set(fc.filter((c) => c.ch.trim()).map((c) => String(c.run?.charPr ?? '0'))).size < 2) return false;
+  const gone = new Set(); for (const op of charOps(old.join(''), neu.join(''))) for (let i = op.start; i < op.end; i++) gone.add(i);
+  if (ink(old.filter((_, i) => !gone.has(i))) / Math.max(ink(old), ink(neu)) >= SAME_SHARE) return false;
+  const base = baseCharPr(doc, fc); if (base == null) return false;
+  const word = (ch) => ch != null && /[\p{L}\p{N}]/u.test(ch); const cut = (list, i) => word(list[i - 1]) && word(list[i]);   // 낱말 가운데인가
+  let a = 0; while (a < old.length && a < neu.length && old[a] === neu[a]) a++;
+  while (a && (cut(old, a) || cut(neu, a))) a--;
+  let z = 0; while (z < old.length - a && z < neu.length - a && old[old.length - 1 - z] === neu[neu.length - 1 - z]) z++;
+  while (z && (cut(old, old.length - z) || cut(neu, neu.length - z))) z--;
+  setCharShapes(doc, ref, a, old.length - z, base);
+  return true;
 }
 
 // [hwpx-cowork] 2026-12-03 occurrence는 원본 문서 차례다. 새 글에 같은 단어가 들어가도 다시 세지 않도록 모든 대상부터 고른다.

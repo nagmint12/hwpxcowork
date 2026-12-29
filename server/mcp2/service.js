@@ -51,7 +51,9 @@ import { trailMapper, walkBodyRefs } from '../para-trail.js';   // [hwpx-cowork]
 const ADDRESS_VIEWS = new Set(['text', 'outline', 'tables', 'targets', 'format', 'layout', 'memos', 'figures', 'figure', 'codes', 'pages', 'tighten', 'diagram', 'check', 'fields', 'changes', 'styles', 'frame']);
 import { formatCheckMethods } from '../format-check-service.js';
 import { FORMAT_BUNDLE, EDIT_CALL } from '../format-bundle.js';   // [hwpx-cowork] 2026-12-10 서식 묶음 열쇠는 만들 때 단다   // [hwpx-cowork] 2026-12-10 서식 점검(read(view='check')·영수증 check·done 한 번 되돌림)
-import { DR_ID_RE as DRY_ID_RE, rememberDryRun, lookupDryRun, markDryRunCommitted, applyDryRunPatch, attachDryRunArtifacts, mergeLossText, patchTouches, redoPlan, latestDraftOf } from './dry-run-store.js';   // [hwpx-cowork] 2026-12-10 dry_run 결과 그대로 저장·부분 수정(patch)·사본 미리보기/점검 캐시
+import { DR_ID_RE as DRY_ID_RE, fillDryRunOps, rememberDryRun, lookupDryRun, markDryRunCommitted, applyDryRunPatch, attachDryRunArtifacts, mergeLossText, patchTouches, redoPlan, latestDraftOf } from './dry-run-store.js';   // [hwpx-cowork] 2026-12-10 dry_run 결과 그대로 저장·부분 수정(patch)·사본 미리보기/점검 캐시
+import { editTexts } from './edit-texts.js';   // [hwpx-cowork] 2026-12-28 edit 의 글 칸 texts
+import { dryRunView } from './dry-run-view.js';
 // [hwpx-cowork] 2026-12-19 status 를 받는 read 보기(proposals·requests = 목록 거르기, preview·pages = 'pending' 사본)
 const STATUS_VIEWS = new Set(['proposals', 'requests', 'preview', 'pages']);
 
@@ -60,14 +62,14 @@ const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQ
 const BRIEF_CONTEXT_CHARS = 6000;
 // [hwpx-cowork] 2026-12-11 id 에 HWP·HWPX 첨부 aid 를 주면 그 첨부 문서로 읽는 보기(read — agentRead 의 source)
 // [hwpx-cowork] 2026-12-13 dry_run 사본으로 읽는 보기(read(view, dry_run_id) — 사본 = 이 요청의 대기 제안 + 그 dry_run 의 op 를 모두 반영한 모습)
-const DRY_READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'tables', 'objects', 'map', 'targets', 'format', 'styles', 'page']);
+const DRY_READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'tables', 'objects', 'map', 'targets', 'format', 'styles', 'page', 'numbering']);   // [hwpx-cowork] 2026-12-29 numbering — 저장하기 전에 캡션 번호를 본다(네 경로 실험에서 두 AI 가 이 꼴을 냈다)
 const DRY_HEAD_NOTE = '저장하지 않은 사본에 이 요청의 대기 제안과 그 dry_run 의 op 를 모두 반영한 모습이다. 주소는 사본의 것이라 저장한 문서의 주소와 다를 수 있다 — edit 의 op·patch 는 저장한 문서(dry_run 을 낸 때)의 주소로 쓴다';
 // [hwpx-cowork] 2026-12-14 targets 도(Claude API 실측 mxmr0dg1d2ca47 r3: 예시 첨부의 편집 대상을 보려고 read(view='targets', id=<첨부>) — id 를 조용히 무시하고 빈 문서의 0건을 돌려줬다)
 // [hwpx-cowork] 2026-12-15 figures·figure 도(국토부 실험 — 첨부 글 보기가 그림 원본 읽기를 안내했는데 그 호출이 본 문서를 읽어 '그림이 없습니다'로 두 번 실패했다):
 // read(view='figure', id=<첨부 aid>, at=<그림 주소>) · id='a1:s0/p12#2' 꼴도 받는다
-const ATTACHMENT_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'styles', 'format', 'targets', 'figures', 'figure']);
+const ATTACHMENT_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'styles', 'format', 'targets', 'figures', 'figure', 'numbering']);
 // [hwpx-cowork] 2026-12-11 모르는 view 오류에 싣는 보기 목록 — server/mcp2.js VIEWS 와 같게(그쪽을 고치면 함께)
-const READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'format', 'styles', 'memos', 'proposals', 'changes', 'fields', 'figures', 'figure', 'attachments', 'attachment', 'page', 'guide', 'history', 'requests', 'targets', 'chat', 'codes', 'preview', 'pages', 'images', 'check', 'tighten', 'numbering']);
+const READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'format', 'styles', 'memos', 'proposals', 'changes', 'fields', 'figures', 'figure', 'attachments', 'attachment', 'page', 'guide', 'history', 'requests', 'targets', 'chat', 'codes', 'preview', 'pages', 'images', 'check', 'tighten', 'numbering', 'dry_run']);
 // 완료 막기 안내(agentEdit done — 2026-11-17 REPORT.md 문제 1)
 const BLOCKED_NOTE = '요청을 완료하지 않았습니다(저장은 됐다) — [모두 반영]하면 apply_failed 의 제안이 실패한다. withdraw 로 그 제안을 거두고 고쳐 다시 내거나, 먼저 반영돼야 할 제안이 앞 번호가 되게 다시 낸 뒤 done 을 다시 준다';
 /** pages.apply_failed(반영에서 실패할 제안)를 영수증 맨 위 칸으로도 올린다 — pages 안에 묻혀 모델이 지나치지 않게(2026-11-17 같은 문제). v3 는 _withApplyCheck 가 apply_check 와 함께 한다(2026-11-20 §19) */
@@ -569,6 +571,8 @@ export const agentServiceMethods = {
       if (dryRunId != null && String(dryRunId).trim() !== '' && String(dryRunId) !== String(item)) throw new ServiceError('BAD_ARGS', `id 의 dry_run 번호 ${quote(String(item))} 와 dry_run_id ${quote(String(dryRunId))} 가 다르다 — 읽을 사본 하나를 id 나 dry_run_id 한 곳에 준다`);
       dryRunId = String(item); item = null;
     }
+    // [hwpx-cowork] 2026-12-28 미리 해 본 편집의 op 원문(대화가 요약된 뒤 patch 로 이어 고칠 때 — server/mcp2/dry-run-view.js). id = op 번호
+    if (view === 'dry_run') { this.assertDocRead(id, user); return dryRunView(this, id, { dryRunId, item, cursor, limit, user }); }
     const hasDryRead = dryRunId != null && String(dryRunId).trim() !== '' && !['preview', 'pages', 'check', 'tighten'].includes(view);
     // [hwpx-cowork] 2026-12-14 도식 표 보기(기관 서식 켬)도 dry_run 사본을 읽는다 — 다시 그린 도식 표를 반영 전에 본다
     const dryViews = agencySkillOn() ? [...DRY_READ_VIEWS, 'diagram'] : DRY_READ_VIEWS;
@@ -644,10 +648,11 @@ export const agentServiceMethods = {
     if (view === 'page' && !source && item != null && /^a\d+$/.test(String(item))) {
       const entry = (this._metaView(id)?.attachments || []).find((a) => String(a.aid) === String(item));
       if (!entry) throw new ServiceError('NO_ATTACHMENT', `첨부 ${item} 가 이 문서에 없습니다 — 첨부 목록은 read(view='attachments')`, 404);
-      if (!/\.hwpx?$/i.test(String(entry.name || ''))) throw new ServiceError('BAD_ARGS', `첨부 ${entry.aid} 「${clip(entry.name, 60)}」은 한글 문서(HWP·HWPX)가 아니라 쪽 구성이 없다 — 글은 read(view='attachment', id='${entry.aid}')`);
+      const bundle = /\.skill$/i.test(String(entry.name || ''));   // [hwpx-cowork] 2026-12-29 서식 묶음 = 그 안 예시 문서의 쪽 구성(글·개체 보기와 같은 뜻 — 네 경로 실험에서 거절됐다)
+      if (!bundle && !/\.hwpx?$/i.test(String(entry.name || ''))) throw new ServiceError('BAD_ARGS', `첨부 ${entry.aid} 「${clip(entry.name, 60)}」은 한글 문서(HWP·HWPX)가 아니라 쪽 구성이 없다 — 글은 read(view='attachment', id='${entry.aid}')`);
       this.assertDocRead(id, user);
-      const got = await loadAgencyAttachment(this, id, String(item));
-      return compact({ source: { attachment: entry.aid, name: entry.name, note: '첨부 문서의 쪽 구성(주소는 첨부의 것) — 쪽 수는 이 문서의 것이 아니다' }, ...getPageLayout(got.doc) });
+      const got = bundle ? await this.skillResourceDoc(id, entry.aid) : await loadAgencyAttachment(this, id, String(item));
+      return compact({ source: { attachment: entry.aid, name: entry.name, ...(bundle ? { resource: 'agency/example.hwpx' } : {}), note: '첨부 문서의 쪽 구성(주소는 첨부의 것) — 쪽 수는 이 문서의 것이 아니다' }, ...getPageLayout(got.doc) });
     }
     if (view === 'page' && source?.dry) {
       const entry = lookupDryRun(this, id, source.dry, { by: user?.name ?? null, allowCommitted: true }).entry;
@@ -864,6 +869,7 @@ export const agentServiceMethods = {
     if (view === 'figure') return this.readFigureImage(id, source?.aid ? at : item, { source: source?.aid ? source : null });
     // [hwpx-cowork] 2026-12-04 쪽 그림(server/mcp2/preview.js) — 반영된(또는 status='pending' · dry_run_id 면 사본에 반영해 본) 쪽을 편집기 엔진으로 그린 PNG
     // [hwpx-cowork] 2026-12-14 여러 쪽(id = 쪽 범위·'flagged'·'changed', at = 주소 목록·범위) · 모아 보기(기본)·자세히 보기(detail) · 한 호출 크기 예산과 남은 쪽 — session 은 'changed' 의 열쇠
+    // 첨부의 쪽은 id='a1'·'a1:3-5'(2026-12-29 — preview.js attachmentPages)
     if (view === 'preview') return readPreview(this, id, { at, item, status, detail, dryRunId, user, session });
     // [hwpx-cowork] 2026-12-14 쪽 사실표(server/mcp2/page-facts.js) — 그림 없이 쪽마다 채움·첫·끝 문단·개체 수와 ⚠(본문 폭 넘침·짧은 마지막 줄·아래가 빈 쪽·차례 쪽 번호)
     if (view === 'pages') return readPageFacts(this, id, { at, item, status, dryRunId, user });
@@ -939,7 +945,8 @@ export const agentServiceMethods = {
     }
     // [hwpx-cowork] 2026-12-04 조판 부호(§31 — engine/codes.js): '[부호 주소] 이름(값) @글자 자리' 줄들. code op 의 update·delete 가 이 주소를 쓴다
     // [hwpx-cowork] 2026-12-21 표·그림 번호 점검(engine/numbering-check.js — 사용자 지시: 그림을 담은 표를 '그림'이라 부르는 문서 등, 차례를 만들기 전에 번호 종류·캡션을 확인)
-    if (view === 'numbering') return this._read(id, async () => { const { doc } = await this._loadView(id); return { text: numberingText(numberingFacts(doc)) }; });
+    // [hwpx-cowork] 2026-12-29 dry_run 사본·첨부 문서의 번호도(예전: 사본은 거절, 첨부 id 는 조용히 무시하고 지금 문서의 답을 줬다)
+    if (view === 'numbering') return this._read(id, async () => { const doc = source ? source.doc : (await this._loadView(id)).doc; return { text: `${sourceHead}${numberingText(numberingFacts(doc))}` }; });
     if (view === 'codes') {
       return this._read(id, async () => {
         // [hwpx-cowork] 2026-12-04 칸 좌표도 공개 read 꼴 그대로 해석한다. 범위가 잘못돼도 문서 전체로 넓히지 않는다.
@@ -1170,7 +1177,8 @@ export const agentServiceMethods = {
     let pre = null;
     try {
       const ops = input?.ops;
-      if (agencySkillOn() && !input?._preStyles && input?.dryRunId == null && Array.isArray(ops) && ops.length > 1) {
+      const box = editTexts(input?.texts); const textsOk = !Array.isArray(ops) || !box.check(box.fill(ops)).length;   // 2026-12-28 글 번호가 어긋난 호출은 아무것도 반영하지 않는다
+      if (textsOk && agencySkillOn() && !input?._preStyles && input?.dryRunId == null && Array.isArray(ops) && ops.length > 1) {
         const k = ops.findIndex((o) => o && o.op === 'styles' && o.import && o.apply_now === true && !o.define && !o.update);
         const wanted = new Set();
         if (k >= 0) for (const o of ops) { if (!o || o.op !== 'insert') continue; if (typeof o.style === 'string') wanted.add(o.style); for (const q of Array.isArray(o.paragraphs) ? o.paragraphs : []) if (q && typeof q.style === 'string') wanted.add(q.style); }
@@ -1245,7 +1253,18 @@ export const agentServiceMethods = {
       note: { op: hits[0], note: `ops[${hits.join(']·ops[')}] insert_document: attachment_id:'template' = 이 문서의 빈 서식(스타일·쪽 설정만 든 빈 문서)을 첨부 ${aid} 로 붙여 원본으로 썼다 — fill 의 주소는 그 빈 서식의 것(s0/p0 = 구역 정의 문단)` } };
   },
 
-  async _agentEditCore(id, { ops, dryRunId = null, patch = null, rid = null, dryRun = false, done = null, session = null, bundle = null, _fromSkillEdit = false, _preStyles = false, _trailKey = null, _t0 = null } = {}, user, agent) {
+  /** [hwpx-cowork] 2026-12-29 첨부한 한글 문서(HWP 는 올릴 때 바꿔 둔 HWPX) 또는 기관 서식 묶음의 예시 → { doc, entry, label }. 쪽 보기(preview·pages)와 그림 목록(images)이 쓴다 */
+  async _attachedHangul(id, aid, user = null) {
+    if (user) this.assertDocRead(id, user);
+    const entry = (this._metaView(id)?.attachments || []).find((a) => String(a.aid).toLowerCase() === String(aid).toLowerCase());
+    if (!entry) throw new ServiceError('NO_ATTACHMENT', `첨부 ${aid} 가 이 문서에 없습니다 — 첨부 목록은 read(view='attachments')`, 404);
+    const name = `첨부 ${entry.aid} 「${clip(entry.name, 60)}」`;
+    if (/\.skill$/i.test(entry.name || '')) return { doc: (await this.skillResourceDoc(id, entry.aid)).doc, entry, label: `${name} 묶음의 예시 문서` };
+    if (!/\.hwpx?$/i.test(entry.name || '')) throw new ServiceError('BAD_ARGS', `${name}은 한글 문서(HWP·HWPX)가 아니라 쪽이 없다 — 내용은 read(view='attachment', id='${entry.aid}')`);
+    return { doc: (await loadAgencyAttachment(this, id, entry.aid)).doc, entry, label: name };
+  },
+
+  async _agentEditCore(id, { ops, texts = null, dryRunId = null, patch = null, rid = null, dryRun = false, done = null, session = null, bundle = null, _fromSkillEdit = false, _preStyles = false, _trailKey = null, _t0 = null } = {}, user, agent) {
     // [hwpx-cowork] 2026-12-10 dry_run 결과 기억·그대로 저장·부분 수정(patch):
     // 최상위 호출에서 dry_run_id(+ patch)를 풀어 ops 를 준비하고, dry_run 이나 저장 전 실패 때는 dry_run_id 를 영수증에 싣는다.
     let sourceDryEntry = null; let committedRedo = null;
@@ -1259,6 +1278,9 @@ export const agentServiceMethods = {
     const hasOps = ops !== undefined;
     const hasDryId = dryRunId != null && String(dryRunId).trim() !== '';
     const hasPatch = patch !== undefined && patch !== null;
+    // [hwpx-cowork] 2026-12-28 글 칸 texts(server/mcp2/edit-texts.js): patch 는 합치기 전에, 합친 ops 는 아래에서 한 번 더 푼다(앞 호출에서 번호가 비어 남은 {t:n} 도 이번 texts 로 채워진다)
+    const textBox = editTexts(texts); let textErrors = [];
+    if (hasPatch) patch = textBox.fillPatch(patch);
     // [hwpx-cowork] 2026-12-11 오류 자리: patch 가 op 를 더하거나 뺐으면 failed 의 ops 번호는 patch 를 적용한 뒤의 차례다(원래 dry_run 의 번호가 아니다)
     let renumbered = false;
     let mergeLoss = [];   // [hwpx-cowork] 2026-12-11 레인 W: patch 의 merge 가 통째로 바꾼 객체 키(dry-run-store.js applyDryRunPatch 의 lost)
@@ -1272,7 +1294,7 @@ export const agentServiceMethods = {
     // [hwpx-cowork] 2026-12-13 ops 없이 done 만(빈 ops·ops 생략) = 쓰기 없이 완료 — finish(summary) 와 같은 길(실험 5건 e2-cc·e5-cx·e5-cc·e3pdf-cx·e3pdf-cc:
     // 완료를 한 번 미룬 영수증의 '같은 done 을 다시 주면 완료'를 보고 edit({done}) 만 다시 냈다가 'ops 가 비었습니다'를 받고 finish 를 따로 불렀다).
     // 이미 저장한 dry_run_id 에 done 만 다시 준 것(patch 없이)도 같은 뜻이다 — 아래 COMMITTED 갈래
-    const doneOnly = !_fromSkillEdit && !dryRun && !hasPatch && done != null && String(done).trim() !== '' && rid != null && (!hasOps || (Array.isArray(ops) && !ops.length));
+    const doneOnly = !_fromSkillEdit && !dryRun && !hasPatch && !textBox.given && done != null && String(done).trim() !== '' && rid != null && (!hasOps || (Array.isArray(ops) && !ops.length));
     const finishInstead = async (why) => ({ ...(await this.agentFinish(id, rid, { summary: String(done), session }, user, agent)), done_note: why });
     if (doneOnly && !hasDryId) return finishInstead('ops 가 없어 done 을 finish(summary) 로 받았습니다');
     if (!_fromSkillEdit) {
@@ -1332,6 +1354,10 @@ export const agentServiceMethods = {
       }
     }
 
+    if (!_fromSkillEdit && Array.isArray(ops)) {
+      ops = textBox.fill(ops); textErrors = textBox.check(ops);
+      if (sourceDryEntry && !hasPatch && textBox.given) fillDryRunOps(this, sourceDryEntry.id, ops);   // 채운 글을 기억에도 — 뒤의 patch 가 이 번호에서 이어진다
+    }
     // [hwpx-cowork] 2026-12-25(2) 저장해 둔 dry_run 을 patch 로 고치며 넣은 insert_document {attachment_id:'template'} 도 같은 길로 푼다 — agentEdit 의 풀기(_templateSources)는 직접 낸 ops 만 본다.
     // 2차 운영 실험 E4 두 건: 구역 나눔 거절 글을 보고 patch 의 set 으로 이 op 를 냈다가 NO_ATTACHMENT 를 받았다(Claude Code 는 빈 서식을 받아 올려 풀었고, 서버 AI 는 ops 전체를 다시 냈다).
     // patch 가 어떤 꼴(set·add·merge)이었든 다 합친 ops 를 본다. 고친 ops 가 새 dry_run 에 기억되므로 뒤 호출은 첨부 번호를 그대로 쓴다
@@ -1350,6 +1376,7 @@ export const agentServiceMethods = {
     // [hwpx-cowork] 2026-12-09 같은 꼴 설명(' — 꼴: …', op 마다 수백~1천 자)은 한 응답에 한 번만 싣는다 — 운영 실측: 같은 오류 3건에 꼴 설명이 세 번 실려 응답이 3천 자였다
     const withLoss = (errors) => (mergeLoss.length && !renumbered ? errors.map((e) => { const l = mergeLoss.filter((x) => x.op === e.index); return l.length ? { ...e, error: `${e.error} (${l.map(mergeLossText).join(' · ')})` } : e; }) : errors);
     const nothing = (errors) => rawNothing(withLoss(errors), { drId: issueDryRunId() });
+    if (textErrors.length) return nothing(textErrors);
     // 빈 ops(2026-11-17 작업 Q — REPORT-G3.md: Z01 의 첫 edit 가 쪽 수만 보려는 ops:[] dry_run 이라 꼴 오류로 응답 한 번을 버렸다):
     // dry_run 이면 쪽 수 어림만(지금 문서·이 요청의 대기 제안을 모두 반영하면), 아니면 오류
     if (Array.isArray(ops) && !ops.length) {

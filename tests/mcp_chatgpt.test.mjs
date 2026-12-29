@@ -43,7 +43,7 @@ test('ChatGPT 표준 HTTP MCP: 도구 탐색 → 대기 작업 → 제안·완�
     assert.equal(tools.find((t) => t.name === 'edit').annotations.readOnlyHint, false);
     assert.equal(tools.find((t) => t.name === 'edit').annotations.destructiveHint, false);
     const call = (name, args = {}) => client.callTool({ name, arguments: args });
-    const docs = json(await call('list_documents'));
+    const docs = json(await call('list_documents')).documents;
     assert.ok(docs.some((d) => d.id === doc.id));
     const pending = (await api(`/api/docs/${doc.id}/requests`, { method: 'POST', body: {
       kind: 'suggest', route: 'auto', target: { ref: 's0/p0' },

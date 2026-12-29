@@ -35,8 +35,12 @@ test('학습 문서에서 되읽기 · 첨부 번호의 쪽 그림', { timeout: 
   assert.match((await read(d.id, { view: 'frame' })).text, new RegExp(`첨부 ${s2.skills[0].file.aid}\\)`)); assert.notEqual(s2.skills[0].file.aid, 'a1');
   assert.match((await read(d.id, { view: 'skill_eval' })).text, /엔진 평가 — 「가상A 서식」/);
   // 쪽 그림에 첨부 번호
-  const p = await read(d.id, { view: 'preview', id: 'a1' }); assert.match(p.text, /a1 는 첨부 번호입니다/); assert.match(p.text, /view='frame', id='a1'/); assert.match((await read(d.id, { view: 'pages', id: 'a1' })).text, /첨부 번호입니다/);
+  // 2026-12-29 부터 첨부(묶음이면 그 예시 문서)의 쪽을 그린다. 다른 쪽 번호와 섞어 준 것만 안내
+  const p = await read(d.id, { view: 'preview', id: 'a1' }); assert.equal(p.bad, false, p.text); assert.match(p.text, /첨부 a1 「[^」]+」 묶음의 예시 문서의 쪽/); assert.match((await read(d.id, { view: 'pages', id: 'a1' })).text, /쪽 사실표 · 문서 \d+쪽 · 첨부 a1/); const mix = await read(d.id, { view: 'preview', id: '2,a1' }); assert.match(mix.text, /a1 는 첨부 번호입니다/); assert.match(mix.text, /view='frame', id='a1'/);
   assert.match((await read(d.id, { view: 'preview', id: '가' })).text, /읽지 못했습니다/);
+  // [hwpx-cowork] 2026-12-29 묶음의 쪽 구성·번호 점검도 그 안 예시 문서로(네 경로 실험 — read(view='page', id=<.skill>) 이 거절됐고 numbering 은 id 를 무시했다)
+  const lay = await read(d.id, { view: 'page', id: 'a1' }); assert.equal(lay.bad, false, lay.text); assert.match(lay.text, /"attachment":"a1"/); assert.match(lay.text, /"resource":"agency\/example\.hwpx"/); assert.match(lay.text, /"sections":/);
+  const num = await read(d.id, { view: 'numbering', id: 'a1' }); assert.equal(num.bad, false, num.text); assert.match(num.text, /^첨부 a1 「[^」]+」/); assert.match(num.text, /번호 점검 — 표 \d+/); assert.doesNotMatch((await read(d.id, { view: 'numbering' })).text, /첨부 a1/);
   // 안내한 길이 실제로 읽힌다
   for (const a of [{ view: 'text', id: 'a1' }, { view: 'text', id: 'a1', resource: 'agency/example.hwpx' }, { view: 'frame', id: 'a1' }]) assert.doesNotMatch((await read(d.id, a)).text, /오류\(/, JSON.stringify(a));
   // 표준서식을 지정하면 지정이 먼저 — 배운 서식으로 넘어가지 않는다
@@ -51,5 +55,5 @@ test('PPT 장 그림의 오류 글에는 HWPX 첨부 안내를 싣지 않는다 
   const srv = await startServer({ ai: 'mock', config: { experiments: { agencySkill: false } } }); const m = await connectV3(srv, 'a'); const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'learned-off-'));
   t.after(async () => { await m.close(); await srv.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
   const f = path.join(tmp, 'a.hwpx'); fs.writeFileSync(f, makeAgency('A').bytes); const d = await uploadDoc(srv.base, srv.tokens.a, f);
-  const r = textOf(await m.call('read', { doc_id: d.id, view: 'preview', id: 'a1' }).catch((e) => String(e.message || e))); assert.match(r, /첨부 번호입니다/); assert.doesNotMatch(r, /view='frame'|\.skill/);
+  const r = textOf(await m.call('read', { doc_id: d.id, view: 'preview', id: '2,a1' }).catch((e) => String(e.message || e))); assert.match(r, /첨부 번호입니다/); assert.doesNotMatch(r, /view='frame'|\.skill/);
 });

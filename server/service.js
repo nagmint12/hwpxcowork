@@ -78,8 +78,11 @@ import { trailRemap } from './para-trail.js';
 import { collabSafetyMethods, BASE_TEXT_MAX } from './collab-safety.js';   // [hwpx-cowork] 2026-12-16 반영 때 사람 글 지키기·새 문단으로 넣기   // [hwpx-cowork] 2026-12-16 문단 변화 이력 체크포인트(AI 가 읽은 판의 주소 → 지금 주소)
 import { contentMarkdown as contentMarkdownForWorkspace, documentEditHash } from './document-edit.js';
 import { withAiDebug, debugRecord, debugError, debugServiceState } from './ai-debug.js';
+import { cleanSource, withSource } from './provider-error.js';   // 2026-12-29 AI 회사가 보낸 오류 원문(errorSource — 지시를 볼 수 있는 사람에게만)
 import { VersionedPayloads, PAYLOAD_CACHE_ON, contentTag } from './json-compress.js';
 
+/** 실패한 요청에 AI 회사가 보낸 원문을 둔다(없으면 앞 것을 지운다) — 보이는 자리는 _reqView */
+const keepSource = (r, source) => { const clean = cleanSource(source); if (clean) r.errorSource = clean; else delete r.errorSource; };
 // 외부 JSON/HTTP에서 만들 수 없는 서버 API 실행 표식. 서버 AI 선점의 run과 함께 검사한다.
 import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQuestionUsage } from './request-question.js';
 import { hwpxRequestEnd } from './telemetry.js';
@@ -690,6 +693,12 @@ function normNoteLines(v, code) {
 
 /** [2026-12-14] 체험 공유 키의 주인이 관리자인가 — 사용자 목록이 없는 단위 시험 설정은 묻지 않는다(server/personal-ai.js localAllowed 와 같은 관례) */
 export const adminSharer = (cfg, name) => !Array.isArray(cfg?.users) || cfg.users.some((u) => u.name === name && u.role === 'admin');
+
+/** AI 가 문서를 찾을 때 한 번에 받는 문서 수(findDocuments) — 늘리는 인자를 두지 않는다(2026-12-28 사용자 지시 '전체 목록을 보내지 않는다') */
+export const FIND_DOCS_MAX = 20;
+// 제목은 웹에서 만들면 100자까지지만 올린 파일의 이름은 훨씬 길 수 있다 — 응답이 제목 길이로 커지지 않게 자른다(찾기는 온전한 제목으로, 문서는 id 로 가리킨다)
+const FIND_TITLE_MAX = 120;
+const findTitle = (s) => { const chars = [...String(s ?? '')]; return chars.length > FIND_TITLE_MAX ? `${chars.slice(0, FIND_TITLE_MAX).join('')}…` : chars.join(''); };
 
 export class Service {
   constructor({ store, hub, config, ai }) {
@@ -2576,7 +2585,31 @@ export class Service {
 
   // ───────── 문서 ─────────
 
-  /** GET /api/docs·MCP list_documents — user = 부른 사람(그 사람이 볼 수 있는 문서만, canEdit·canConfigure 도 그 사람 기준). user 없음 = 안쪽 호출(전부) */
+  /**
+   * [hwpx-cowork] 2026-12-28 AI 가 문서를 찾는 길(MCP list_documents) — 웹 문서함의 목록(listDocuments)과 따로 둔다: 그쪽에 칸이 늘어도 여기는 커지지 않는다.
+   * 사용자 지시 '절대 전체 목록을 보내는 일은 없어야 한다' — 몇 건이 맞든 FIND_DOCS_MAX 건·네 칸까지만 준다. 보이는 문서의 조건은 listDocuments 와 같다(볼 수 없는 문서는 없는 것처럼).
+   */
+  async findDocuments(user, { query = null } = {}) {
+    if (this.local) await this.local.scan();
+    // 낱말마다 제목·파일 이름에 있는지 — 띄어쓰기·대소문자·글자 꼴(NFC·전각)을 가리지 않는다('업무 계획' ↔ '업무계획')
+    const flat = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+    const asked = String(query ?? '').trim(); const words = asked.split(/\s+/).map(flat).filter(Boolean); const whole = flat(asked);
+    const rows = []; let visible = 0;
+    const see = (m) => {
+      visible++;
+      const title = flat(m.title); const hay = `${title}\n${flat(m.fileName)}`;
+      if (words.every((w) => hay.includes(w))) rows.push({ m, exact: whole !== '' && title === whole, at: Date.parse(m.updatedAt || '') || 0 });
+    };
+    for (const m of this._metaViews()) if (!legacyTutorialTemplate(m, this.library) && this._listed(m) && this.library.canReadDoc(user, m)) see(m);
+    for (const m of this.local?.pseudoMetas() || []) if (this.library.canReadDoc(user, m)) see(this._norm(m));   // PC 폴더의 아직 열지 않은 파일
+    rows.sort((a, b) => Number(b.exact) - Number(a.exact) || b.at - a.at);
+    const documents = rows.slice(0, FIND_DOCS_MAX).map(({ m }) => { const s = this._summary(m, user); return { id: s.id, title: findTitle(s.title), updatedAt: s.updatedAt, canEdit: s.canEdit }; });
+    const note = !rows.length ? (asked ? `제목에 이 낱말이 모두 든 문서가 없다(볼 수 있는 문서 ${visible}건) — 낱말을 줄이거나 다른 낱말로 다시 찾는다` : '볼 수 있는 문서가 없다')
+      : rows.length > documents.length ? `최근 고친 ${documents.length}건만 보였다 — 찾는 문서가 없으면 query 에 제목의 낱말을 ${asked ? '더 넣어' : '넣어'} 찾는다` : null;
+    return { total: rows.length, documents, ...(note ? { note } : {}) };
+  }
+
+  /** GET /api/docs(웹 문서함) — user = 부른 사람(그 사람이 볼 수 있는 문서만, canEdit·canConfigure 도 그 사람 기준). user 없음 = 안쪽 호출(전부) */
   async listDocuments(user = null) {
     if (this.local) await this.local.scan();
     const out = [];
@@ -7159,6 +7192,8 @@ export class Service {
       if (tokens) v.reviewTokens = tokens;
     }
     if (r.route === 'queue' && this._tutorialChatGPTConfigured(r)) v.automation = this.tutorialChatGPTDelivery?.(meta.id, r.rid, this._attempt(r)) || { method: 'mcp-events', state: this.tutorialChatGPTReady?.() ? 'sending' : 'needs_subscription' };
+    // [hwpx-cowork] 2026-12-29 실패 까닭: 누구나 보는 글(r.error) + 지시를 볼 수 있는 사람에게는 AI 회사가 보낸 원문(요청 글 조각이 섞일 수 있다)
+    delete v.errorSource; if (can && r.status === 'failed' && r.errorSource) v.error = withSource(r.error, r.errorSource);
     if (!can) { if (v.options?.facts) { v.options = { ...v.options }; delete v.options.facts; } delete v.clarifications; delete v.skills; delete v.skillNames; v.instruction = null; v.instructionHidden = true; if (r.instructionSummaryBy !== 'ai') v.instructionSummary = ''; }
     else v.instructionHidden = false;
     return v;
@@ -8033,7 +8068,7 @@ export class Service {
       r.handledBy = handler;
       const at = nowIso();
       if (err) {
-        r.status = 'failed'; r.error = String(err.message || err); r.doneAt = at;
+        r.status = 'failed'; r.error = String(err.message || err); r.doneAt = at; keepSource(r, err.source);
         if (validEditUsage(err.usage)) r.usage = { ...err.usage };
         if (typeof err.model === 'string') r.model = err.model.slice(0, 200);
         if (err.execution) r.execution = err.execution;
@@ -8055,7 +8090,7 @@ export class Service {
       for (const p of this._reqProposals(meta, r)) if (!seen.has(p.pid)) res.created.push(p);
       // 도구(add_memo)로 남긴 의견도 마찬가지
       for (const mid of r.comments) if (!res.comments.includes(mid)) res.comments.push(mid);
-      r.status = 'done'; r.doneAt = at; r.error = null;
+      r.status = 'done'; r.doneAt = at; r.error = null; delete r.errorSource;
       if (result.summary) { r.aiSummary = result.summary; if (r.summaryBy !== 'user') { r.summary = result.summary; r.summaryBy = 'ai'; } }
       if (result.instructionSummary) { r.instructionSummary = result.instructionSummary; r.instructionSummaryBy = 'ai'; }
       r.usage = result.usage || null; r.model = result.model || null;
@@ -8105,7 +8140,7 @@ export class Service {
     this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, by });
     if (out.failed) {
       this.hub.broadcast(id, { type: 'request', action: 'failed', rid, by, owner: out.request.by });
-      throw new ServiceError('AI_FAILED', `AI 처리에 실패했습니다: ${err?.message || out.request.error}`, 502, { request: out.request });
+      throw new ServiceError('AI_FAILED', `AI 처리에 실패했습니다: ${out.request.error || err?.message}`, 502, { request: out.request });
     }
     this.hub.broadcast(id, { type: 'request', action: 'done', rid, by, owner: out.request.by, version: out.version });
     if (out.proposals.length) this.hub.broadcast(id, { type: 'proposal', action: 'batch', count: out.proposals.length, by, version: out.version });
@@ -8161,7 +8196,7 @@ export class Service {
       if (r.status === 'working') {
         const at = nowIso(); const ctx = this._ctx(id, doc, meta, handler);
         r.handledBy = handler; r.status = 'failed'; r.doneAt = at;
-        r.error = String(err?.message || err || 'AI가 요청을 끝내지 않았습니다').slice(0, 500);
+        r.error = String(err?.message || err || 'AI가 요청을 끝내지 않았습니다').slice(0, 500); keepSource(r, err?.source);
         r.log.push({ at, by: handler, action: 'failed', detail: '실패' });
         ctx.reqs.add(rid);
         this.store.log(meta, handler, 'ai.failed', `#${rid} ${r.error}`);
@@ -8185,7 +8220,7 @@ export class Service {
     if (out.failed) {
       // 여기서 실패로 닫았을 때만 알린다(모델이 finish(error)로 닫았으면 그때 알렸다)
       if (out.closedHere) { this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, by }); this.hub.broadcast(id, { type: 'request', action: 'failed', rid, by, owner: out.request.by }); }
-      throw new ServiceError('AI_FAILED', `AI 처리에 실패했습니다: ${err?.message || out.request.error}`, 502, { request: out.request });
+      throw new ServiceError('AI_FAILED', `AI 처리에 실패했습니다: ${out.request.error || err?.message}`, 502, { request: out.request });
     }
     return { queued: false, ...out };
   }
@@ -8435,7 +8470,7 @@ export class Service {
         r.usagePast = [...past, { attempt: this._attempt(r), status: r.status, model: r.model || null, agent: r.handledBy || null, doneAt: r.doneAt || null, usage: { ...r.usage } }].slice(-200);
         delete r.usage;
       }
-      r.error = null; r.doneAt = null; r.takeovers = 0; r.log.push({ at, by: user.name, action: answer ? 'answer' : 'retry', detail: answer ? '답변을 받아 이어서 처리' : '다시 요청' });
+      r.error = null; delete r.errorSource; r.doneAt = null; r.takeovers = 0; r.log.push({ at, by: user.name, action: answer ? 'answer' : 'retry', detail: answer ? '답변을 받아 이어서 처리' : '다시 요청' });
       // 쓰지 않는 실험 방식으로 만들었던 요청은 보통 방식으로 다시 돌린다(_contentFormatOn — 앞 시도의 작업 사본 기록은 그대로 둔다)
       if (r.options?.workflow === 'content_format' && !this._contentFormatOn()) delete r.options.workflow;
       // 진행 기록에 경계 줄(앞 시도의 줄은 남긴다)
@@ -8732,7 +8767,7 @@ export class Service {
       docId: m.id, title: m.title, rid: r.rid, attempt: this._attempt(r), kind: r.kind, label: r.label, preset: r.preset, status: r.status, by: r.by, at: r.at, handledBy: r.handledBy,
       target: { ref: r.target.ref, start: r.target.start, end: r.target.end, text: r.target.text || '', refs: r.target.refs, tableKey: r.target.tableKey || null, scope: r.target.scope || null },
       ...(!v.instructionHidden && r.clarifications?.length ? { clarifications: answeredQuestions(r), askedAttempt: r.clarifications.at(-1).attempt } : {}),
-      instruction: v.instruction, instructionHidden: v.instructionHidden, options: r.options, summary: r.summary, summaryBy: r.summaryBy, error: r.error || null,
+      instruction: v.instruction, instructionHidden: v.instructionHidden, options: r.options, summary: r.summary, summaryBy: r.summaryBy, error: v.error || null,
       // 붙은 압축의 안 파일도 이 요청의 첨부(2026-12-09 — from = 어느 압축의 어느 경로)
       attachments: this._withArchiveFiles(m, r.attachments).map((aid) => { const a = m.attachments.find((x) => x.aid === aid); const i = r.attachmentInfo.find((x) => x.aid === aid); return { aid, name: a?.name || i?.name || aid, kind: a?.kind || i?.kind || 'other', chars: a?.text?.chars ?? null, deleted: !a, ...(a?.from ? { from: { ...a.from } } : {}) }; }),
       resultAttachments: r.resultAttachments.map(aid => { const a = m.attachments.find(x => x.aid === aid); return { aid, name: a?.name || aid, kind: a?.kind || 'other', deleted: !a }; }),
@@ -9043,7 +9078,7 @@ export class Service {
         }
       }
       const at = nowIso(); const first = r.status !== 'done';   // 이미 끝난 요청의 요약·메모만 고치는 완료와 가른다
-      r.status = 'done'; r.doneAt = at; r.doneBy = by; r.handledBy = r.handledBy || agent || user.name; r.error = null;
+      r.status = 'done'; r.doneAt = at; r.doneBy = by; r.handledBy = r.handledBy || agent || user.name; r.error = null; delete r.errorSource;
       if (usage != null) r.usage = { ...usage };
       if (model) r.model = model;
       if (execution) r.execution = execution;
@@ -9066,7 +9101,7 @@ export class Service {
   }
 
   /** 자동 실행기의 API 오류를 실패로 표시한다. 본문·부분 결과는 유지하고 사람이 다시 요청할 수 있다. */
-  async failRequest(id, rid, { error, session, usage, model, execution } = {}, user, agent) {
+  async failRequest(id, rid, { error, source, session, usage, model, execution } = {}, user, agent) {
     if (usage != null && !validEditUsage(usage)) throw new ServiceError('INVALID', '사용량 형식이 올바르지 않습니다', 400);
     if (model != null && (typeof model !== 'string' || !model.trim() || model.length > 200)) throw new ServiceError('INVALID', '모델 이름이 올바르지 않습니다', 400);
     if (execution != null && !['text-edit', 'tool-agent', 'progressive-edit', 'deterministic'].includes(execution)) throw new ServiceError('INVALID', '실행 경로가 올바르지 않습니다', 400);
@@ -9089,7 +9124,7 @@ export class Service {
         return { view: this._reqView(meta, r, user), version: meta.version, unchanged: true }; }
       if (r.status !== 'working') throw new ServiceError('STATE', `맡아 처리 중인 요청만 실패를 기록할 수 있습니다(AI 작업 #${r.rid} — 지금 ${r.status})`, 409);
       const ctx = this._ctx(id, doc, meta, by);
-      r.status = 'failed'; r.error = message; r.doneAt = nowIso();
+      r.status = 'failed'; r.error = message; r.doneAt = nowIso(); keepSource(r, source);
       if (usage != null) r.usage = { ...usage };
       if (model) r.model = model;
       if (execution) r.execution = execution;

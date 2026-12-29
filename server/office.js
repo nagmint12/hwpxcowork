@@ -44,6 +44,7 @@ import { FACTS, normFacts } from './fill-places.js';
 import { inspectUpload, GuardError, GUARD_LIMITS } from './upload-guard.js';
 import { attachMaxBytes, sizeText, guardLimitsFor } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정]) — HWPX 첨부와 같은 값   // [2026-12-11] 들어오는 파일 검사(문서 서비스가 없는 시험 받침에서도)
 import { downloadWorkFile } from './work-file-download.js';
+import { cleanSource, withSource } from './provider-error.js';   // 2026-12-29 AI 회사가 보낸 오류 원문
 
 export const OFFICE_EXTS = Object.values(OFFICE_KINDS).flatMap((k) => [k.ext, ...(k.alt || [])]);
 /** AI MCP 가 있는 종류(종류마다 따로인 MCP 서버·GenOffice 프로세스 — server/office-mcp.js) */
@@ -318,7 +319,8 @@ export class OfficeService {
       })),
       // 남의 요청 지시는 관리자·요청한 사람만 본다(HWPX _reqView 의 instructionHidden 과 같은 규칙) — AI 답(aiSummary)은 공유
       requests: (meta.requests || []).map((r) => {
-        const { claim, pptxContext, docContext, agencySaveHash, ...rest } = r;
+        const { claim, pptxContext, docContext, agencySaveHash, errorSource, ...rest } = r;
+        if (errorSource && r.status === 'failed' && this._canSeeInstruction(user, r)) rest.error = withSource(r.error, errorSource);   // 2026-12-29 AI 회사가 보낸 원문은 요청한 사람·관리자에게만(server/provider-error.js)
         rest.resultAttachments = resultIds(meta, r.rid);
         return this._canSeeInstruction(user, r) ? { ...rest, textHidden: false } : { ...rest, text: null, textHidden: true, clarifications: undefined, attachments: [], options: undefined, target: rest.target ? { ...rest.target, text: undefined } : undefined };
       }),
@@ -1027,7 +1029,7 @@ export class OfficeService {
         x.log = [...(x.log || []), { at: nowIso(), by: user.name, action: answer ? 'answer' : 'retry', from: x.status }];
         // 시도 번호를 올린다 — 앞 시도의 연결(expected_attempt)은 ATTEMPT_CHANGED 로 멈춘다(HWPX retryRequest 와 같은 뜻)
         x.attempt = (Number(x.attempt) || 1) + 1; delete x.takeovers;
-        x.status = 'pending'; delete x.handledBy; delete x.claimedAt; delete x.doneAt; delete x.aiSummary; delete x.error; delete x.claim;
+        x.status = 'pending'; delete x.handledBy; delete x.claimedAt; delete x.doneAt; delete x.aiSummary; delete x.error; delete x.errorSource; delete x.claim;
         return { request: { ...x } };
       });
       if (!r.alreadyAnswered) {
@@ -1372,12 +1374,12 @@ export class OfficeService {
       if (!r) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
       return { status: r.status, ...(r.clarifications?.length ? { askedAttempt: r.clarifications.at(-1).attempt } : {}), mine: this._holds(r, user, session), attempt: Number(r.attempt) || 1,
         // [2026-12-23] 실행기 세션(server/runner-sessions.js): 어느 대화의 차례인가 · 끝난 요청의 답(요청한 사람 본인에게만)
-        ...(detail && r.by === user.name ? { thread: r.chat?.thread || null, title: meta.title || null, answer: ['done', 'failed'].includes(r.status) ? r.aiSummary || r.error || null : null } : {}) };
+        ...(detail && r.by === user.name ? { thread: r.chat?.thread || null, title: meta.title || null, answer: ['done', 'failed'].includes(r.status) ? r.aiSummary || withSource(r.error, r.errorSource) || null : null } : {}) };
     });
   }
 
   /** 실행기가 처리하지 못했을 때(모델이 끝내기 없이 끝남·실행 실패) — 그 실행기 세션이 맡은 처리 중 요청만 실패로 */
-  agentFail(user, agent, { doc, rid, session = null, attempt = null, error = '' }) {
+  agentFail(user, agent, { doc, rid, session = null, attempt = null, error = '', source = null }) {
     return this._run(async () => {
       const meta = await this._meta(user, doc);
       const x0 = (meta.requests || []).find((q) => q.rid === Number(rid));
@@ -1388,6 +1390,7 @@ export class OfficeService {
         const x = (m.requests || []).find((q) => q.rid === Number(rid));
         if (!x || x.status !== 'working' || !this._holds(x, user, session) || (attempt != null && Number(attempt) !== (x.attempt || 1))) return null;
         x.status = 'failed'; x.doneAt = nowIso(); x.error = clip(String(error || '실행기가 요청을 처리하지 못했습니다'), 400); delete x.claim;
+        const said = cleanSource(source); if (said) x.errorSource = said; else delete x.errorSource;
         x.open = (m.proposals || []).filter((p) => p.rid === x.rid && p.status === 'pending').length;
         return { ...x };
       });
