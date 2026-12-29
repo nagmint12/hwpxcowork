@@ -2,7 +2,7 @@
 
 **한/글 문서를 웹에서 함께 편집하고, 각자의 구독 AI로 검토하는 도구입니다.**
 
-[![개인 구독 AI로 검토하고 반영하는 흐름, 한/글과 HWPX Cowork 사이의 양방향 복사, 줄·쪽 나눔과 편집 성능 개선](docs/assets/readme-overview.svg)](docs/assets/readme-overview.svg?raw=1)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-top-dark.webp"><img src="docs/assets/readme-top.webp" width="100%" alt="다섯 가지 하는 일을 차례로 보여 주는 그림. AI에게 맡긴 제안을 반영해 예산을 표로 바꾸기, 예시 문서의 서식을 배워 새 문서에 쓰기, PDF를 고칠 수 있는 한글 문서로 바꾸기, 표와 문장을 한/글과 서로 복사하기, 줄과 쪽이 나뉘는 자리를 한/글에 맞추고 1,002쪽 문서의 정렬을 바로 바꾸기"></picture>
 
 **[다운로드](#1-다운로드)** · **[설치 없이 웹에서 열기](https://nagmint12.github.io/hwpxcowork/)** · **[데모](#2-데모)** · [앱 소개](https://nagmint12.github.io/hwpxcowork/about.html) · [개인정보처리방침](https://nagmint12.github.io/hwpxcowork/privacy.html) · [서비스 이용약관](https://nagmint12.github.io/hwpxcowork/terms.html)
 
