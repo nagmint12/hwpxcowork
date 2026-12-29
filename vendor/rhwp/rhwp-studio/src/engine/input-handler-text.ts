@@ -506,13 +506,24 @@ export function onCompositionStart(this: any): void {
       this.textarea.value = '';
       return;
     }
+  } else if (this.cursor.isInFootnote()) {
+    // [hwpx-cowork] 2026-12-29 각주에서 고른 글은 조합 글로 바뀐다. 누르기만 한 접힌 선택은 풀어, 친 글이 고른 글로 잡히지 않게 한다
+    if (this.getNonEmptyFootnoteSelection()) {
+      if (!this.canDeleteSelectionInFormMode?.() || !this.beginFootnoteSelectionComposition()) {
+        this.textarea.value = '';
+        return;
+      }
+    } else {
+      this.cursor.clearSelection();
+      this._compositionCovered = null;
+    }
   } else if (!this.cursor.isInHeaderFooter() && this.cursor.hasSelection()) {
     if (!this.canDeleteSelectionInFormMode?.()) {
       this.textarea.value = '';
       return;
     }
     // [hwpx-cowork] 2026-12-15 고른 글 위 한글 조합 — 조합이 끝나 기록한 넣기와 이 선택 지우기를 되돌리기 하나로(onCompositionEnd · `GroupedEditCommand`)
-    if (!this.cursor.isInFootnote()) this._typeOverMark = typeOverMark.call(this);
+    this._typeOverMark = typeOverMark.call(this);
     this.deleteSelection();
   }
   let basePos = this.cursor.isInHeaderFooter()
@@ -809,6 +820,7 @@ export function onInput(this: any, e?: InputEvent): void {
       if (this.cursor.isInHeaderFooter()) {
         this._iosAnchor = { ...this.cursor.getPosition(), charOffset: this.cursor.hfCharOffset };
       } else if (this.cursor.isInFootnote()) {
+        if (this.getNonEmptyFootnoteSelection()) this.replaceFootnoteSelection('', { operationType: 'replaceSelectionInFootnote' }); // [hwpx-cowork] 2026-12-29
         this._iosAnchor = { ...this.cursor.getPosition(), charOffset: this.cursor.fnCharOffset };
       } else {
         this._iosAnchor = this.prepareClickHereInputPosition?.() ?? (this.cursor.getEditPosition?.() ?? this.cursor.getPosition());
@@ -895,6 +907,11 @@ export function onInput(this: any, e?: InputEvent): void {
 
   // 각주 편집 모드
   if (this.cursor.isInFootnote()) {
+    if (this.getNonEmptyFootnoteSelection()) { // [hwpx-cowork] 2026-12-29
+      if (this.canDeleteSelectionInFormMode?.() !== false) this.replaceFootnoteSelection(text, { operationType: 'replaceSelectionInFootnote' });
+      return;
+    }
+    this.cursor.clearSelection();
     try {
       const target = {
         sectionIdx: this.cursor.fnSectionIdx, paraIdx: this.cursor.fnParaIdx, controlIdx: this.cursor.fnControlIdx,

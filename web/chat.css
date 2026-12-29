@@ -1,4 +1,4 @@
-/* AI 작업 창 '대화' 탭(2026-11-29 — web/cowork-*/chat.js). 색은 테마 토큰만(style.css · office-appearance.css 다크 모드) */
+/* AI 작업 창 '대화' 탭(2026-11-29 — web/chat.js). 색은 테마 토큰만(style.css · office-appearance.css 다크 모드) */
 .chat { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 9.75pt; }
 .chat-off { padding: 16px; }
 .chat .spacer { flex: 1 1 auto; }
@@ -51,6 +51,8 @@
 
 /* 본문(차례들) */
 .chat-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 8px 4px; display: flex; flex-direction: column; gap: 10px; }
+/* 2026-12-29 좁은 창(작업 창이 아래로 — 높이 35%)에서도 대화가 몇 줄은 보이게. 모자란 높이는 바깥 칸(.tabbody·.gof-chat-pane)이 굴러간다 */
+@media (max-width: 900px) { .chat-body { min-height: 132px; } }
 .chat-ro { padding: 6px 8px; border-radius: 7px; background: var(--accent-soft); display: flex; align-items: center; gap: 8px; }
 .chat-empty { margin: auto 0; padding: 18px 6px; text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .chat-empty-h { font-size: 12pt; font-weight: 600; color: var(--ai); }

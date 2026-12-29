@@ -10,7 +10,7 @@ pub(super) fn edit_insert_header_footer(args: &[String]) -> i32 {
     let mut file_path: Option<&str> = None;
     let mut is_header: Option<bool> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
     let mut json_mode = false;
@@ -46,7 +46,7 @@ pub(super) fn edit_insert_header_footer(args: &[String]) -> i32 {
                         }
                     }
                 } else {
-                    match v.parse::<u8>() {
+                    match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -130,7 +130,7 @@ pub(super) fn edit_delete_header_footer(args: &[String]) -> i32 {
     let mut file_path: Option<&str> = None;
     let mut is_header: Option<bool> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
     let mut json_mode = false;
@@ -166,7 +166,7 @@ pub(super) fn edit_delete_header_footer(args: &[String]) -> i32 {
                         }
                     }
                 } else {
-                    match v.parse::<u8>() {
+                    match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -252,7 +252,7 @@ pub(super) fn edit_insert_header_footer_text(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut text_arg: Option<&str> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut offset: usize = 0;
     let mut out_path: Option<String> = None;
@@ -299,7 +299,7 @@ pub(super) fn edit_insert_header_footer_text(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -410,7 +410,7 @@ pub(super) fn edit_set_header_footer_text(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut text_arg: Option<&str> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
@@ -456,7 +456,7 @@ pub(super) fn edit_set_header_footer_text(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -581,7 +581,7 @@ pub(super) fn edit_delete_hf_text(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut count_arg: Option<usize> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut offset: usize = 0;
     let mut out_path: Option<String> = None;
@@ -618,7 +618,7 @@ pub(super) fn edit_delete_hf_text(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -735,7 +735,7 @@ pub(super) fn edit_split_paragraph_in_hf(args: &[String]) -> i32 {
     let mut file_path: Option<&str> = None;
     let mut is_header: Option<bool> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut offset: usize = 0;
     let mut out_path: Option<String> = None;
@@ -772,7 +772,7 @@ pub(super) fn edit_split_paragraph_in_hf(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -875,7 +875,7 @@ pub(super) fn edit_merge_paragraph_in_hf(args: &[String]) -> i32 {
     let mut file_path: Option<&str> = None;
     let mut is_header: Option<bool> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 1;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
@@ -911,7 +911,7 @@ pub(super) fn edit_merge_paragraph_in_hf(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -1007,7 +1007,7 @@ pub(super) fn edit_insert_field_in_hf(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut field_type: Option<u8> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut offset: usize = 0;
     let mut out_path: Option<String> = None;
@@ -1058,7 +1058,7 @@ pub(super) fn edit_insert_field_in_hf(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(

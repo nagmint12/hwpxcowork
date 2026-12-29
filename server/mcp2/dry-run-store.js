@@ -609,7 +609,7 @@ function applyRowPatches(oi, op, items) {
   // [hwpx-cowork] 2026-12-29 행을 글 한 덩이로 = TSV(탭 = 칸, 줄바꿈 = 행 — 새 표의 rows:{t:번호} 와 같은 뜻). Claude Code 가 {op, row:1, set:{t:11}} 을 내 '배열이 아니다'로 거절됐다
   // (네 경로 실험 1라운드). 칸 수가 이 표와 다르면 받지 않는다 — 탭이 빠져 칸 글이 알림 없이 밀리거나 비지 않게
   const wide = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r.length : 0)));
-  const missing = (v) => { const n = textRef(v); return n == null ? null : `texts 의 ${n}번 글이 없거나 비어 있습니다 — 이 호출의 texts 에 '=== ${n}' 줄과 그 글(탭으로 나눈 줄)을 적습니다`; };
+  const missing = (v) => { const n = textRef(v); return n == null ? null : `texts 의 ${n}번 글이 없거나 비어 있거나, 두 번 적혔거나 본문에 '=== 번호' 꼴의 줄이 있습니다 — 이 호출의 texts 에 '=== ${n}' 줄과 그 글(탭으로 나눈 줄)을 적고, 그런 줄이 든 글은 이 자리에 바로 적습니다`; };
   const fromText = (text, pi, what, widths) => {
     const list = parseTsv(text.replace(/(?:\r?\n)+$/, '')); const bad = wide ? list.findIndex((r) => !widths.includes(r.length)) : -1;   // wide 0 = 이 표의 행이 아직 풀리지 않은 글({t})뿐이라 칸 수를 모른다
     if (bad < 0) return list;

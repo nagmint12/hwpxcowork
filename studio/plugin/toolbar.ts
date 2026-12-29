@@ -71,7 +71,7 @@ export class MiniToolbar {
       return b;
     };
     const sep = () => { const s = document.createElement('span'); s.className = 'cw-mini-sep'; return s; };
-    el.append(btn('AI에게 맡기기', 'instruct', '원하는 작업을 적어 AI에게 맡깁니다(비우면 검토)'), btn('AI에게 빠르게 맡기기 ▾', 'quick', '예시 지시로 바로 맡기기 — 검토·문장 고쳐 쓰기·다듬기'), sep(), btn('메모', 'memo', '메모 달기'));
+    el.append(btn('AI에게 맡기기', 'instruct', '원하는 작업을 적어 AI에게 맡깁니다(비우면 검토) — Ctrl+D 또는 Ctrl+Q'), btn('AI에게 빠르게 맡기기 ▾', 'quick', '예시 지시로 바로 맡기기 — 검토·문장 고쳐 쓰기·다듬기'), sep(), btn('메모', 'memo', '메모 달기'));
     el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
     el.addEventListener('click', (e) => {
       e.stopPropagation();

@@ -247,7 +247,7 @@ function openOutlineNumberShape(services: Parameters<CommandDef['execute']>[0]):
 }
 
 /**
- * [hwpx-cowork] 형광펜 이동(한/글 MarkPenNext/Prev, 실측 artifacts/h2022-format/com/result_nav.json, 2026-11-12):
+ * [hwpx-cowork] 형광펜 이동(한/글 MarkPenNext/Prev, 2022 실측, 2026-11-12):
  * 다음/이전 형광펜 범위를 블록으로 고르고 캐럿은 그 끝, 끝에 닿으면 처음(마지막)으로 돌아간다. 본문만(한/글 실측 범위).
  */
 function moveToMarkpen(services: Parameters<CommandDef['execute']>[0], dir: 1 | -1): void {
@@ -581,6 +581,7 @@ export const formatCommands: CommandDef[] = [
   {
     id: 'format:toggle-numbering',
     label: t('command.format.toggleNumbering.registryLabel'),
+    shortcutLabel: 'Ctrl+Shift+Insert',
     canExecute: (ctx) => ctx.hasDocument,
     execute(services) {
       services.getInputHandler()?.toggleNumbering();
@@ -589,6 +590,7 @@ export const formatCommands: CommandDef[] = [
   {
     id: 'format:toggle-bullet',
     label: t('command.format.toggleBullet.registryLabel'),
+    shortcutLabel: 'Ctrl+Shift+Delete',
     canExecute: (ctx) => ctx.hasDocument,
     execute(services, params) {
       const bulletChar = params?.bulletChar as string | undefined;

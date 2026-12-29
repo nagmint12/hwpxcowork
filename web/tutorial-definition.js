@@ -9,6 +9,7 @@ export const TUTORIAL_SOURCES = [
   { id: 'ai-advanced', title: 'AI 활용 심화 연습 보고서' },
   { id: 'example-doc', title: '예시 문서 작성 연습 문서(빈 문서)' },
   { id: 'agency-skill', title: '기관 서식 기능 연습 문서(빈 문서 — 기관 서식 기능이 켜진 서버)' },
+  { id: 'agency-pptx', title: 'PPT 기관 서식 기능 연습 문서(빈 발표자료 — 기관 서식과 PowerPoint 문서가 켜진 서버)' },
   { id: 'admin', title: '관리자 참고 문서' },
 ];
 
@@ -52,6 +53,8 @@ export const TUTORIAL_MODULES = [
   { id: 'example-doc', title: '예시 문서 작성', description: '빈 문서에 지시 하나를 보내 5쪽 예시 논문이 제안으로 만들어지는 흐름을 봅니다(지시 입력 → 진행 → 예시 답변).', sourceId: 'example-doc', version: 1, ai: 'example' },
   // 2026-12-15 사용자 지시: 누리집의 기관 문서를 기관 서식 skill 로 배우고(G1) 그 서식으로 새 문서 쓰기(G2). 답 tutorial/agency-skill-answers.json
   { id: 'agency-skill', title: '기관 서식 기능', description: '누리집의 기관 문서를 기관 서식 skill 로 배우고, 그 서식으로 새 문서를 쓰는 흐름을 봅니다(학습 지시 → 학습 → 작성 지시 → 예시 답변).', sourceId: 'agency-skill', version: 1, ai: 'example' },
+  // 2026-12-29 사용자 지시: 발표자료(PPTX) 하나를 기관 서식 skill 로 배우고(P1) 그 서식으로 새 발표자료를 써 [반영]까지(P2). 답은 앱에 실리는 예시 묶음 server/examples/tutorial-agency-pptx
+  { id: 'agency-pptx', title: 'PPT 기관 서식 기능', description: '발표자료를 기관 서식 skill 로 배우고, 그 서식으로 새 발표자료를 만들어 [반영]하는 흐름을 봅니다(학습 지시 → 학습 → 작성 지시 → 제안 → 반영).', sourceId: 'agency-pptx', version: 1, ai: 'example' },
   { id: 'admin-reference', title: '관리자 참고', description: '관리자 문서의 내용을 확인합니다.', sourceId: 'admin', version: 1, ai: 'none' },
   { id: 'guide', title: '직접 작성한 안내', description: '어느 위치에나 제목과 설명을 직접 작성해 넣습니다.', sourceId: null, version: 1, ai: 'none' },
   { id: 'custom', title: '직접 구성한 행동', description: '클릭·입력·글 선택·등록된 custom 동작을 단계별로 조합합니다.', sourceId: null, version: 1, ai: 'example' },
@@ -73,6 +76,7 @@ export const DEFAULT_TUTORIAL_DEFINITION = {
     // 2026-12-15 사용자 지시: 빈 문서에 지시 하나 → 5쪽 예시 문서(개인용 앱 구성에서는 결과보고서 다음 — server/tutorial.js APP_TUTORIAL_COURSES)
     { id: 'example-doc', title: '예시 문서 작성', description: '빈 문서에 지시 하나를 보내 5쪽 예시 논문(표·그림·참고문헌)이 만들어지는 흐름을 봅니다 — 지시 입력 → 진행 → 예시 답변(약 1분).', sourceId: 'example-doc', enabled: true, modules: refs('example-doc') },
     { id: 'agency-skill', title: '기관 서식 기능', description: '누리집의 기관 문서를 기관 서식 skill 로 배우고, 그 서식으로 가상의 업무보고를 쓰는 흐름을 봅니다 — 학습 지시 → 학습 → 작성 지시 → 예시 답변(약 2분).', sourceId: 'agency-skill', enabled: true, modules: refs('agency-skill') },
+    { id: 'agency-pptx', title: 'PPT 기관 서식 기능', description: '우리 기관의 발표자료를 기관 서식 skill 로 배우고, 그 서식으로 가상의 추진계획 12장을 만들어 반영해 봅니다(2~3분).', sourceId: 'agency-pptx', enabled: true, modules: refs('agency-pptx') },
     // 한/글 편집 기능 소개는 AI 튜토리얼 뒤(부록)로 옮겼다(2026-11-12)
     { id: 'overview', title: '처음 쓰기 — 화면부터', description: '문서 열기와 편집, 메모, 저장을 둘러봅니다.', sourceId: 'overview', enabled: true, modules: refs('editor-basics') },
     { id: 'clipboard', title: '한글과 복사·붙여넣기', description: '한글과 복사·붙여넣기, 표와 그림 편집을 연습합니다.', sourceId: 'clipboard', enabled: true, modules: refs('clipboard-transfer', 'editing-commands') },

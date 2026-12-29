@@ -1,7 +1,7 @@
 //! 글자처럼 취급하는 개체의 슬롯과 문단 소유권을 함께 옮긴다.
 
 use crate::document_core::layout_coordinator::LayoutChange;
-use super::{header_footer_apply_from_u8, helpers::get_textbox_at_mut, DocumentCore};
+use super::{helpers::get_textbox_at_mut, DocumentCore};
 use crate::{
     error::HwpError,
     model::{
@@ -32,7 +32,7 @@ pub enum InlineControlOwner {
     HeaderFooter {
         section_index: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         paragraph_index: usize,
         #[serde(default)]
         cell_path: Vec<(usize, usize, usize)>,
@@ -96,14 +96,14 @@ impl InlineControlOwner {
                 paragraph_index,
                 cell_path,
             } => {
-                if *apply_to > 2 {
+                if *apply_to & 3 > 2 {
                     return Err(invalid("머리말·꼬리말 적용 범위가 잘못되었습니다"));
                 }
                 let (root, ctrl) = core
                     .find_header_footer_control(
                         *section_index,
                         *is_header,
-                        header_footer_apply_from_u8(*apply_to),
+                        *apply_to,
                     )
                     .ok_or_else(|| invalid("머리말·꼬리말을 찾을 수 없습니다"))?;
                 (
@@ -649,14 +649,11 @@ impl DocumentCore {
             .controls[ctrl];
         if address.path.len() == 1 {
             match control {
-                Control::Header(h) => {
-                    let apply = super::header_footer_apply_to_u8(h.apply_to);
-                    self.reflow_hf_paragraph(address.section, true, apply, child);
-                    return;
-                }
-                Control::Footer(f) => {
-                    let apply = super::header_footer_apply_to_u8(f.apply_to);
-                    self.reflow_hf_paragraph(address.section, false, apply, child);
+                Control::Header(_) | Control::Footer(_) => {
+                    // [hwpx-cowork] 2026-12-29 바로 그 정의(같은 종류가 여럿일 수 있다)
+                    if let Some((is_header, target)) = self.header_footer_target_at(address.section, address.root, ctrl) {
+                        self.reflow_hf_paragraph(address.section, is_header, target, child);
+                    }
                     return;
                 }
                 Control::Footnote(_) | Control::Endnote(_) => {

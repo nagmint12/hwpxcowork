@@ -45,6 +45,7 @@ import { inspectUpload, GuardError, GUARD_LIMITS } from './upload-guard.js';
 import { attachMaxBytes, sizeText, guardLimitsFor } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정]) — HWPX 첨부와 같은 값   // [2026-12-11] 들어오는 파일 검사(문서 서비스가 없는 시험 받침에서도)
 import { downloadWorkFile } from './work-file-download.js';
 import { cleanSource, withSource } from './provider-error.js';   // 2026-12-29 AI 회사가 보낸 오류 원문
+import { createOfficeExamples, officeExampleDoc, officeExampleFields, officeTutorialView } from './tutorial-office.js';   // 2026-12-29 튜토리얼 연습 문서 — 요청은 늘 예시 답변
 
 export const OFFICE_EXTS = Object.values(OFFICE_KINDS).flatMap((k) => [k.ext, ...(k.alt || [])]);
 /** AI MCP 가 있는 종류(종류마다 따로인 MCP 서버·GenOffice 프로세스 — server/office-mcp.js) */
@@ -233,7 +234,7 @@ export class OfficeService {
       addAttachment(docId, attachment, user) { return self.addAttachment(user, docId, attachment); },
       async createRequest(docId, body, user, { chat = null } = {}) {
         const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null, target: body?.target || null, facts: body?.options?.facts ?? null });
-        return { request: r, route: 'queue', queued: true };
+        return r.example ? { request: r, route: 'example', queued: false } : { request: r, route: 'queue', queued: true };
       },
       cancelRequest(docId, rid, user) { return self.cancelRequest(user, docId, rid); },
       retryRequest(docId, rid, user) { return self.retryRequest(user, docId, rid); },
@@ -273,6 +274,9 @@ export class OfficeService {
     return (await this.chat.assignedSkillAid(id, user)) || r?.pptxContext?.aid || null;
   }
 
+  /** [2026-12-29] 튜토리얼 연습 문서의 예시 답변(server/tutorial-office.js) — 그 문서의 요청은 실행기·서버 AI 로 가지 않는다 */
+  get examples() { return (this._examples ||= createOfficeExamples(this)); }
+
   _assertOn() {
     if (!this.enabled) throw new ServiceError('OFFICE_OFF', 'DOCX·PPTX·PDF 문서 기능이 꺼져 있습니다(config.office.enabled)', 404);
   }
@@ -308,6 +312,7 @@ export class OfficeService {
       // 이 문서만 따로 정한 접근 목록(HWPX 요약과 같은 꼴 — 목록은 '관리' 권한이 있을 때만)
       access: meta.access?.acl ? (perms.includes('manage') ? { custom: true, acl: meta.access.acl.map((e) => ({ name: e.name, perms: [...e.perms] })) } : { custom: true }) : { custom: false },
       editable: !!OFFICE_KINDS[meta.kind]?.apply,
+      ...officeTutorialView(meta),   // [2026-12-29] 튜토리얼 연습 문서의 칸(HWPX 요약과 같은 이름) — 보통 문서에는 없다
       // AI 요청을 받는 종류인가(Markdown·HTML 은 GenOffice AI 도구가 없어 받지 않는다 — office-store OFFICE_KINDS)
       ai: officeAiOn(meta.kind),
       // PC 폴더 문서(2026-12-02 — HWPX 요약의 local 과 같은 꼴: { state, path?(주인·관리자만), syncedAt })
@@ -801,7 +806,13 @@ export class OfficeService {
     });
   }
 
-  get(user, id) { return this._run(async () => this.view(await this._meta(user, id), user)); }
+  get(user, id) {
+    return this._run(async () => {
+      const meta = await this._meta(user, id);
+      if (officeExampleDoc(meta)) this.examples.resume(meta, user);   // [2026-12-29] 서버를 다시 켜 멈춘 예시 답변을 잇는다
+      return this.view(meta, user);
+    });
+  }
 
   /** 작업 파일 경로(내려받기·편집기 열기) */
   filePath(user, id) { return this._run(async () => { await this._meta(user, id); return this.store.filePath(id); }); }
@@ -971,12 +982,14 @@ export class OfficeService {
   // (HWPX 요청의 options.runSettings 와 같은 검사 server/ai-run.js requestSettings — 그 실행기만 맡는다)
   // target = 요청할 때 편집기에서 고른 곳(normalizeTarget — 없으면 문서 전체, 2026-12-03)
   // skills = AI 작업 탭(요청 창)에서 고른 skill id(2026-12-15 — HWPX 요청 창과 같은 길: chat.requestSkills → r.skills·묶음 첨부, 지침은 요청 내용 chat.instructions)
-  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null, target = null, skills = null, facts = null } = {}) {
+  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null, target = null, skills = null, facts = null, tutorialStep = null } = {}) {
     return this._run(async () => {
       if (!MODES.includes(mode)) mode = 'edit';
       const src = normFacts(facts);   // [hwpx-cowork] 2026-12-22 자료(HWPX 요청의 options.facts 와 같은 값)
       if (src === undefined) throw new ServiceError('BAD_FACTS', `자료(options.facts) 값이 올바르지 않습니다: ${clip(facts, 40)} — 받는 값: auto · ${Object.keys(FACTS).join(' · ')}`);
       const meta0 = await this._meta(user, id, mode === 'ask' ? 'read' : 'edit');
+      const example = officeExampleDoc(meta0);   // [2026-12-29] 튜토리얼 연습 문서 — 예시 답변으로만(고른 실행기·자료는 쓰지 않는다)
+      if (example) runSettings = null;
       const tgt = normalizeTarget(meta0.kind, target);
       const t = String(text || '').trim();
       const pptx = agencySkillOn() && AGENCY_KINDS.has(meta0.kind);   // PPT·Word 기관 서식(요청 내용 칸 이름은 pptxContext 그대로 — 저장된 요청과 같게)
@@ -1001,13 +1014,14 @@ export class OfficeService {
       const r = await this.store.update(id, (m) => {
         m.requests = m.requests || []; m.nextRid = m.nextRid || m.requests.length + 1;
         const req = { rid: m.nextRid++, by: user.name, text: clip(t, 8000), mode, status: 'pending', at: nowIso(), attempt: 1, proposals: [],
-          ...(info.length ? { attachments: info } : {}), ...(run || src ? { options: { ...(run ? { runSettings: run } : {}), ...(src ? { facts: src } : {}) } } : {}), ...(tgt ? { target: tgt } : {}),
+          ...(info.length ? { attachments: info } : {}), ...(run || (src && !example) ? { options: { ...(run ? { runSettings: run } : {}), ...(src ? { facts: src } : {}) } } : {}), ...(tgt ? { target: tgt } : {}),
           ...(chat && typeof chat === 'object' ? { chat: { thread: String(chat.thread || ''), turn: String(chat.turn || ''), mode, memo: !!chat.memo } } : {}),
-          ...(pickedSkills ? { skills: pickedSkills } : {}) };
+          ...(pickedSkills ? { skills: pickedSkills } : {}), ...(example ? officeExampleFields(tutorialStep) : {}) };
         m.requests.push(pptxContext ? { ...req, pptxContext } : !pptx && docInstructions ? { ...req, docContext: { instructions: docInstructions } } : req);
         return { ...req };
       });
       this._broadcast(id, { action: 'request', rid: r.rid, status: r.status, by: user.name });
+      if (example) { this.examples.start(id, r, user); return r; }   // 실행기에 알리지 않는다
       // 실행기 깨우기: 그 종류(지정 없으면 office 를 맡는 종류마다)의 실행기 연결 하나씩에 'office_request'(HWPX 의 ai_request 와 다른 이름 —
       // 채널 에이전트·HWPX 처리는 이 이름을 모른다). 실행기는 30초마다도 본다
       this._notifyRequest(id, r);
@@ -1030,11 +1044,12 @@ export class OfficeService {
         // 시도 번호를 올린다 — 앞 시도의 연결(expected_attempt)은 ATTEMPT_CHANGED 로 멈춘다(HWPX retryRequest 와 같은 뜻)
         x.attempt = (Number(x.attempt) || 1) + 1; delete x.takeovers;
         x.status = 'pending'; delete x.handledBy; delete x.claimedAt; delete x.doneAt; delete x.aiSummary; delete x.error; delete x.errorSource; delete x.claim;
-        return { request: { ...x } };
+        if (officeExampleDoc(m)) Object.assign(x, officeExampleFields(x.tutorialStep));
+        return { request: { ...x }, example: officeExampleDoc(m) };
       });
       if (!r.alreadyAnswered) {
         this._broadcast(id, { action: 'request', rid: r.request.rid, status: r.request.status, by: user.name });
-        this._notifyRequest(id, r.request);
+        if (r.example) this.examples.start(id, r.request, user); else this._notifyRequest(id, r.request);
       }
       const { claim, ...view } = r.request;
       return { request: view };
@@ -1042,6 +1057,7 @@ export class OfficeService {
   }
 
   _notifyRequest(id, r) {
+    if (r.example) return;   // 튜토리얼 연습 문서의 요청
     const run = r.options?.runSettings;
     for (const kind of run ? [run.kind] : OFFICE_RUN_KINDS) {
       try { this.service.agents?.deliver?.(r.by, 'office_request', { docId: id, rid: r.rid }, { runKind: kind }); } catch { /* 실행기는 대기열도 확인한다 */ }
@@ -1122,7 +1138,9 @@ export class OfficeService {
     return this._run(async () => {
       const by = this.service.authorName(user, agent);
       const now = Date.now();
-      const docs = (await this.store.list()).filter((m) => this.perms(user, m).includes('read') && OFFICE_AI_KINDS.includes(m.kind) && (!kind || m.kind === kind) && (!doc || m.id === doc));
+      // [2026-12-29] 튜토리얼 연습 문서의 요청은 서버의 예시 답변만 끝낸다 — 대기열에 보이지 않고, 짚어 불러도 맡을 수 없다
+      if (doc && officeExampleDoc(this.store.peekMeta(doc))) { await this._meta(user, doc); throw new ServiceError('REQUEST_CLOSED', '튜토리얼 연습 문서의 요청은 미리 준비한 예시 답변으로 처리합니다 — 이 요청은 그만두세요', 409); }
+      const docs = (await this.store.list()).filter((m) => !officeExampleDoc(m) && this.perms(user, m).includes('read') && OFFICE_AI_KINDS.includes(m.kind) && (!kind || m.kind === kind) && (!doc || m.id === doc));
       if (doc && !docs.length) throw new ServiceError('NO_DOC', `문서가 없습니다: ${clip(doc, 64)}`, 404);
       const cands = [];
       for (const m of docs) for (const r of m.requests || []) {

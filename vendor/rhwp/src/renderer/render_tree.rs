@@ -315,6 +315,19 @@ impl RenderNode {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-29 머리말·꼬리말의 떠 있는 개체를 그 영역의 차례대로 그린다. 층을 '흐름'으로 못 박아 SVG·Canvas 의
+    /// 쪽 전체 층 재생이 그림만 본문 글 뒤·앞으로 옮기지 않게 한다. 그림의 배치 값과 누르기가 읽을 원래 층은 그대로 둔다.
+    pub(crate) fn paint_in_region_order(&mut self) {
+        if self.click_marks.is_none() {
+            let wrap = match &self.node_type {
+                RenderNodeType::Image(image) => image.text_wrap,
+                _ => None,
+            };
+            self.click_marks = Some(Box::new((self.layer, wrap)));
+        }
+        self.layer = Some(RenderLayerInfo::new(Some(TextWrap::TopAndBottom), 0, 0));
+    }
+
     /// 그림의 배치만 지운다(글과 같은 층에 그리는 글자처럼 그림). 누르기가 읽을 값은 남긴다.
     pub(crate) fn paint_picture_as_letter(&mut self) {
         let RenderNodeType::Image(image) = &mut self.node_type else { return };

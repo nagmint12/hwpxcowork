@@ -113,7 +113,7 @@ export function registerTaskTools({ register, service, user, wrap, text, actor, 
     // [hwpx-cowork] 2026-12-28 글 칸(server/mcp2/edit-texts.js): 배열 인자 속 한글은 Claude 의 다음 호출부터 글자마다 약 3.6토큰 더 크게 되읽힌다 — 문자열 칸은 그렇지 않다. ops 앞에 두어 글을 먼저 적게 한다.
     // 되읽은 꼴(\\uXXXX)을 따라 적은 큰 edit 도 55건 중 8건이었다(출력이 약 두 배) — 우리 길은 늘 글자 그대로 보낸다(tests/raw_hangul.test.mjs)
     inputSchema: { doc_id: z.string(),
-      texts: z.string().max(2_000_000).optional().describe("ops·patch 에 들어갈 글 모음. '=== 1' 줄 다음부터 1번 글, '=== 2' 줄 다음부터 2번 글"),
+      texts: z.string().max(2_000_000).optional().describe("ops·patch 의 글. '=== 1' 줄 다음부터 1번 글, '=== 2'…(그런 줄·끝 빈 줄이 든 글은 ops에 바로)"),
       ops: z.array(z.looseObject({ op: z.string() })).max(2000).optional().describe("texts 의 글을 쓰는 꼴: {op:'replace', at, find:{t:1}, with:{t:2}, reason:{t:3}} · paragraphs:[{text:{t:4}}]·runs:[{text:{t:5}}] · 표 rows:{t:6}(그 글은 TSV)"),
       dry_run_id: z.string().min(1).max(40).optional().describe('앞선 dry_run(또는 실패 호출) 영수증의 dry_run_id — 그대로 저장하거나 patch로 일부만 수정'),
       patch: z.array(z.looseObject({

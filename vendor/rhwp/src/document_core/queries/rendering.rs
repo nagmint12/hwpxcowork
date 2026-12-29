@@ -8,7 +8,7 @@ mod metafile_resources;
 use super::super::helpers::color_ref_to_css;
 use crate::document_core::layout_coordinator::SectionDefInputs;
 use crate::document_core::{
-    header_footer_apply_from_u8, DeferredPaginationJobState, DeferredPaginationStepResult, DocumentCore,
+    DeferredPaginationJobState, DeferredPaginationStepResult, DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -7985,15 +7985,41 @@ impl DocumentCore {
         Ok(self.global_page_base_for_section(section_idx))
     }
 
+    /// [hwpx-cowork] 2026-12-29 그 정의의 control 이 놓인 쪽. 한/글 2022 는 머리말을 구역 첫 쪽이 아니라 그 머리말이 시작되는 쪽에서 고친다
+    /// (실측: 3쪽에서 시작한 양 쪽 머리말 → 3쪽, 5쪽에서 시작한 짝수 쪽 머리말 → 5쪽). 쪽을 못 찾으면 구역 첫 쪽.
+    pub(crate) fn header_footer_anchor_page(&self, section_idx: usize, is_header: bool, apply_to: u32) -> Result<u32, HwpError> {
+        let first = self.header_footer_preview_page_for_section(section_idx)?;
+        Ok(self.find_header_footer_control(section_idx, is_header, apply_to)
+            .and_then(|(para, _)| self.find_pages_for_paragraph(section_idx, para).ok())
+            .and_then(|pages| pages.first().copied())
+            .unwrap_or(first))
+    }
+
+    /// [hwpx-cowork] 2026-12-29 머리말/꼬리말을 고칠 쪽: 지금 쪽(`source_page`)에 그 정의가 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽.
+    /// 전에는 늘 구역 첫 쪽이라, 뒤쪽 머리말을 두 번 누르면 1쪽으로 옮겨 갔다.
+    pub(crate) fn header_footer_edit_page(&self, section_idx: usize, is_header: bool, apply_to: u32, source_page: Option<u32>) -> Result<u32, HwpError> {
+        let control = self.find_header_footer_control(section_idx, is_header, apply_to);
+        match source_page.filter(|&page| page < self.page_count() && control.is_some()
+            && self.page_shows_header_footer(page, section_idx, is_header, apply_to, control)) {
+            Some(page) => Ok(page),
+            None => self.header_footer_anchor_page(section_idx, is_header, apply_to),
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-29 그 정의를 임시로 그려 고칠 수 있는 쪽인가 — 그 정의가 시작되는 쪽과, 구역 첫 쪽(예전 호출부).
+    pub(crate) fn is_header_footer_edit_surface(&self, page_num: u32, section_idx: usize, is_header: bool, apply_to: u32) -> bool {
+        self.header_footer_preview_page_for_section(section_idx).is_ok_and(|page| page == page_num)
+            || self.header_footer_anchor_page(section_idx, is_header, apply_to).is_ok_and(|page| page == page_num)
+    }
+
     fn header_footer_ref_for_edit_target(
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<HeaderFooterRef, HwpError> {
-        let apply = header_footer_apply_from_u8(apply_to);
         let (para_index, control_index) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 HwpError::RenderError(format!(
                     "머리말/꼬리말 편집 target을 찾을 수 없습니다: sec={}, is_header={}, apply_to={}",
@@ -8018,9 +8044,10 @@ impl DocumentCore {
         page_num: u32,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<PageRenderTree, HwpError> {
-        if self.header_footer_preview_page_for_section(section_idx)? != page_num {
+        self.header_footer_preview_page_for_section(section_idx)?;
+        if !self.is_header_footer_edit_surface(page_num, section_idx, is_header, apply_to) {
             return Err(HwpError::RenderError(format!(
                 "쪽 {}은 구역 {}의 대표 HF 편집 페이지가 아닙니다",
                 page_num, section_idx
@@ -8049,13 +8076,13 @@ impl DocumentCore {
     fn build_page_tree_with_header_footer_override(
         &self,
         page_num: u32,
-        header_footer_override: Option<(usize, bool, u8)>,
+        header_footer_override: Option<(usize, bool, u32)>,
     ) -> Result<PageRenderTree, HwpError> {
         self.build_page_tree_with_editor_codes(page_num, header_footer_override, self.show_control_codes)
     }
 
     fn build_page_tree_with_editor_codes(
-        &self, page_num: u32, header_footer_override: Option<(usize, bool, u8)>, show_control_codes: bool,
+        &self, page_num: u32, header_footer_override: Option<(usize, bool, u32)>, show_control_codes: bool,
     ) -> Result<PageRenderTree, HwpError> {
         if let Some(error) = &self.body_page_field_error {
             return Err(HwpError::RenderError(error.clone()));

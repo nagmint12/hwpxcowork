@@ -19,7 +19,8 @@ const revisionOf = meta => meta.tutorialProgress?.revision || 0;
 const inFlight = meta => (meta.requests || []).some(r => r.status === 'working' || (r.status === 'pending' && !r.example));
 
 function fail(code, message, status = 409) { throw new ServiceError(code, message, status); }
-function assertRevision(meta, value, { optional = false } = {}) {
+// office 연습 문서(server/tutorial-office.js)도 같은 검사를 쓴다(2026-12-29)
+export function assertRevision(meta, value, { optional = false } = {}) {
   // 이전 클라이언트도 복구 전에는 진행을 저장할 수 있다. 복구 경계를 넘은 무판번호 저장은 거절한다.
   if (optional && value == null && !meta.tutorialRestoreVersion) return;
   if (!Number.isSafeInteger(value) || value < 0) fail('BAD_TUTORIAL_REVISION', '안내 진행 판 번호가 올바르지 않습니다', 400);

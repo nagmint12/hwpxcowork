@@ -13,7 +13,7 @@ import type { TableColumnBoundaryDrag } from '@/core/wasm-bridge';
 import { isCharFormatError, CharFormatRecoveryError } from '@/core/char-format-error';
 import type { DeferredFocusedPagePatch } from '@/core/wasm-bridge';
 import { EventBus } from '@/core/event-bus';
-import { CursorState } from './cursor';
+import { CursorState, type UnitSelection } from './cursor';
 import { CaretRenderer } from './caret-renderer';
 import { resolveGlyphStartRect, isCompositionBoxRepresentable } from './line-start-affinity';
 import { FieldMarkerRenderer } from './field-marker-renderer';
@@ -305,6 +305,8 @@ export class InputHandler {
 
   // 마우스 드래그 선택 상태
   private isDragging = false;
+  /** [hwpx-cowork] 2026-12-29 두 번·세 번 누른 채 끄는 중이면 처음 고른 단위 */
+  private unitSelection: UnitSelection | null = null;
   private dragRafId = 0; // requestAnimationFrame throttle용
   private dragAutoScrollRafId = 0;
   private dragLastClientX = 0;
@@ -1659,6 +1661,7 @@ export class InputHandler {
   /** 텍스트 선택 드래그를 시작한다 */
   private startTextSelectionDrag(e: MouseEvent): void {
     this.isDragging = true;
+    this.unitSelection = null;
     this.dragLastClientX = e.clientX;
     this.dragLastClientY = e.clientY;
     document.addEventListener('mousemove', this.onMouseMoveBound);
@@ -1754,11 +1757,13 @@ export class InputHandler {
             if (typeof lead === 'number') bodyPos.codeGap = lead;
           }
           this.cursor.moveTo(bodyPos);
+          if (this.unitSelection) this.cursor.extendUnitSelection(this.unitSelection);
           this.updateCaretDuringDrag();
           return;
         }
       }
       this.cursor.moveToHit(hit);
+      if (this.unitSelection) this.cursor.extendUnitSelection(this.unitSelection); // [hwpx-cowork] 2026-12-29
       this.updateCaretDuringDrag();
     }
   }
@@ -1766,6 +1771,7 @@ export class InputHandler {
   /** 텍스트 선택 드래그를 종료한다 */
   private stopTextSelectionDrag(): void {
     this.isDragging = false;
+    this.unitSelection = null;
     this.cellSelectionDragCandidate = null;
     document.removeEventListener('mousemove', this.onMouseMoveBound);
     this.stopTextSelectionDragAutoScroll();
@@ -2529,7 +2535,8 @@ export class InputHandler {
   private applyParaFormat(props: Record<string, unknown>): void {
     try {
       if (this.applyParaFormatInNoteOrHeader(props)) return;
-      const selection = this.getNonEmptySelection();
+      const picked = this.getNonEmptySelection();
+      const selection = picked && { start: picked.start, end: this.paraFormatEnd(picked.start, picked.end) };
       // [hwpx-cowork] 2026-11-28 바깥 표의 셀 블록은 칸 서식 한 건(엔진 표 칸 범위). 블록은 한 번만 구한다.
       const block = this.getSelectedCellBlock();
       if (selection && !block && this.applyBodyRangeIfSupported(selection, props, 'applyParaFormat')) return;
@@ -2787,9 +2794,35 @@ export class InputHandler {
     const block = this.getSelectedCellBlock();
     if (block) return this.getParaFormatTargetsForCellBlock(block);
     const sel = this.cursor.getSelectionOrdered();
-    if (sel) return this.getParaFormatTargetsForRange(sel.start, sel.end);
+    if (sel) return this.getParaFormatTargetsForRange(sel.start, this.paraFormatEnd(sel.start, sel.end));
     const pos = this.cursor.getPosition();
     return this.getParaFormatTargetsForRange(pos, pos);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-29 다음 문단의 맨 처음에서 끝난 선택(세 번 누르기 = 문단 끝 부호까지)은 문단 서식·스타일에서 그 다음 문단을 뺀다
+   * — 한/글 2022 실측(세 번 누르고 가운데 정렬 → 그 문단만 가운데).
+   */
+  private paraFormatEnd(start: DocumentPosition, end: DocumentPosition): DocumentPosition {
+    if (end.charOffset !== 0 || (end.codeGap ?? 0) !== 0) return end;
+    if (end.parentParaIndex === undefined) {
+      if (start.parentParaIndex !== undefined) return end;
+      if (end.paragraphIndex > 0) {
+        const later = end.sectionIndex > start.sectionIndex || end.paragraphIndex > start.paragraphIndex;
+        return later ? { sectionIndex: end.sectionIndex, paragraphIndex: end.paragraphIndex - 1, charOffset: 0 } : end;
+      }
+      if (end.sectionIndex <= start.sectionIndex) return end;
+      const sec = end.sectionIndex - 1;
+      return { sectionIndex: sec, paragraphIndex: Math.max(0, this.wasm.getParagraphCount(sec) - 1), charOffset: 0 };
+    }
+    if (!isSameSelectionCellContainer(start, end)) return end;
+    const paraOf = (p: DocumentPosition) => p.cellPath?.length ? p.cellPath[p.cellPath.length - 1].cellParaIndex : p.cellParaIndex ?? 0;
+    const para = paraOf(end) - 1;
+    if (para < paraOf(start)) return end;
+    return {
+      ...end, codeGap: undefined, paragraphIndex: para, cellParaIndex: para,
+      ...(end.cellPath?.length ? { cellPath: end.cellPath.map((entry, i, all) => i < all.length - 1 ? entry : { ...entry, cellParaIndex: para }) } : {}),
+    };
   }
 
   /** 셀 블록 안 모든 셀의 모든 문단을 문단 서식 대상으로 만든다 */
@@ -3169,6 +3202,79 @@ export class InputHandler {
     }
   }
 
+  /** [hwpx-cowork] 2026-12-29 각주·미주 안에서 실제로 고른 범위(누르기만 한 접힌 선택은 null) */
+  private getNonEmptyFootnoteSelection(): ReturnType<CursorState['getFootnoteSelectionOrdered']> {
+    const selection = this.cursor.isInFootnote() ? this.cursor.getFootnoteSelectionOrdered() : null;
+    return selection && CursorState.compareFootnotePositions(selection.start, selection.end) !== 0 ? selection : null;
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-29 각주·미주에서 고른 글(없으면 접힌 캐럿)을 바꾼다. 종전에는 각주 선택을 아무도 보지 않아 친 글이 끼어들고
+   * Delete 는 한 글자만 지웠다. 스냅샷 하나라 되돌리기 한 번에 글자 모양까지 돌아온다.
+   * 여러 문단이면 앞 문단에 이어 붙이고(한/글과 같다), 글의 줄 바꿈은 문단으로 나눈다 — 문단 수가 달라진 각주는 서버가 각주째 옮긴다
+   * (engine/doc.js diffDocs, 2026-12-29).
+   */
+  private replaceFootnoteSelection(text: string, options: { operationType: string; allowCollapsed?: boolean }): boolean {
+    const cur = this.cursor;
+    if (!cur.isInFootnote()) return false;
+    const selected = this.getNonEmptyFootnoteSelection();
+    if (!selected && (!options.allowCollapsed || !text)) return false;
+    const [sec, para, ctrl] = [cur.fnSectionIdx, cur.fnParaIdx, cur.fnControlIdx];
+    const caret = { fnParaIdx: cur.fnInnerParaIdx, charOffset: cur.fnCharOffset };
+    const { start, end } = selected ?? { start: caret, end: caret };
+    const context = (at: { fnParaIdx: number; charOffset: number }): EditContext => ({
+      mode: 'footnote', sectionIdx: sec, paraIdx: para, controlIdx: ctrl,
+      footnoteIndex: cur.fnFootnoteIndex, pageNum: cur.fnPageNum, innerParaIdx: at.fnParaIdx, charOffset: at.charOffset,
+    });
+    const bodyPosition = cur.getPosition();
+    const after = { ...start };
+    try {
+      this.executeOperation({
+        kind: 'snapshot',
+        operationType: options.operationType,
+        editContext: context(caret),
+        editContextAfter: () => context(after),
+        operation: (wasm) => {
+          const texts = wasm.getFootnoteInfo(sec, para, ctrl).texts;
+          const cut = (p: number, from: number, to: number) => {
+            if (to > from) wasm.deleteTextInFootnote(sec, para, ctrl, p, from, to - from);
+          };
+          const length = (p: number) => Array.from(texts[p] ?? '').length;
+          if (start.fnParaIdx === end.fnParaIdx) cut(start.fnParaIdx, start.charOffset, end.charOffset);
+          else {
+            cut(end.fnParaIdx, 0, end.charOffset);
+            for (let p = end.fnParaIdx - 1; p > start.fnParaIdx; p--) cut(p, 0, length(p));
+            cut(start.fnParaIdx, start.charOffset, length(start.fnParaIdx));
+            for (let n = end.fnParaIdx - start.fnParaIdx; n > 0; n--) wasm.mergeParagraphInFootnote(sec, para, ctrl, start.fnParaIdx + 1);
+          }
+          text.split(/\r\n?|\n/).forEach((line, i) => {
+            if (i > 0) {
+              after.fnParaIdx = wasm.splitParagraphInFootnote(sec, para, ctrl, after.fnParaIdx, after.charOffset).fnParaIndex;
+              after.charOffset = 0;
+            }
+            if (!line) return;
+            wasm.insertTextInFootnote(sec, para, ctrl, after.fnParaIdx, after.charOffset, line);
+            after.charOffset += Array.from(line).length;
+          });
+          // 실패하면 고른 것이 그대로 남도록 끝까지 된 뒤에 푼다
+          cur.clearSelection();
+          return { ...bodyPosition };
+        },
+      });
+      this.selectionRenderer.clear();
+      return true;
+    } catch (err) {
+      console.warn('[InputHandler] 각주 범위 바꾸기 실패:', err);
+      return false;
+    }
+  }
+
+  /** [hwpx-cowork] 2026-12-29 각주에서 고른 글 위 한글 조합 — 지우기와 조합 글을 되돌리기 하나로 묶는다(머리말/꼬리말과 같은 길) */
+  private beginFootnoteSelectionComposition(): boolean {
+    this.headerFooterSelectionComposition = this.replaceFootnoteSelection('', { operationType: 'replaceSelectionInFootnote' });
+    return this.headerFooterSelectionComposition;
+  }
+
   /** IME 조합 시작 전 선택 삭제를 최종 조합 문자열과 같은 snapshot에 묶는다. */
   private beginHeaderFooterSelectionComposition(): boolean {
     const started = this.replaceHeaderFooterSelection('', {
@@ -3185,6 +3291,14 @@ export class InputHandler {
     this.headerFooterSelectionComposition = false;
     const cmd = this.history.peekUndoTop();
     if (!(cmd instanceof SubmodeSelectionSnapshotCommand)) return true;
+    if (this.cursor.isInFootnote()) { // [hwpx-cowork] 2026-12-29
+      cmd.updateContextAfter({
+        mode: 'footnote', sectionIdx: this.cursor.fnSectionIdx, paraIdx: this.cursor.fnParaIdx, controlIdx: this.cursor.fnControlIdx,
+        footnoteIndex: this.cursor.fnFootnoteIndex, pageNum: this.cursor.fnPageNum,
+        innerParaIdx: this.cursor.fnInnerParaIdx, charOffset: this.cursor.fnCharOffset,
+      });
+      return true;
+    }
     cmd.updateContextAfter({
       mode: 'headerFooter',
       sectionIdx: this.cursor.hfSectionIdx,
@@ -3198,6 +3312,10 @@ export class InputHandler {
   }
 
   private deleteSelection(options?: { deferRecord?: boolean }): void {
+    if (this.cursor.isInFootnote()) { // [hwpx-cowork] 2026-12-29 각주 안의 선택
+      if (!options?.deferRecord && this.canDeleteSelectionInFormMode()) this.replaceFootnoteSelection('', { operationType: 'deleteSelectionInFootnote' });
+      return;
+    }
     const hfSelection = this.getNonEmptyHeaderFooterSelection();
     if (hfSelection) {
       // HF paste는 별도 원자 치환 경로를 사용하므로 deferRecord로 분리 삭제하지 않는다.
@@ -5129,7 +5247,27 @@ export class InputHandler {
   }
 
   /** 문서 로딩 후 저장된 캐럿 위치에 캐럿을 배치한다 */
+  /**
+   * [hwpx-cowork] 2026-12-29 새 문서를 실은 뒤 앞 문서의 머리말/꼬리말·각주 편집 상태를 남기지 않는다 — 남으면 캐럿은 본문에 있는데
+   * 키는 (새 문서에 없을 수도 있는) 머리말로 간다. 고치던 자리를 되살리는 일은 호스트가 한다(플러그인 restoreSubEdit).
+   */
+  private leaveSubEditors(): void {
+    try {
+      if (this.cursor.isInHeaderFooter()) {
+        this.cursor.exitHeaderFooterMode();
+        emitHeaderFooterModeChanged(this.eventBus, this.cursor);
+      }
+      if (this.cursor.isInFootnote()) {
+        this.cursor.exitFootnoteMode();
+        this.eventBus.emit('footnoteModeChanged', false);
+      }
+    } catch (e) {
+      console.warn('[InputHandler] 머리말·각주 편집 정리 실패:', e);
+    }
+  }
+
   activateWithCaretPosition(): void {
+    this.leaveSubEditors();
     try {
       const savedPos = this.wasm.getCaretPosition();
       if (savedPos) {

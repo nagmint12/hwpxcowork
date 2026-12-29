@@ -97,6 +97,15 @@ export class OfficeError extends Error {
 }
 
 const nowIso = () => new Date().toISOString();
+/** [2026-12-29] Windows 에서 다른 읽기(알림을 받은 탭의 다시 읽기·목록)가 meta.json 을 잡고 있는 순간의 이름 바꾸기는 EPERM 으로 실패한다 → 조금 쉬었다 다시(server/store.js renameRetry 와 같은 뜻) */
+async function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { await fs.rename(from, to); return; } catch (e) {
+      if (i >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      await new Promise((r) => setTimeout(r, 10 * (i + 1)));
+    }
+  }
+}
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 /** 메모(댓글) op 만 든 묶음인가 — DOCX add_comment·reply_comment·resolve_comment, PPTX addComment */
@@ -491,7 +500,7 @@ export class OfficeStore {
     const file = path.join(this._docDir(meta.id), 'meta.json');
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(meta, null, 1));
-    await fs.rename(tmp, file);
+    await renameRetry(tmp, file);
     if (!quiet && this.afterSave) { try { this.afterSave(meta); } catch { /* 알림만 */ } }
   }
 
@@ -970,14 +979,17 @@ export class OfficeStore {
 
   async get(id) { return this._public(await this._load(id)); }
 
-  /** 모든 문서 meta(동기 — 폴더 지우기 검사처럼 동기 셈이 필요한 곳. 깨진 폴더는 건너뜀) */
+  /**
+   * 모든 문서 meta(동기 — 폴더 지우기 검사처럼 동기 셈이 필요한 곳. 깨진 폴더는 건너뜀).
+   * [2026-12-29] 진행 중인 튜토리얼 연습 문서(tutorialSession — server/tutorial-office.js)는 문서함 문서가 아니라 싣지 않는다(list 도 — HWPX server/tutorial-store.js 와 같은 뜻). id 로는 읽힌다
+   */
   peekAll() {
     if (!existsSync(this.dir)) return [];
     const out = [];
     for (const e of readdirSync(this.dir, { withFileTypes: true })) {
       if (!e.isDirectory() || !/^o[0-9a-f]{12}$/.test(e.name)) continue;
       const m = this.peekMeta(e.name);
-      if (m) out.push(m);
+      if (m && !m.tutorialSession) out.push(m);
     }
     return out;
   }
@@ -1026,7 +1038,7 @@ export class OfficeStore {
     const out = [];
     for (const e of await fs.readdir(this.dir, { withFileTypes: true })) {
       if (!e.isDirectory() || !/^o[0-9a-f]{12}$/.test(e.name)) continue;
-      try { out.push(this._public(await this._load(e.name))); } catch { /* 깨진 폴더는 건너뜀 */ }
+      try { const m = this._public(await this._load(e.name)); if (!m.tutorialSession) out.push(m); } catch { /* 깨진 폴더는 건너뜀 */ }
     }
     return out.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
   }

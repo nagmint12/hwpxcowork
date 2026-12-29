@@ -238,6 +238,7 @@ test('임시 서버: 작업 도구 다섯으로 맡기 → 읽기 → 고치기(
   // 이 한도는 바깥 제약이 아니라 늘어나는 것을 알아채려고 스스로 정한 값이다. 바깥 제약은 도구 하나의 설명 길이(Claude Code 4,096자)이고 tests/claude_cli_ai.test.mjs 가 본다
   //  · 12-29 edit 의 글 칸 texts(사용자 지시) +268, Claude 연결이면 '먼저 texts 에' 한 문장까지 +350. 근거: 배열 인자 속 한글은 Claude 의 다음 호출부터 글자마다 약 3.6토큰 더 되읽힌다
   //    (한글 10,045자 +36,253토큰 ↔ texts +154토큰 — test-lab 실행 1302) — 위 복구 길과 합쳐 14,810 → 15,256자(큰 쪽), 한도 = 잰 값 + 여유 34
+  //  · 12-30 구분 줄과 헷갈리는 글은 배열로(사용자 결정) +8 — texts 설명의 앞 글을 줄이고 한 구절을 넣음. Claude 연결 15,281 → 15,289자, 한도 그대로
   assert.ok(size < 15290, `v3(core) 도구 정의 ${size}자`);
   assert.match(v3.client.getInstructions(), /task\(맡기/);
   const all = await connect(srv, 'a'); open.push(all);

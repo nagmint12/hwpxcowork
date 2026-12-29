@@ -7,6 +7,8 @@
 // 2026-12-21 'OCR 로 글자 읽기' 칸(사용자 지시 — PDF 불러올 때 OCR 로 불러올지 개인이 고른다): 서버가 features.pdfOcr 를 알릴 때만 보이고,
 // 고른 값은 이 브라우저에 사람마다 기억한다(localStorage hwpx.pdfOcr:<이름>). 켜면 변환 머리글 x-pdf-ocr: 1 — 서버가 글자를 그림(윤곽)으로 그린 PDF 의 글을
 // PaddleOCR 한국어 모델로 읽어 글로 넣는다(engine/pdf2/ocrrows.js). 기본 끔.
+// [hwpx-cowork] 2026-12-29 [PPTX로 바꾸기]: 서버가 features.pdfPptx 에 'pdf2'(우리 엔진)를 알릴 때 단추 하나. POST /api/office 에 PDF 를 보내며
+// 머리글 x-convert: pptx → 쪽마다 슬라이드 한 장인 PPTX 문서(server/pdf-pptx.js). 처음에는 방식 1(GenOffice 변환기)·방식 2 두 단추였다 — 같은 날 사용자 결정으로 방식 2 만 남겼다.
 import { state, api } from './util.js';
 
 const feats = () => state.config?.features || {};
@@ -15,12 +17,15 @@ export const isPdfName = (name) => /\.pdf$/i.test(String(name || '').trim());
 /** 파일 고르기 accept 에 더할 것 — 바꾸기가 켜졌는데 PDF 가 아직 목록에 없으면 ',.pdf' */
 export const pdfAccept = (accept = '') => (pdfConvertOn() && !/(^|,)\.pdf(,|$)/i.test(String(accept)) ? ',.pdf' : '');
 
+/** PPTX 로 바꿀 수 있나 — 서버가 우리 엔진(pdf2)을 알린 때 */
+const pptxOn = () => { const on = feats().pdfPptx; return Array.isArray(on) && on.includes('pdf2'); };
+
 const ocrKey = () => `hwpx.pdfOcr:${state.me?.name || ''}`;
 /** 'OCR 로 글자 읽기'를 켰나(서버가 할 수 있고 이 사람이 켜 둔 때) */
 export const pdfOcrOn = () => { if (!feats().pdfOcr) return false; try { return localStorage.getItem(ocrKey()) === '1'; } catch { return false; } };
 const setPdfOcr = (on) => { try { if (on) localStorage.setItem(ocrKey(), '1'); else localStorage.removeItem(ocrKey()); } catch { /* 저장 못 함 — 이번만 */ } };
 
-/** 고른 PDF 들을 어떻게 열까 → 'hwpx' | 'view' | null(취소). 한 번에 고른 PDF 는 한 번만 묻는다 */
+/** 고른 PDF 들을 어떻게 열까 → 'hwpx' | 'view' | 'pptx' | null(취소). 한 번에 고른 PDF 는 한 번만 묻는다 */
 export function askPdfOpen({ names, canView }) {
   return new Promise((resolve) => {
     const list = (names || []).map((n) => String(n || '').split(/[\\/]/).pop());
@@ -37,7 +42,8 @@ export function askPdfOpen({ names, canView }) {
       ? '한글 문서로 바꾸면 본문은 이어지는 글로, 그 밖의 것은 쪽 위 제자리에 놓여 고칠 수 있습니다. 원본과 모양이 조금 다를 수 있고, 원본 PDF 는 따로 남지 않습니다.'
         + (feats().pdfPages ? ' 글로 바꾸지 못하는 PDF 는 쪽 모양 그대로 그림으로 넣습니다(글은 고칠 수 없습니다).' : '')
       : '한글 문서로 바꾸면 쪽마다 원본 모양 그대로 그림으로 들어갑니다(글은 고칠 수 없습니다). 원본 PDF 는 따로 남지 않습니다.')
-      + (canView ? ' PDF 그대로 보기는 원본 그대로 보여 주지만 글을 고칠 수는 없습니다.' : '');
+      + (canView ? ' PDF 그대로 보기는 원본 그대로 보여 주지만 글을 고칠 수는 없습니다.' : '')
+      + (pptxOn() ? ' 프레젠테이션(PPTX)으로 바꾸면 쪽마다 슬라이드 한 장이 됩니다.' : '');
     // OCR 칸 — 한글 문서로 바꿀 때만 쓰인다(PDF 그대로 보기에는 상관없다)
     let ocr = null;
     if (feats().pdfConvert && feats().pdfOcr) {
@@ -49,6 +55,14 @@ export function askPdfOpen({ names, canView }) {
       t.append(b, s); lab.append(ocr, t);
       box.append(lab);
     }
+    // PPTX 단추 — 기존 단추 줄 위의 따로 줄(네 단추를 한 줄에 두면 창 폭을 넘는다)
+    const pptx = [];
+    if (pptxOn()) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'PPTX로 바꾸기'; b.dataset.testid = 'pdf-open-pptx';
+      b.onclick = () => done('pptx');
+      const r = document.createElement('div'); r.className = 'agency-style-actions'; r.append(b); box.append(r);
+      pptx.push(b);
+    }
     const row = document.createElement('div'); row.className = 'agency-style-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '취소'; cancel.dataset.testid = 'pdf-open-cancel';
     const view = canView ? document.createElement('button') : null;
@@ -56,7 +70,8 @@ export function askPdfOpen({ names, canView }) {
     const hwpx = document.createElement('button'); hwpx.type = 'button'; hwpx.className = 'primary'; hwpx.textContent = '한글 문서(HWPX)로 바꾸기'; hwpx.dataset.testid = 'pdf-open-hwpx';
     const order = [cancel, view, hwpx].filter(Boolean);
     row.append(...order); box.prepend(h, p, files, note); box.append(row); back.append(box);   // 차례: 제목·글·파일·안내·(OCR 칸)·단추
-    if (ocr) order.unshift(ocr);   // Tab 차례: OCR 칸 → 취소 → … → 바꾸기
+    order.unshift(...pptx);
+    if (ocr) order.unshift(ocr);   // Tab 차례: OCR 칸 → PPTX 단추 → 취소 → … → 바꾸기
     const before = document.activeElement;
     const done = (v) => { document.removeEventListener('keydown', onKey, true); back.remove(); try { before?.focus?.(); } catch { /* 없음 */ } resolve(v); };
     const onKey = (e) => {
@@ -91,6 +106,16 @@ export async function uploadPdfAsHwpx(body, headers, { onStep } = {}) {
   const pack = await renderPdfPages(body, { onStep });
   const doc = await api('/api/docs', { method: 'POST', body: pack, raw: true, headers: { ...headers, 'x-convert': 'pages' } });
   return { ...doc, asPages: true };
+}
+
+/**
+ * PDF 를 PPTX 문서로 올린다 → 서버의 office 문서(+ converted { engine, pages, ms }).
+ * 머리글 x-pdf-pptx-engine: pdf2 는 길이 둘이던 앞 판 서버가 다른 길을 고르지 않게 보낸다(새 서버는 pdf2 만 받는다).
+ * where = 문서함 자리({ space, owner, folderId }) — genoffice-lib.js uploadOfficeBytes 와 같은 쿼리.
+ */
+export function uploadPdfAsPptx(body, where, name) {
+  const q = where?.folderId ? `folderId=${encodeURIComponent(where.folderId)}` : `space=${where?.space === 'public' ? 'public' : 'private'}`;
+  return api(`/api/office?${q}`, { method: 'POST', body, raw: true, headers: { 'x-file-name': encodeURIComponent(String(name || 'document.pdf')), 'x-convert': 'pptx', 'x-pdf-pptx-engine': 'pdf2' } });
 }
 
 let pdfjsLoad = null;

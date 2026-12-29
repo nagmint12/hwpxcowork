@@ -12,7 +12,7 @@ use crate::document_core::helpers::{
     parse_json_i16_array, parse_para_shape_mods,
 };
 use crate::document_core::{
-    header_footer_apply_from_u8, header_footer_apply_to_u8, ClipboardData, DocumentCore,
+    header_footer_apply_from_target, header_footer_apply_to_u8, ClipboardData, DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -45,6 +45,14 @@ impl DocumentCore {
         ))
     }
 
+    /// [hwpx-cowork] 2026-12-29 머리말/꼬리말 정의를 고칠 쪽(`header_footer_edit_page`). `source_page` 가 음수이면 지금 쪽 없이 묻는다.
+    ///
+    /// 반환: JSON `{"ok":true,"pageIndex":N,"sectionIdx":N}`
+    pub fn get_header_footer_edit_page_native(&self, section_idx: usize, is_header: bool, apply_to: u32, source_page: i32) -> Result<String, HwpError> {
+        let page_index = self.header_footer_edit_page(section_idx, is_header, apply_to, u32::try_from(source_page).ok())?;
+        Ok(format!("{{\"ok\":true,\"pageIndex\":{page_index},\"sectionIdx\":{section_idx}}}"))
+    }
+
     /// 머리말/꼬리말 조회 — JSON 반환
     ///
     /// 존재하면: `{"ok":true,"exists":true,"applyTo":0,"paraCount":N,"text":"..."}`
@@ -53,7 +61,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
@@ -62,8 +70,8 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
-        let apply = header_footer_apply_from_u8(apply_to);
-        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
+        let apply = header_footer_apply_from_target(apply_to);
+        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply_to) {
             let section = &self.document.sections[section_idx];
             let ctrl = &section.paragraphs[pi].controls[ci];
             let (paragraphs, at) = match ctrl {
@@ -80,7 +88,7 @@ impl DocumentCore {
             let label = apply_label(at);
             Ok(format!(
                 "{{\"ok\":true,\"exists\":true,\"kind\":\"{}\",\"applyTo\":{},\"label\":\"{}\",\"paraIndex\":{},\"controlIndex\":{},\"paraCount\":{},\"text\":\"{}\"}}",
-                kind, header_footer_apply_to_u8(at), label, pi, ci, paragraphs.len(),
+                kind, apply_to, label, pi, ci, paragraphs.len(),
                 super::super::helpers::json_escape(&text)
             ))
         } else {
@@ -96,7 +104,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
@@ -105,9 +113,9 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         if self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .is_some()
         {
             let kind = if is_header { "머리말" } else { "꼬리말" };
@@ -128,7 +136,7 @@ impl DocumentCore {
             Control::Header(Box::new(Header {
                 apply_to: apply,
                 paragraphs: vec![empty_para],
-                raw_attr: apply_to as u32,
+                raw_attr: header_footer_apply_to_u8(apply) as u32,
                 raw_ctrl_extra: Vec::new(),
                 ..Default::default()
             }))
@@ -136,7 +144,7 @@ impl DocumentCore {
             Control::Footer(Box::new(Footer {
                 apply_to: apply,
                 paragraphs: vec![empty_para],
-                raw_attr: apply_to as u32,
+                raw_attr: header_footer_apply_to_u8(apply) as u32,
                 raw_ctrl_extra: Vec::new(),
                 ..Default::default()
             }))
@@ -161,7 +169,7 @@ impl DocumentCore {
 
         // 생성된 컨트롤 위치 반환
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .expect("방금 생성한 컨트롤을 찾을 수 없음");
 
         let kind = if is_header { "header" } else { "footer" };
@@ -177,12 +185,12 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Result<&mut Paragraph, HwpError> {
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!(
@@ -225,11 +233,11 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Option<&Paragraph> {
-        let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self.find_header_footer_control(section_idx, is_header, apply)?;
+        let apply = header_footer_apply_from_target(apply_to);
+        let (pi, ci) = self.find_header_footer_control(section_idx, is_header, apply_to)?;
         let ctrl = &self.document.sections[section_idx].paragraphs[pi].controls[ci];
         match ctrl {
             Control::Header(h) => h.paragraphs.get(hf_para_idx),
@@ -243,11 +251,11 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<&[Paragraph], HwpError> {
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string())
             })?;
@@ -265,11 +273,11 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<&mut Vec<Paragraph>, HwpError> {
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string())
             })?;
@@ -287,7 +295,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         text: &str,
@@ -336,7 +344,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         count: usize,
@@ -395,7 +403,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         restore_meta: Option<ParaMeta>,
@@ -407,9 +415,9 @@ impl DocumentCore {
             )));
         }
 
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
@@ -472,7 +480,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
@@ -487,9 +495,9 @@ impl DocumentCore {
             ));
         }
 
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
@@ -539,7 +547,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
@@ -548,9 +556,9 @@ impl DocumentCore {
                 section_idx
             )));
         }
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!("{}이 존재하지 않습니다", kind))
@@ -587,7 +595,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: usize,
         start_char_offset: usize,
         end_hf_para_idx: usize,
@@ -696,7 +704,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: usize,
         start_char_offset: usize,
         end_hf_para_idx: usize,
@@ -782,7 +790,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
     ) -> Result<String, HwpError> {
@@ -805,7 +813,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: usize,
         start_char_offset: usize,
         end_hf_para_idx: usize,
@@ -898,7 +906,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
@@ -907,9 +915,9 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
         let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+            .find_header_footer_control(section_idx, is_header, apply_to)
             .ok_or_else(|| {
                 let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!(
@@ -943,13 +951,15 @@ impl DocumentCore {
         &self,
         current_section_idx: usize,
         current_is_header: bool,
-        current_apply_to: u8,
+        current_apply_to: u32,
     ) -> Result<String, HwpError> {
         let mut items = Vec::new();
         let mut current_index: i32 = -1;
-        let current_apply = header_footer_apply_from_u8(current_apply_to);
+        // [hwpx-cowork] 2026-12-29 같은 종류가 여럿이면 저마다 다른 편집 대상이다(applyTo 의 위 비트)
+        let current = self.find_header_footer_control(current_section_idx, current_is_header, current_apply_to);
 
         for (si, section) in self.document.sections.iter().enumerate() {
+            let mut seen = [0usize; 6];
             for (pi, para) in section.paragraphs.iter().enumerate() {
                 for (ci, ctrl) in para.controls.iter().enumerate() {
                     let (is_header, apply) = match ctrl {
@@ -959,11 +969,13 @@ impl DocumentCore {
                     };
                     let kind = if is_header { "머리말" } else { "꼬리말" };
                     let label = apply_label(apply);
-                    let at = header_footer_apply_to_u8(apply);
+                    let nth = &mut seen[header_footer_apply_to_u8(apply) as usize + if is_header { 0 } else { 3 }];
+                    let at = crate::document_core::header_footer_target_value(apply, *nth);
+                    *nth += 1;
 
                     if si == current_section_idx
                         && is_header == current_is_header
-                        && apply == current_apply
+                        && current == Some((pi, ci))
                     {
                         current_index = items.len() as i32;
                     }
@@ -1036,24 +1048,8 @@ impl DocumentCore {
                     let para_idx = hf.para_index;
                     let ctrl_idx = hf.control_index;
 
-                    // apply_to 추출
-                    let apply_to = if let Some(section) = self.document.sections.get(section_idx) {
-                        if let Some(para) = section.paragraphs.get(para_idx) {
-                            if let Some(ctrl) = para.controls.get(ctrl_idx) {
-                                match ctrl {
-                                    Control::Header(h) => header_footer_apply_to_u8(h.apply_to),
-                                    Control::Footer(f) => header_footer_apply_to_u8(f.apply_to),
-                                    _ => 0,
-                                }
-                            } else {
-                                0
-                            }
-                        } else {
-                            0
-                        }
-                    } else {
-                        0
-                    };
+                    // [hwpx-cowork] 2026-12-29 이 쪽에 실제로 그려지는 그 정의(같은 종류가 여럿일 때 첫째가 아니라)
+                    let apply_to = self.header_footer_target_at(section_idx, para_idx, ctrl_idx).map_or(0, |(_, target)| target);
 
                     return Ok(format!(
                         "{{\"ok\":true,\"pageIndex\":{},\"sectionIdx\":{},\"isHeader\":{},\"applyTo\":{}}}",
@@ -1101,7 +1097,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) {
         use crate::renderer::hwpunit_to_px;
@@ -1135,8 +1131,8 @@ impl DocumentCore {
         let final_width = (available_width - margin_left - margin_right).max(0.0);
 
         // 가변 참조로 리플로우 실행
-        let apply = header_footer_apply_from_u8(apply_to);
-        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
+        let apply = header_footer_apply_from_target(apply_to);
+        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply_to) {
             let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
             let paragraphs = match ctrl {
                 Control::Header(h) => &mut h.paragraphs,
@@ -1160,7 +1156,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Result<String, HwpError> {
         let para = self
@@ -1176,7 +1172,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
@@ -1253,7 +1249,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         field_type: u8,
@@ -1313,7 +1309,7 @@ impl DocumentCore {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         template_id: u8,
     ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
@@ -1329,18 +1325,24 @@ impl DocumentCore {
             )));
         }
 
-        let apply = header_footer_apply_from_u8(apply_to);
+        let apply = header_footer_apply_from_target(apply_to);
 
-        // 1) 기존 HF가 있으면 삭제
-        if self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .is_some()
-        {
-            self.delete_header_footer_native(section_idx, is_header, apply_to)?;
+        // 1) 기존 HF가 있으면 삭제 2) 새 HF 생성 (빈 문단 1개)
+        // [hwpx-cowork] 2026-12-29 같은 종류의 둘째부터는 지우고 만들면 구역 첫 문단에 생겨 첫째가 된다 — 그 자리에서 글만 비운다.
+        let found = self.find_header_footer_control(section_idx, is_header, apply_to);
+        if let Some((pi, ci)) = found.filter(|_| apply_to >> 2 > 0) {
+            self.document.sections[section_idx].raw_stream = None;
+            match &mut self.document.sections[section_idx].paragraphs[pi].controls[ci] {
+                Control::Header(h) => h.paragraphs = vec![Paragraph::default()],
+                Control::Footer(f) => f.paragraphs = vec![Paragraph::default()],
+                _ => {}
+            }
+        } else {
+            if found.is_some() {
+                self.delete_header_footer_native(section_idx, is_header, apply_to)?;
+            }
+            self.create_header_footer_native(section_idx, is_header, apply_to)?;
         }
-
-        // 2) 새 HF 생성 (빈 문단 1개)
-        self.create_header_footer_native(section_idx, is_header, apply_to)?;
 
         // 빈 템플릿이면 여기서 종료
         if template_id == 0 {
@@ -2028,7 +2030,7 @@ mod tests {
         }
 
         // 편집 시나리오: 7페이지(인덱스6), 8페이지(인덱스7) 머리말 구조 확인
-        for apply_to_val in [0u8, 1, 2] {
+        for apply_to_val in [0u32, 1, 2] {
             for sec_idx in 0..num_sections {
                 let result = core
                     .get_header_footer_native(sec_idx, true, apply_to_val)
@@ -2072,8 +2074,8 @@ mod tests {
                         if let Some(para) = section.paragraphs.get(pi) {
                             if let Some(ctrl) = para.controls.get(ci) {
                                 let apply_to = match ctrl {
-                                    Control::Header(h) => header_footer_apply_to_u8(h.apply_to),
-                                    Control::Footer(f) => header_footer_apply_to_u8(f.apply_to),
+                                    Control::Header(h) => header_footer_apply_to_u8(h.apply_to) as u32,
+                                    Control::Footer(f) => header_footer_apply_to_u8(f.apply_to) as u32,
                                     _ => 255,
                                 };
                                 eprintln!(
@@ -2096,7 +2098,7 @@ mod tests {
 
         // 텍스트 삽입 테스트
         eprintln!("\n--- 텍스트 삽입 테스트 ---");
-        for apply_to_val in [0u8, 1, 2] {
+        for apply_to_val in [0u32, 1, 2] {
             for sec_idx in 0..num_sections {
                 let result = core.insert_text_in_header_footer_native(
                     sec_idx,
@@ -2309,5 +2311,72 @@ mod tests {
              (before={before_lines}줄, after={after_lines}줄 — self.styles가 stale이면 \
              새 para_shape_id 조회가 None이 되어 margin=0으로 폴백, after==before로 남는다)"
         );
+    }
+}
+
+/// [hwpx-cowork] 2026-12-29 한 구역에 같은 종류의 머리말·꼬리말이 여럿일 때의 편집 대상과 편집 쪽(한/글 2022 실측: 누른 머리말을, 그 머리말이 시작되는 쪽에서).
+#[cfg(test)]
+mod same_kind_targets {
+    use super::*;
+
+    /// 네 쪽 한 구역 — 1쪽 양 쪽 'AAA', 3쪽 양 쪽 'BBB'·짝수 쪽 'EVEN'
+    fn sample() -> DocumentCore {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        for page in 0..3 {
+            core.insert_text_native(0, page, 0, "본문").unwrap();
+            core.insert_page_break_native(0, page, 2).unwrap();
+        }
+        core.create_header_footer_native(0, true, 0).unwrap();
+        core.insert_text_in_header_footer_native(0, true, 0, 0, 0, "AAA").unwrap();
+        for (apply_to, text) in [(HeaderFooterApply::Both, "BBB"), (HeaderFooterApply::Even, "EVEN")] {
+            let mut para = Paragraph::default();
+            para.insert_text_at(0, text);
+            let host = &mut core.document.sections[0].paragraphs[2];
+            host.controls.push(Control::Header(Box::new(Header { apply_to, paragraphs: vec![para], ..Default::default() })));
+            host.align_ctrl_data_records();
+            host.char_count += 8;
+        }
+        core.recompose_changed(0, LayoutChange::Section);
+        core.paginate_if_needed();
+        core
+    }
+    fn text(core: &DocumentCore, target: u32) -> String {
+        core.get_hf_paragraphs_ref(0, true, target).unwrap().iter().map(|p| p.text.as_str()).collect()
+    }
+
+    #[test]
+    fn each_page_edits_the_header_it_shows() {
+        let mut core = sample();
+        let targets: Vec<_> = (0..4).map(|page| core.resolve_header_footer_target(page, true)).collect();
+        assert_eq!(targets, [(0, 0), (0, 0), (0, 4), (0, 1)], "둘째 양 쪽 머리말 = 0 | 1<<2");
+        core.insert_text_in_header_footer_native(0, true, 4, 0, 0, "*").unwrap();
+        assert_eq!([text(&core, 0), text(&core, 4), text(&core, 1)], ["AAA", "*BBB", "EVEN"]);
+        core.delete_header_footer_native(0, true, 4).unwrap();
+        assert_eq!([text(&core, 0), text(&core, 1)], ["AAA", "EVEN"]);
+        assert!(core.get_hf_paragraphs_ref(0, true, 4).is_err());
+    }
+
+    #[test]
+    fn edit_page_is_the_shown_page_or_where_the_header_starts() {
+        let core = sample();
+        let page = |target, source| core.header_footer_edit_page(0, true, target, source).unwrap();
+        assert_eq!([page(0, Some(0)), page(0, Some(1)), page(4, Some(2)), page(1, Some(3))], [0, 1, 2, 3], "보이는 쪽에 머문다");
+        assert_eq!([page(0, Some(2)), page(4, Some(0)), page(4, None), page(1, Some(0))], [0, 2, 2, 2], "안 보이면 시작되는 쪽");
+        for (target, at) in [(4, 2), (1, 2), (1, 3)] {
+            let rect = core.get_cursor_rect_in_header_footer_native(0, true, target, 0, 0, at).unwrap();
+            assert!(rect.starts_with(&format!("{{\"pageIndex\":{at},")), "{target} {rect}");
+        }
+    }
+
+    #[test]
+    fn list_and_template_keep_later_headers_in_place() {
+        let mut core = sample();
+        let list: serde_json::Value = serde_json::from_str(&core.get_header_footer_list_native(0, true, 4).unwrap()).unwrap();
+        assert_eq!(list["currentIndex"], 1);
+        assert_eq!(list["items"].as_array().unwrap().iter().map(|i| i["applyTo"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 4, 1]);
+        core.apply_hf_template_native(0, true, 4, 0).unwrap();
+        assert_eq!([text(&core, 0), text(&core, 4), text(&core, 1)], ["AAA", "", "EVEN"]);
+        assert_eq!(core.find_header_footer_control(0, true, 4).unwrap().0, 2);
     }
 }

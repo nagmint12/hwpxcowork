@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { startServer, uploadDoc } from './helpers/server.mjs';
 import { connectV3 } from './helpers/mcp3.mjs';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { claudeMcpPrompt } from '../server/claude-cli-ai.js';
 import { AiProposer } from '../server/ai.js';
 import { apiTaskPromptV2, CLAUDE_TEXTS_NOTE } from '../server/editor-instructions.js';
@@ -11,14 +12,43 @@ import { splitTexts, parseTsv, editTexts, textRef } from '../server/mcp2/edit-te
 
 const root = path.resolve(import.meta.dirname, '..');
 const REPORT = path.join(root, 'tutorial', 'AI 활용 심화 — 연습 보고서.hwpx');
+const BLANK = path.join(root, 'server', 'templates', 'blank.hwpx');
 
 test('글 모음 나누기: 번호 줄 · CRLF · 글 안의 빈 줄 · 두 번 나온 번호 · 앞에 붙은 글', () => {
   const a = splitTexts('=== 1\r\n첫 글\r\n\r\n둘째 문단\r\n\r\n=== 2 ===\n  들여 쓴 글\n');
   assert.deepEqual([...a.map], [[1, '첫 글\n\n둘째 문단'], [2, '  들여 쓴 글']]); assert.equal(a.stray, ''); assert.equal(a.dups.size, 0);
   const b = splitTexts('머리\n=== 1\n가\n=== 1\n나'); assert.equal(b.stray, '머리'); assert.deepEqual([...b.dups], [1]);
   assert.equal(splitTexts('=== 1\n식은 a === 2 이다').map.get(1), '식은 a === 2 이다', '줄 가운데의 === 는 글이다');
-  // 검증에서 나온 결함(12-28): 끝 빈칸을 떼어 낱말이 붙던 것 · 본문의 번호 줄을 적는 길
-  assert.equal(splitTexts('=== 1\n굵은 말 \n\n=== 2\n보통').map.get(1), '굵은 말 '); assert.equal(splitTexts('=== 1\n앞\n\\=== 3\n뒤').map.get(1), '앞\n=== 3\n뒤');
+  // 검증에서 나온 결함(12-28): 끝 빈칸을 떼어 낱말이 붙던 것
+  assert.equal(splitTexts('=== 1\n굵은 말 \n\n=== 2\n보통').map.get(1), '굵은 말 ');
+});
+
+// 2026-12-30 사용자 결정: 구분 줄과 헷갈리는 글은 texts 가 아니라 배열에 바로 적는다(SQL 의 값 묶기처럼 — 배열의 글은 나누지 않는다).
+// 0.9.9 결함: '\=== 가' 의 역슬래시가 알림 없이 빠졌고 '\=== 3' 은 부호인지 원문인지 가릴 수 없었다
+test('구분 줄과 헷갈리는 글: 번호가 아닌 줄은 적은 그대로, 번호 줄 꼴은 벗기지도 저장하지도 않고 배열에 바로 적게 한다', () => {
+  for (const line of ['\\=== 가', '\\===', '\\\\=== 제목 ===', '\\====', '\\=== 3 장', '\\=== 1234567', ' \\=== 3', ' === 3', '=== 가', '===', '=== 3.', '=== /1', '\\']) {
+    const r = splitTexts('=== 1\n앞\n' + line + '\n뒤'); assert.equal(r.map.get(1), '앞\n' + line + '\n뒤'); assert.deepEqual([r.unsure.size, r.dups.size, r.stray], [0, 0, ''], line);
+  }
+  const at = (texts, ops = [{ op: 'insert', text: { t: 1 } }]) => { const box = editTexts(texts); const out = box.fill(ops); return { out, errors: box.check(out) }; };
+  for (const line of ['\\=== 3', '\\\\=== 3', '\\=== 3 ===', '\\===1']) {
+    const { out, errors } = at('=== 1\n앞\n' + line + '\n뒤'); assert.deepEqual(out[0].text, { t: 1 }, '글을 넣지 않고 남긴다'); assert.equal(errors.length, 1); assert.equal(errors[0].index, 0); assert.ok(errors[0].error.includes('「' + line + '」') && /patch 로 그 글의 자리에 바로 적는다/.test(errors[0].error), errors[0].error);
+  }
+  // 배열에 바로 적은 글은 무엇이 들어 있어도 나누지 않는다
+  const raw = '=== 1\n\\=== 2\n=== 3\n\n'; const mixed = at('=== 1\n보통 글', [{ op: 'insert', text: raw }, { op: 'insert', text: { t: 1 } }]); assert.deepEqual(mixed, { out: [{ op: 'insert', text: raw }, { op: 'insert', text: '보통 글' }], errors: [] });
+  // 본문의 '=== 3' 때문에 번호가 겹치면 그 앞 글들도 잘렸을 수 있어 넣지 않는다 — 3번만 다시 받아 잘린 글이 저장되지 않게
+  const twice = at('=== 1\n앞\n=== 3\n뒤\n=== 2\n둘\n=== 3\n셋', [1, 2, 3].map((n) => ({ op: 'insert', text: { t: n } }))); assert.deepEqual(twice.out.map((o) => o.text), [{ t: 1 }, { t: 2 }, { t: 3 }]); assert.match(twice.errors[0].error, /1번 글은 두 번 있는 '=== 3' 줄 앞에서 잘렸을 수 있다/);
+  assert.deepEqual(at('=== 1\n가\n=== 2\n나\n=== 1\n다', [{ op: 'insert', text: { t: 2 } }]).out[0].text, { t: 2 }); assert.equal(at('=== 4\n멀쩡\n=== 1\n가\n=== 2\n나\n=== 2\n다', [{ op: 'insert', text: { t: 4 } }]).out[0].text, '멀쩡', '겹친 줄 바로 앞이 아닌 글은 그대로 쓴다');
+  // 가리키는 op 가 없는 번호는 본문의 줄일 수 있다 — 어느 글이 거기서 잘렸는지 알린다(이어진 남는 번호는 그 앞의 쓰는 글 하나)
+  const loose = at('=== 1\n앞\n=== 7\n중간\n=== 8\n뒤\n=== 2\n둘', [1, 2].map((n) => ({ op: 'insert', text: { t: n } }))); assert.equal(loose.errors.length, 1); assert.match(loose.errors[0].error, /7·8번 글을 가리키는 op 가 없어.*본문에 있는 줄이면 1번 글이 거기서 잘린 것이다.*버릴 글일 때만/);
+  // 줄을 마구 섞은 글 3,000개: 저장되는 글은 원문과 한 글자도 다르지 않고, 다를 수 있는 것은 모두 걸린다(끝 빈 줄만 예외 — 배열에 적을 몫)
+  let seed = 20261230; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); }; let kept = 0; let held = 0;
+  const LINES = ['', ' ', '글', '굵은 말 ', '=== 1', '=== 2 ===', '===3', '=== 9', '\\=== 1', '\\\\=== 2', '\\=== 가', '\\===', '\\', '가\t"나 ""다"""', '식은 a === 2 이다'];
+  for (let i = 0; i < 3000; i++) {
+    const src = [1, 2, 3].map(() => Array.from({ length: 1 + rnd(4) }, () => LINES[rnd(rnd(3) ? 4 : LINES.length)]).join('\n').replace(/(?:\n *)+$/, '')); if (src.some((x) => !x)) continue;
+    const { out, errors } = at(src.map((x, k) => '=== ' + (k + 1) + '\n' + x).join(rnd(2) ? '\n' : '\n\n'), [1, 2, 3].map((n) => ({ op: 'insert', text: { t: n } }))); if (errors.length) { held++; assert.ok(src.some((x) => /^\\*===[ \t]*\d/m.test(x)), '걸릴 까닭이 없는 글: ' + JSON.stringify(src)); continue; }
+    kept++; assert.deepEqual(out.map((o) => o.text), src);
+  }
+  assert.ok(kept > 500 && held > 300, kept + '·' + held);
 });
 
 test('가리키는 꼴과 TSV: {t:n} 만 받고, rows·values 자리는 표로 푼다', () => {
@@ -79,6 +109,58 @@ test('임시 서버: texts 로 낸 edit = 글을 바로 적은 edit, 번호가 �
   assert.ok(!patched.failed?.length, JSON.stringify(patched.failed)); assert.equal(await shown(d5), await shown(d1));
 });
 
+/**
+ * 내려받은 HWPX 의 파일 모두 { '<보기>:<파일>': 내용 }. 저장할 때마다 새로 뽑는 값만 고정한다 — 표·메모 필드의 난수 id(차례 번호로 바꿔 짝은 남는다)와 메모·변경 추적의 시각(작업 기록 메모의 상태·이력 줄은 분까지 적는다).
+ * 배열끼리 견준 대조군이 같아야 이 고정이 충분한 것이고, 글을 한 글자 바꾼 대조군은 달라야 한다
+ */
+const steady = (xml) => { const ids = new Map(); const no = (v) => { if (!ids.has(v)) ids.set(v, 'R' + (ids.size + 1)); return ids.get(v); };
+  return xml.replace(/(<hp:(?:fieldBegin|tbl) id=|\bfieldid=|\bbeginIDRef=)"(\d+)"/g, (_, k, v) => k + '"' + no(v) + '"').replace(/(MEMO\/\d+\/\d+\/)\d+\/\d+\//g, '$1T/').replace(/(?<=상태: [^<]*)\d\d-\d\d \d\d:\d\d|(?<=이력: [^<]*)\d\d:\d\d/g, 'TIME').replace(/\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z/g, 'TIME'); };
+async function savedHwpx(srv, id) {
+  const A = srv.api('a'); for (const p of (await A('/api/docs/' + id + '/proposals')).filter((x) => x.status === 'pending')) await A('/api/docs/' + id + '/proposals/' + p.pid + '/apply', { method: 'POST', body: {} });
+  const out = {}; for (const kind of ['tracked', 'final']) { const zip = await JSZip.loadAsync(await A('/api/docs/' + id + '/file?kind=' + kind)); for (const name of Object.keys(zip.files).filter((n) => !zip.files[n].dir).sort()) { const b = await zip.file(name).async('nodebuffer'); out[kind + ':' + name] = /\.(?:xml|hpf)$/.test(name) ? steady(b.toString('utf8')) : b.toString('base64'); } }
+  return out;
+}
+/** 본문 XML 의 문단마다 글(메모 글은 뺀다). 문단 안 줄바꿈은 ⏎ */
+const paragraphsOf = (files) => { const xml = files['final:Contents/section0.xml'].replace(/<hp:fieldBegin [\s\S]*?<\/hp:fieldBegin>/g, ''); return [...xml.matchAll(/<hp:p [\s\S]*?(?=<hp:p |<\/hs:sec>)/g)].map((p) => [...p[0].matchAll(/<hp:t(?:\/>|>([\s\S]*?)<\/hp:t>)/g)].map((x) => x[1] ?? '').join('').replaceAll('<hp:lineBreak/>', '⏎').replaceAll('&quot;', '"')); };
+
+test('저장한 HWPX: 배열로 적은 글과 texts 로 적은 글의 파일이 모두 같고, 구분 줄과 헷갈리는 글은 배열로만 원문 그대로 들어간다', { timeout: 240000 }, async (t) => {
+  const srv = await startServer({ ai: 'mock' }); t.after(() => srv.stop()); const m = await connectV3(srv, 'a', { agent: 'Claude' }); t.after(() => m.close());
+  const upload = async (file = BLANK) => (await uploadDoc(srv.base, srv.tokens.a, file, '비교.hwpx')).id; const okay = (r) => { assert.ok(!r.failed?.length, JSON.stringify(r.failed)); return r; };
+  const save = async (args, { file = BLANK, then = null } = {}) => { const id = await upload(file); let r = okay(await m.call('edit', { doc_id: id, ...args, ...(then ? { dry_run: true } : {}) })); if (then) r = okay(await m.call('edit', { doc_id: id, dry_run_id: r.dry_run_id, ...then })); assert.ok(r.saved.length); return savedHwpx(srv, id); };
+  const same = (a, b, what) => { assert.deepEqual(Object.keys(b), Object.keys(a), what); const off = Object.keys(a).filter((k) => a[k] !== b[k]); const k = off[0]; let i = 0; while (k && a[k][i] === b[k][i]) i++; assert.deepEqual(off, [], what + ' — 다른 파일' + (k ? ': ' + a[k].slice(Math.max(0, i - 80), i + 80) + ' ↔ ' + b[k].slice(Math.max(0, i - 80), i + 80) : '')); };
+  const one = (x) => [{ op: 'insert', after: 's0/p0', paragraphs: [{ text: x }] }];
+  // 대조군: 배열 ↔ 배열은 같고, 한 글자가 다르면 다르다(시각·난수 고정이 글의 차이를 가리지 않는다)
+  const base = await save({ ops: one('\\=== 가') }); same(base, await save({ ops: one('\\=== 가') }), '대조군'); assert.notEqual((await save({ ops: one('=== 가') }))['final:Contents/section0.xml'], base['final:Contents/section0.xml']);
+
+  const PLAIN = '앞 글\n\\=== 가\n\\\\=== 나\n=== 다 ===\n\n뒷 글'; const RISKY = '앞 글\n=== 3\n\\=== 3\n\\\\=== 3\n\n끝 글\n\n';
+  const where = {
+    '문단 넣기': one, '문단 바꾸기': (x) => [{ op: 'replace', at: 's0/p0', whole: true, with: x }], '표 칸': (x) => [{ op: 'table', after: 's0/p0', rows: [['구분', '값'], ['가', x]] }], '메모': (x) => [{ op: 'memo', at: 's0/p0', text: x }],
+    '서식 조각': (x) => [{ op: 'insert', after: 's0/p0', paragraphs: [{ runs: [{ text: '굵은 말 ', char: { bold: true } }, { text: x.t ? x : x.replaceAll('\n', ' ') }] }] }],
+  };
+  for (const [name, op] of Object.entries(where)) { const src = name === '서식 조각' ? '\\=== 가 끝 빈칸 ' : PLAIN; same(await save({ ops: op(src) }), await save({ ops: op({ t: 1 }), texts: '=== 1\n' + src + '\n\n' }), name); }
+  // 배열로 적은 위험한 글은 저장된 문단이 원문과 같다. 끝 빈 줄은 한 문단 글에서만 줄바꿈으로 남는다(여러 문단 글의 끝 빈 줄은 0.9.9 의 배열도 뗀다 — test-lab 실행 2170)
+  const hard = paragraphsOf(await save({ ops: one(RISKY) })); const from = hard.indexOf('앞 글'); assert.deepEqual(hard.slice(from, from + 6), ['앞 글', '=== 3', '\\=== 3', '\\\\=== 3', '', '끝 글']); assert.ok(paragraphsOf(await save({ ops: one('한 문단\n\n') })).includes('한 문단⏎⏎'));
+
+  // 섞어 쓰기: 위험한 글만 배열에, 나머지는 texts 에 — 모두 배열로 낸 것과 같다(바꾸기·까닭·문단·표, 미리 해 본 뒤 저장, CRLF)
+  const rows = [['구분', '설명'], ['\\=== 가', '큰 "따옴표"\n둘째 줄'], ['끝', '']]; const tsv = '구분\t설명\n\\=== 가\t"큰 ""따옴표""\n둘째 줄"\n끝\t'; const file = REPORT;
+  const ops = (a, b, c, d) => [{ op: 'replace', at: 's0/p0', whole: true, with: a, reason: b }, { op: 'insert', after: 's0/p1', paragraphs: [{ text: c }, { text: '보통 문단' }] }, { op: 'table', after: 's0/p1', rows: d, caption: '비교 표' }];
+  const refs = ops({ t: 1 }, { t: 2 }, RISKY, { t: 4 }); const texts = '=== 1\n' + PLAIN + '\n\n=== 2\n까닭\n\n=== 4\n' + tsv + '\n'; const full = await save({ ops: ops(PLAIN, '까닭', RISKY, rows) }, { file });
+  same(full, await save({ ops: refs, texts }, { file }), '섞어 쓰기'); same(full, await save({ ops: refs, texts: texts.replaceAll('\n', '\r\n') }, { file }), 'CRLF'); same(full, await save({ ops: refs, texts }, { file, then: {} }), 'dry_run 뒤 저장');
+
+  // 위험한 글을 texts 로 내면 저장하지 않고, 같은 dry_run_id 에 그 글만 patch 로 바로 적으면 배열로 낸 것과 같아진다
+  const all = '=== 1\n' + PLAIN + '\n=== 2\n까닭\n=== 3\n' + RISKY + '=== 4\n' + tsv; const slash = all.replace('앞 글\n=== 3\n', '앞 글\n');
+  for (const [what, tx] of [['번호가 겹침', all], ['역슬래시 번호 줄', slash.replace('끝 글\n\n', '끝 글\n')]]) {
+    const id = await upload(file); const bad = await m.call('edit', { doc_id: id, ops: ops({ t: 1 }, { t: 2 }, { t: 3 }, { t: 4 }), texts: tx }); assert.equal(bad.saved.length, 0, what); assert.match(JSON.stringify(bad.failed), /patch 로 그 글의 자리에 바로 적는다/, what);
+    const half = await m.call('edit', { doc_id: id, dry_run_id: bad.dry_run_id }); assert.equal(half.saved.length, 0, what + ': 고치지 않고 그대로 저장할 수 없다');
+    okay(await m.call('edit', { doc_id: id, dry_run_id: bad.dry_run_id, patch: [{ op: 1, paragraph: 0, merge: { text: RISKY } }], ...(what === '번호가 겹침' ? { texts: '=== 2\n까닭' } : {}) })); same(full, await savedHwpx(srv, id), what);
+  }
+  // 표 전체를 texts 로 냈다가 거절되면 안내대로 칸 배열을 그 자리에 적는다
+  { const cells = [['=== 3', '\\=== 3'], ['앞\n=== 3\n뒤', '값']]; const id = await upload(); const bad = await m.call('edit', { doc_id: id, ops: [{ op: 'table', after: 's0/p0', rows: { t: 1 } }], texts: '=== 1\n=== 3\t\\=== 3\n"앞\n\\=== 3\n뒤"\t값' }); assert.equal(bad.saved.length, 0); assert.match(JSON.stringify(bad.failed), /표의 rows·values 는 \[\[칸 글,…\],…\]/);
+    okay(await m.call('edit', { doc_id: id, dry_run_id: bad.dry_run_id, patch: [{ op: 0, merge: { rows: cells } }] })); same(await save({ ops: [{ op: 'table', after: 's0/p0', rows: cells }] }), await savedHwpx(srv, id), '표 전체'); }
+  // 표의 행 고치기에서도 까닭과 길을 알린다
+  const id = await upload(); const dry = okay(await m.call('edit', { doc_id: id, dry_run: true, ops: [{ op: 'table', after: 's0/p0', rows: [['가', '나'], ['1', '2']] }] })); const row = await m.call('edit', { doc_id: id, dry_run_id: dry.dry_run_id, patch: [{ op: 0, row: 1, set: { t: 5 } }], texts: '=== 5\n"앞\n\\=== 3\n뒤"\t나' }); assert.equal(row.saved.length, 0); assert.match(JSON.stringify(row.failed), /그런 줄이 든 글은 이 자리에 바로 적습니다/);
+});
+
 test('요청 끝내기: ops 없이 texts 와 done 만 온 호출은 완료로 처리하지 않는다', { timeout: 60000 }, async (t) => {
   const srv = await startServer({ ai: 'mock' }); t.after(() => srv.stop());
   const m = await connectV3(srv, 'a', { agent: 'Claude' }); t.after(() => m.close());
@@ -110,9 +192,9 @@ test('글을 texts 에 먼저 적으라는 말은 Claude 연결과 Claude Code·
   const srv = await startServer({ ai: 'mock' }); t.after(() => srv.stop());
   for (const [agent, first] of [['Claude Code', true], ['Codex', false]]) {
     const m = await connectV3(srv, 'a', { agent, tools: 'core' }); const e = (await m.tools()).find((x) => x.name === 'edit'); await m.close();
-    assert.equal(/texts 에 번호로 적고/.test(e.description), first, agent); assert.ok(e.inputSchema.properties.texts && e.inputSchema.properties.ops.type === 'array', '배열은 그대로');
+    assert.equal(/texts 에 번호로 적고/.test(e.description), first, agent); assert.ok(e.inputSchema.properties.texts && e.inputSchema.properties.ops.type === 'array', '배열은 그대로'); assert.match(e.inputSchema.properties.texts.description, /그런 줄·끝 빈 줄이 든 글은 ops에 바로/, agent);
   }
-  assert.ok(claudeMcpPrompt({ docId: 'd', requestId: 1, attempt: 1 }, {}).includes(CLAUDE_TEXTS_NOTE)); assert.match(CLAUDE_TEXTS_NOTE, /edit 의 texts 에 '=== 번호'/);
+  assert.ok(claudeMcpPrompt({ docId: 'd', requestId: 1, attempt: 1 }, {}).includes(CLAUDE_TEXTS_NOTE)); assert.match(CLAUDE_TEXTS_NOTE, /edit 의 texts 에 '=== 번호'/); assert.match(CLAUDE_TEXTS_NOTE, /그 글만 그 자리에 바로 적습니다/);
   // [2026-12-29] Claude API 도 — 도구 설명에만 있던 때에는 실제 실행 네 번의 edit 31번에서 한 번도 쓰지 않았다. 다른 제공자와 office(texts 칸이 없다)에는 가지 않는다
   const brief = { surface: 'v3', doc_id: 'd', request_id: 1, instruction: '써 줘', context: '본문' }; assert.ok(apiTaskPromptV2(brief, { claude: true }).includes(CLAUDE_TEXTS_NOTE)); assert.ok(!apiTaskPromptV2(brief).includes(CLAUDE_TEXTS_NOTE)); assert.ok(!apiTaskPromptV2({ ...brief, surface: 'office' }, { claude: true }).includes(CLAUDE_TEXTS_NOTE));
   const sent = async (provider, model) => { const bodies = []; const ai = new AiProposer({ ai: { provider, model, enabled: true } }, { key: 'fake-key', fetch: async (url, init) => { bodies.push(String(init.body)); return new Response('{}', { status: 401 }); } });

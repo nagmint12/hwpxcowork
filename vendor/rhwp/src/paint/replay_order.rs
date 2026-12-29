@@ -124,6 +124,9 @@ fn layer_node_has_replay_plane_with_layer(
 #[derive(Debug, Default)]
 pub struct FlowStaticOcclusion {
     opaque_fills: Vec<BoundingBox>,
+    /// [hwpx-cowork] 2026-12-29 앞서 그린 흐름 층의 글·선·도형. 머리말·꼬리말에서 영역 차례로 그리는 떠 있는 그림은 이것들 위에 놓인다
+    /// (글 앞으로 둔 그림이 머리말 글을 가린다 — 한/글 2022 실측) — 겹치면 그림만 아래 평면으로 내릴 수 없다.
+    drawn: Vec<BoundingBox>,
     occluded: bool,
 }
 
@@ -135,11 +138,16 @@ impl FlowStaticOcclusion {
         }
         match op {
             PaintOp::Image { bbox, .. } | PaintOp::RawSvg { bbox, .. } => {
-                if self.opaque_fills.iter().any(|prior| prior.intersects(bbox)) {
+                let floats_in_region = matches!(op, PaintOp::Image { image, .. }
+                    if matches!(image.text_wrap, Some(TextWrap::BehindText | TextWrap::InFrontOfText)));
+                if self.opaque_fills.iter().any(|prior| prior.intersects(bbox))
+                    || (floats_in_region && self.drawn.iter().any(|prior| prior.intersects(bbox)))
+                {
                     self.occluded = true;
                 }
             }
             _ => {
+                self.drawn.push(op.bounds());
                 if let Some(bbox) = opaque_flow_fill_bbox(op) {
                     self.opaque_fills.push(bbox);
                 }
@@ -191,6 +199,29 @@ mod tests {
         let mut image = ImageNode::new(1, Some(vec![1, 2, 3]));
         image.text_wrap = wrap;
         PaintOp::image(bbox(), image, None)
+    }
+
+    /// [hwpx-cowork] 2026-12-29 머리말에서 영역 차례로 그리는 글 앞 그림이 머리말 글 위에 놓이면 그림만 아래 평면으로 내리지 않는다.
+    /// 겹치지 않거나, 배치가 없는 본문 그림이면 종전대로 나눈다.
+    #[test]
+    fn region_float_over_drawn_content_keeps_one_plane() {
+        // 채우기 없는 테두리 — 종전 판정(불투명 채우기)에는 걸리지 않는다
+        let line = || PaintOp::Rectangle {
+            bbox: bbox(),
+            rect: Box::new(RectangleNode::new(0.0, ShapeStyle::default(), None)),
+        };
+        let judge = |wrap: Option<TextWrap>, x: f64| {
+            let mut scan = FlowStaticOcclusion::default();
+            scan.observe(PaintReplayPlane::Flow, &line());
+            let mut image = ImageNode::new(1, None);
+            image.text_wrap = wrap;
+            scan.observe(PaintReplayPlane::Flow, &PaintOp::image(BoundingBox::new(x, 0.0, 10.0, 10.0), image, None));
+            scan.occluded()
+        };
+        assert!(judge(Some(TextWrap::InFrontOfText), 0.0));
+        assert!(judge(Some(TextWrap::BehindText), 5.0));
+        assert!(!judge(Some(TextWrap::InFrontOfText), 100.0));
+        assert!(!judge(None, 0.0));
     }
 
     #[test]

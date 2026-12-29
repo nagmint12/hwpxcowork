@@ -3310,10 +3310,14 @@ export class HwpxDoc {
       const xml = sec.xml.slice(a.start, a.end);
       return { a, tag: 'hp:equation', xml, key: shapeKey('hp:equation', xml), pos: posOf(a.start), ...equationProps(xml) };
     });
-    const notes = noteAnchors(p).map(a => {
+    const noteOwn = noteAnchors(p);
+    const inNotes = noteOwn.length ? this._nestedWalk(sec, p) : [];
+    const notes = noteOwn.map(a => {
       const tag = a.inner;
       const props = [...a.innerAttrs].filter(([k]) => k !== 'instId').sort(([a], [b]) => a.localeCompare(b));
-      return { a, tag, key: `${tag}#${a.innerAttrs.get('instId') || ''}`, print: JSON.stringify([tag, props]), pos: posOf(a.start) };
+      // [hwpx-cowork] 2026-12-29 paras = 안 문단 구조(문단마다 sig). 지문(print)에는 넣지 않는다 — 저장된 옛 지문이 그대로 맞는다
+      const paras = inNotes.filter(({ p: q }) => a.start < q.start && q.end <= a.end).map((x) => x.sig).join('|');
+      return { a, tag, key: `${tag}#${a.innerAttrs.get('instId') || ''}`, print: JSON.stringify([tag, props]), pos: posOf(a.start), paras };
     });
     return { pics, tables, shapes, eqs, notes, codes: paragraphCodes(sec, p, this._fieldTypes(), (v) => this._borderFillKey(v)), id, pid };
   }
@@ -3856,8 +3860,16 @@ export class HwpxDoc {
         if ((shapeFlowsText(t.xml) || shapeFlowsText(s.xml)) && equationLayoutKey(t.xml) !== equationLayoutKey(out)) relayout = true;
       }
       const nt = pairShapes(ti.notes, si.notes);
+      // [hwpx-cowork] 2026-12-29 안 문단 구조가 다른 각주·미주(각주 안 Enter·문단 합치기)는 표처럼 통째로 바꾼다 — 문단을 '\n' 으로 접지 않는다. instId 는 그대로
+      const noteXml = this.sections.map((s) => s.xml).join('');
       for (const [i, j] of nt.pairs) {
         const t = ti.notes[i]; const s = si.notes[j];
+        if (t.paras !== s.paras) {
+          const xml = this._importTable(source, sp.sec.xml.slice(s.a.start, s.a.end), noteXml, true);
+          edits.push({ start: t.a.start, end: t.a.end, insert: xml.replace(/<hp:(?:footNote|endNote)\b[^>]*>/, (open) => setTagAttrs(open, { instId: t.a.innerAttrs.get('instId') })) });
+          swapped.push(t.a);
+          continue;
+        }
         if (t.print === s.print) continue;
         const open = sp.sec.xml.slice(s.a.innerStart, s.a.innerEnd);
         edits.push({ start: t.a.innerStart, end: t.a.innerEnd, insert: setTagAttrs(open, { instId: t.a.innerAttrs.get('instId') }) });
@@ -4031,6 +4043,8 @@ export class HwpxDoc {
     const eq = pairEquations(ti.eqs, si.eqs);
     for (const i of eq.removed) out.push(ti.eqs[i].a);
     for (const [i, j] of eq.pairs) if (ti.eqs[i].capN !== si.eqs[j].capN) swap.push(ti.eqs[i].a);
+    // [hwpx-cowork] 2026-12-29 통째로 바꿀 각주·미주(안 문단 구조가 다름)도
+    for (const [i, j] of pairShapes(ti.notes, si.notes).pairs) if (ti.notes[i].paras !== si.notes[j].paras) swap.push(ti.notes[i].a);
     const plan = this._untrackPlan(out, track.author);
     return this._runUntrack(plan.reject, [...plan.accept, ...this._nestedChangeIds(sec, swap)]);
   }
@@ -5276,7 +5290,11 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
     // [hwpx-cowork] 머리말·꼬리말이 옮겨 오거나 간 짝(머리말 줄을 앞 줄로 합침)은 그 안 문단을 견주지 않는다 — 서버가 머리말째 옮긴다(live parkHeaderFooters)
     const hfSame = (b.hfKeys || []).join('|') === (h.hfKeys || []).join('|');
     if (b.nested.some(n => n.note != null) || h.nested.some(n => n.note != null)) {
-      for (const [i, j] of pairShapes(base._objectInfo(b.ref).notes, head._objectInfo(h.ref).notes).pairs) {
+      const noteB = base._objectInfo(b.ref).notes; const noteH = head._objectInfo(h.ref).notes;
+      for (const [i, j] of pairShapes(noteB, noteH).pairs) {
+        // [hwpx-cowork] 2026-12-29 안 문단 구조가 다르면 object 덩어리가 각주째 옮긴다(objectChange '각주 문단 나눔·붙임' → copyObjectsFrom).
+        // 종전에는 '반영되지 않습니다'로 버려, 각주 안 Enter 와 그 뒤 그 각주에 친 글이 서버에 저장되지 않았다
+        if (noteB[i].paras !== noteH[j].paras) continue;
         const bn = b.nested.filter(n => n.note === i);
         const hn = h.nested.filter(n => n.note === j);
         if (bn.length === hn.length && bn.every((n, k) => n.sig === hn[k].sig)) bn.forEach((n, k) => nestedPair(n, hn[k]));
@@ -7075,7 +7093,9 @@ function objectChange(base, bRef, head, hRef) {
   // [hwpx-cowork] 2026-12-09 단, 칸 문단 수만 바뀐 표(칸 안 Enter)는 지문이 같아도 표째 옮긴다(cellParaSig — 저장 지문은 종전 그대로)
   const B = base._objectInfo(bRef); const H = head._objectInfo(hRef);
   const parasOnly = (() => { const tp0 = pairTables(B.tables, H.tables); return tp0.pairs.some(([i, j]) => (B.tables[i].paras ?? "") !== (H.tables[j].paras ?? "")); })();
-  if (!parasOnly && base.objectPrintFull(bRef, true) === head.objectPrintFull(hRef, true)) return null;
+  // [hwpx-cowork] 2026-12-29 안 문단 구조만 바뀐 각주·미주도(각주 안 Enter·문단 합치기)
+  const noteParas = pairShapes(B.notes, H.notes).pairs.some(([i, j]) => B.notes[i].paras !== H.notes[j].paras);
+  if (!parasOnly && !noteParas && base.objectPrintFull(bRef, true) === head.objectPrintFull(hRef, true)) return null;
   const idChange = !!H.pid && B.id !== H.pid;
   if (!B.pics.length && !H.pics.length && !B.tables.length && !H.tables.length && !B.codes.length && !H.codes.length && !idChange && !B.shapes.length && !H.shapes.length && !B.eqs.length && !H.eqs.length && !B.notes.length && !H.notes.length) return null;
   const notes = [];
@@ -7151,6 +7171,7 @@ function objectChange(base, bRef, head, hRef) {
   for (const i of notePairs.removed) notes.push(B.notes[i].tag === 'hp:footNote' ? '각주 지움' : '미주 지움');
   for (const j of notePairs.added) notes.push(H.notes[j].tag === 'hp:footNote' ? '각주 넣음' : '미주 넣음');
   if (notePairs.pairs.some(([i, j]) => B.notes[i].print !== H.notes[j].print)) notes.push('각주·미주 속성 변경');
+  for (const tag of new Set(notePairs.pairs.filter(([i, j]) => B.notes[i].paras !== H.notes[j].paras).map(([i]) => B.notes[i].tag))) notes.push(`${tag === 'hp:footNote' ? '각주' : '미주'} 문단 나눔·붙임`);
   for (const [i, j] of equations.pairs) {
     const x = B.eqs[i]; const y = H.eqs[j];
     if (x.print === y.print) continue;

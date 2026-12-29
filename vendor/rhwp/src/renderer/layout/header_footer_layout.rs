@@ -5,6 +5,9 @@ use super::*;
 #[path = "list_grid.rs"]
 pub(super) mod list_grid;
 
+/// 머리말·꼬리말의 떠 있는 개체 하나가 만든 노드: (시작, 끝, 층, zOrder, (문단, 조판 부호)).
+type HeaderFooterFloat = (usize, usize, u8, i32, (usize, usize));
+
 impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_header_footer_paragraphs(
@@ -160,11 +163,24 @@ impl LayoutEngine {
             + stored_mixed_footer_leading;
         let frame = self.header_footer_frame(area, is_header);
         // [hwpx-cowork] 2026-12-17 떠 있는 개체(글 뒤로·글 앞으로)가 만든 노드 범위와 그리기 층 — 아래 `order_header_footer_floats`.
-        let mut float_ranges: Vec<(usize, usize, u8, i32)> = Vec::new();
+        let mut float_ranges: Vec<HeaderFooterFloat> = Vec::new();
         // [hwpx-cowork] Reposition only render copies; original addresses/text stay intact.
         let mut positioned_paragraphs = hf_paragraphs.to_vec();
+        // [hwpx-cowork] 2026-12-29 자리차지 그림·도형의 띠 — 이 목록의 뒤 문단 줄도 피한다. 한/글 2022 실측 128경우
+        // (tests/fixtures/layout/header-float-lines-20261229): 띠(바깥 여백 포함)와 겹치는 줄은 문단·종이 기준, '본문과 함께'와 상관없이
+        // 띠 아래끝으로 내려가고, 글 뒤로·글 앞으로·어울림 개체는 밀지 않는다. 종전에는 떠 있는 그림마다 높이를 더해 다음 문단과 다음 그림을 밀었다.
+        let mut block_bands: Vec<(f64, f64)> = Vec::new();
         for (i, para) in hf_paragraphs.iter().enumerate() {
             let paragraph_origin_y = y_offset;
+            let line_bands = self.header_footer_line_bands(
+                para,
+                area,
+                &frame,
+                paragraph_origin_y,
+                page_number,
+                styles,
+                &mut block_bands,
+            );
             let mut float_band_bottom: Option<f64> = None;
             for (control_index, control) in para.controls.iter().enumerate() {
                 let Control::Shape(shape) = control else { continue };
@@ -305,7 +321,7 @@ impl LayoutEngine {
                             frame_origin,
                             Self::standalone_table_char_border_fill(Some(para), t.as_ref(), styles),
                         );
-                        Self::note_header_footer_float(&mut float_ranges, &t.common, first_node, area_node.children.len());
+                        Self::note_header_footer_float(&mut float_ranges, &t.common, first_node, area_node.children.len(), (i, ci));
                         if !t.common.treat_as_char && t.common.text_wrap == TextWrap::TopAndBottom {
                             y_offset += hwpunit_to_px(t.outer_margin_bottom as i32, self.dpi);
                         }
@@ -317,19 +333,11 @@ impl LayoutEngine {
                 if comp.tac_controls.is_empty() {
                     // 부동 그림과 일반 글자·쪽번호가 같은 머리말/꼬리말 문단에
                     // 공존할 수 있다. 그림 출력이 해당 줄의 글자 출력을 대신하지 않는다.
-                    // 그림의 y 누적은 다음 그림 배치용이므로, 인라인 필드는 원래
-                    // 문단 기준선(text_y)에서 따로 레이아웃한다.
+                    // 그림은 모두 문단 위끝에서 재고, 글은 자리차지 띠를 피해 따로 레이아웃한다.
                     // [hwpx-cowork] 2026-11-25 R4B2: 다만 위아래 자리차지·문단 기준 그림이 첫 줄과 겹치면 그 줄은 그림 아래에서
                     // 시작한다 — 머리말·꼬리말 목록도 본문과 같은 줄 자리 규칙(줄 자리·가로 조각 깎기 자리차지, 빈 앵커 줄 특례 포함).
                     // 한/글 2022 쪽 그림 compatlimitw 1쪽: 그림 7000 아래에 '머리말'·'꼬리말' 글 줄. 내용 높이 셈
-                    // (`header_footer_extension::list_extent_hu` — 본문 밀림 구역 머리말·꼬리말 늘림)과 같은 판정을 쓴다.
-                    let first_line_hu = comp.lines.first().map_or(0, |line| line.line_height);
-                    let host_shift_hu = crate::renderer::header_footer_extension::host_line_shift_hu(
-                        para,
-                        first_line_hu,
-                        styles,
-                    );
-                    let text_y = y_offset + hwpunit_to_px(host_shift_hu, self.dpi);
+                    // (`header_footer_extension::list_extent_hu` — 본문 밀림)과 같은 판정을 쓴다.
                     // 머리말/꼬리말 내 Picture: header/footer area 기준 배치
                     for (ci, ctrl) in para.controls.iter().enumerate() {
                         if let Control::Picture(pic) = ctrl {
@@ -389,40 +397,26 @@ impl LayoutEngine {
                                     outer_hf_ref.clone(),
                                     styles,
                                 );
-                                Self::note_header_footer_float(&mut float_ranges, &pic.common, first_node, area_node.children.len());
+                                Self::note_header_footer_float(&mut float_ranges, &pic.common, first_node, area_node.children.len(), (i, ci));
                             }
-                            let pic_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
-                            y_offset += pic_h;
                         }
                     }
-                    let has_page_auto_number = para.controls.iter().any(|ctrl| {
-                        matches!(
-                            ctrl,
-                            Control::AutoNumber(number)
-                                if matches!(
-                                    number.number_type,
-                                    crate::model::control::AutoNumberType::Page
-                                        | crate::model::control::AutoNumberType::TotalPage
-                                )
-                        )
-                    });
-                    if has_page_auto_number || para_has_visible_text(para) {
-                        let text_end = self.layout_paragraph(
-                            tree,
-                            area_node,
-                            para,
-                            Some(&comp),
-                            styles,
-                            area,
-                            text_y,
-                            0,
-                            usize::MAX - i,
-                            None,
-                            None,
-                            None,
-                        );
-                        y_offset = y_offset.max(text_end);
-                    }
+                    // 글이 없는 문단도 제 줄을 차지한다(도형만 든 문단과 같다 — 아래 has_shape).
+                    self.region_push_bands.replace(Some(line_bands.clone()));
+                    y_offset = self.layout_paragraph(
+                        tree,
+                        area_node,
+                        para,
+                        Some(&comp),
+                        styles,
+                        area,
+                        y_offset,
+                        0,
+                        usize::MAX - i,
+                        None,
+                        None,
+                        None,
+                    );
                 } else {
                     // TAC Picture: layout_paragraph에서 인라인 배치
                     y_offset = self.layout_paragraph(
@@ -496,7 +490,7 @@ impl LayoutEngine {
                             is_header,
                             None,
                         );
-                        Self::note_header_footer_float(&mut float_ranges, shape.common(), first_node, area_node.children.len());
+                        Self::note_header_footer_float(&mut float_ranges, shape.common(), first_node, area_node.children.len(), (i, ci));
                     }
                 }
                 // 텍스트도 함께 렌더링 (TAC 도형 경로는 위에서 이미 문단을 레이아웃함)
@@ -505,6 +499,7 @@ impl LayoutEngine {
                 // 1문단 = 글맵시·사각형만, 줄 간격 고정 4425 · 2문단 '사업 추진 방향' 15pt 고정 1800 → 한/글 인쇄 기준선 57.0pt
                 // = 4425 + 0.85×1500 HU, 종전 엔진 12.75pt). 본문의 '저장 줄 없는 글 없는 문단도 줄 하나'(line_build)와 같은 규칙.
                 if !has_tac_shape {
+                    self.region_push_bands.replace(Some(line_bands.clone()));
                     let comp = self.compose_header_footer_paragraph(para, page_number, styles);
                     y_offset = self.layout_paragraph(
                         tree,
@@ -523,6 +518,7 @@ impl LayoutEngine {
                 }
             } else {
                 // 일반 텍스트 문단 레이아웃 (필드 마커 치환 포함)
+                self.region_push_bands.replace(Some(line_bands.clone()));
                 if let Some(composed) = grid_composed.as_ref().map(|list| &list[i]) {
                     let style = &styles.para_styles[composed.para_style_id as usize];
                     y_offset = self.layout_composed_paragraph_in_frame(
@@ -553,6 +549,7 @@ impl LayoutEngine {
                     );
                 }
             }
+            self.region_push_bands.replace(None);
             // 표/그림과 함께 있는 부동 도형도 같은 머리말·꼬리말 문단의 컨트롤이다.
             // 표 전진 뒤의 커서를 새 앵커로 쓰지 않고 원래 문단 원점을 소비한다.
             if has_shape && (has_table || has_picture) {
@@ -578,12 +575,20 @@ impl LayoutEngine {
                             is_header,
                             None,
                         );
-                        Self::note_header_footer_float(&mut float_ranges, shape.common(), first_node, area_node.children.len());
+                        Self::note_header_footer_float(&mut float_ranges, shape.common(), first_node, area_node.children.len(), (i, ci));
                     }
                 }
             }
             // [hwpx-cowork] A TopAndBottom band moves successors only when it intersects the host's first line.
-            if let Some(bottom) = float_band_bottom { y_offset = y_offset.max(bottom); }
+            // 글줄이 띠를 스스로 피한 문단(그림·도형·글)은 여기서 다시 밀지 않는다 — 표와 글자처럼 개체가 있는 문단만.
+            let inline_object = para.controls.iter().any(|control| match control {
+                Control::Picture(picture) => picture.common.treat_as_char,
+                Control::Shape(shape) => shape.common().treat_as_char,
+                _ => false,
+            });
+            if let Some(bottom) = float_band_bottom.filter(|_| has_table || inline_object) {
+                y_offset = y_offset.max(bottom);
+            }
             // 한컴은 머리말·꼬리말 틀을 넘친 문단도 본문 위에 겹쳐 그린다. 넘친 문단을 버리지 않는다.
         }
         Self::order_header_footer_floats(area_node, paragraph_background_index, &float_ranges);
@@ -613,13 +618,93 @@ impl LayoutEngine {
         self.border_box_override.set(parent_border_override);
     }
 
+    /// [hwpx-cowork] 2026-12-29 이 문단의 줄이 피할 자리차지 띠(쪽 좌표 px). 이 문단의 띠를 `block_bands` 에 더해 뒤 문단이 이어 쓴다.
+    /// 빈 문단이 문단 기준 개체 하나만 붙들고 있으면 그 줄은 제 개체에 밀리지 않는다(빈 앵커 줄 특례 —
+    /// `line_pieces::empty_anchor_line_stays`). 종이·쪽 기준 개체에는 특례가 없다(실측).
+    #[allow(clippy::too_many_arguments)]
+    fn header_footer_line_bands(
+        &self,
+        para: &Paragraph,
+        area: &LayoutRect,
+        frame: &LayoutRect,
+        para_y: f64,
+        page_number: u32,
+        styles: &ResolvedStyleSet,
+        block_bands: &mut Vec<(f64, f64)>,
+    ) -> Vec<(f64, f64)> {
+        let px = |hu: i32| hwpunit_to_px(hu, self.dpi);
+        let mut own: Vec<(usize, bool, f64, f64)> = Vec::new();
+        for (index, control) in para.controls.iter().enumerate() {
+            // 그림과 도형은 그리기와 같은 틀에서 잰다(그림 = 영역, 도형 = `header_footer_frame`).
+            let (common, width, height, paper) = match control {
+                Control::Picture(picture) => {
+                    let (width, height) = picture_display_size_hu(picture);
+                    (&picture.common, px(width), px(height), area)
+                }
+                Control::Shape(shape) => {
+                    let common = shape.common();
+                    let (width, height) = self.resolve_object_size(common, area, frame, frame);
+                    (common, width, height, frame)
+                }
+                _ => continue,
+            };
+            if common.treat_as_char || common.text_wrap != TextWrap::TopAndBottom || height <= 0.0 {
+                continue;
+            }
+            let (x, y) = crate::renderer::float_placement::RegionFloatFrame {
+                horz: *area,
+                page: *paper,
+                paper: *paper,
+                para_y,
+                dpi: self.dpi,
+            }
+            .ink_origin(common, width, height);
+            if x + width <= area.x + 0.5 || x >= area.x + area.width - 0.5 {
+                continue;
+            }
+            let top = y - px(i32::from(common.margin.top));
+            let bottom = y + height + px(i32::from(common.margin.bottom));
+            own.push((index, common.vert_rel_to == VertRelTo::Para, top, bottom));
+        }
+        let mut bands = block_bands.clone();
+        block_bands.extend(own.iter().map(|&(_, _, top, bottom)| (top, bottom)));
+        if own.is_empty() {
+            return bands;
+        }
+        let comp = self.compose_header_footer_paragraph(para, page_number, styles);
+        let line_height = comp.lines.first().map_or(0.0, |line| px(line.line_height)).max(0.5);
+        let line_top = para_y
+            + styles
+                .para_styles
+                .get(usize::from(para.para_shape_id))
+                .map_or(0.0, |style| style.spacing_before.max(0.0));
+        let blocking = own
+            .iter()
+            .find(|&&(_, _, top, bottom)| top < line_top + line_height && bottom > line_top);
+        let stays = blocking.is_some_and(|&(index, by_paragraph, _, _)| {
+            by_paragraph
+                && crate::renderer::line_pieces::empty_anchor_line_stays(
+                    para,
+                    Some(index),
+                    styles,
+                    crate::renderer::line_pieces::AnchorList::Other,
+                )
+        });
+        if !stays {
+            bands.extend(own.iter().map(|&(_, _, top, bottom)| (top, bottom)));
+        }
+        bands
+    }
+
     /// [hwpx-cowork] 2026-12-17 머리말·꼬리말의 떠 있는 개체가 만든 노드 범위를 그리기 층과 함께 적는다.
     /// 글 뒤로 = 0, 글 앞으로 = 2(같은 층은 zOrder), 그 밖(자리차지·어울림·글자처럼)은 적지 않는다 — 흐름 차례 그대로.
+    /// `source` = (문단, 조판 부호) — zOrder 가 같으면 문서에 넣은 차례(한/글 2022 실측). 한 문단의 그림을 모두 놓은 뒤 도형을 놓으므로 노드 차례로는 알 수 없다.
     fn note_header_footer_float(
-        ranges: &mut Vec<(usize, usize, u8, i32)>,
+        ranges: &mut Vec<HeaderFooterFloat>,
         common: &CommonObjAttr,
         start: usize,
         end: usize,
+        source: (usize, usize),
     ) {
         if common.treat_as_char || end <= start {
             return;
@@ -629,33 +714,38 @@ impl LayoutEngine {
             TextWrap::InFrontOfText => 2,
             _ => return,
         };
-        ranges.push((start, end, plane, common.z_order));
+        ranges.push((start, end, plane, common.z_order, source));
     }
 
     /// [hwpx-cowork] 2026-12-17 머리말·꼬리말 안 그리기 차례 = (층, zOrder, 넣은 차례) — 본문의 쪽 배치 목록과 같은 규칙
     /// 2026-11-25, 쪽 배치 목록 끼우기·배치 목록 차례 비교: 글 뒤 개체 → 글 → 글 앞 개체, 같은 층은 zOrder 가 큰 것이 위).
     /// 종전에는 문단·컨트롤 차례로만 그려, d1 머리말에서 앞서 놓인 글 앞 글맵시(zOrder 60002, 흰 'I'·'II'…)를
     /// 뒤에 놓인 글 뒤 사각형 배지(zOrder 33~69)가 덮어 로마 숫자가 보이지 않았다(한/글 2022 인쇄: 배지 위에 흰 숫자).
-    /// 층을 노드의 `layer` 로 싣지 않고 이 영역 안 차례만 바꾼다 — 층을 실으면 Canvas 의 쪽 전체 층 재생이 머리말
+    /// 글 뒤·글 앞 층을 노드의 `layer` 로 싣지 않고 이 영역 안 차례만 바꾼다 — 층을 실으면 Canvas 의 쪽 전체 층 재생이 머리말
     /// 개체를 본문 위아래로 옮겨 SVG(영역 안 정렬)와 갈라진다.
+    /// 2026-12-29: 그림은 `ImageNode.text_wrap` 만으로도 쪽 전체 층을 타서 이 차례와 상관없이 늘 도형 밑(글 뒤로)·본문 글 위(글 앞으로)에
+    /// 그려졌다 — 떠 있는 개체를 모두 '흐름' 층으로 못 박는다(`RenderNode::paint_in_region_order`).
+    /// 한/글 2022 실측 72경우(쪽 그림 = PDF): 본문 글 뒤 개체 → 머리말·꼬리말(글 뒤 → 글 → 글 앞,
+    /// 층 안은 zOrder·같으면 넣은 차례, 그림·도형 구분 없음) → 본문 글 → 본문 글 앞 개체.
     fn order_header_footer_floats(
         area_node: &mut RenderNode,
         start: usize,
-        ranges: &[(usize, usize, u8, i32)],
+        ranges: &[HeaderFooterFloat],
     ) {
         if ranges.is_empty() || start >= area_node.children.len() {
             return;
         }
         let tail: Vec<RenderNode> = area_node.children.drain(start..).collect();
-        let mut keyed: Vec<((u8, i32), RenderNode)> = tail
+        let mut keyed: Vec<((u8, i32, (usize, usize)), RenderNode)> = tail
             .into_iter()
             .enumerate()
-            .map(|(offset, node)| {
+            .map(|(offset, mut node)| {
                 let index = start + offset;
-                let key = ranges
-                    .iter()
-                    .find(|(s, e, _, _)| (*s..*e).contains(&index))
-                    .map_or((1, 0), |(_, _, plane, z)| (*plane, if *plane == 1 { 0 } else { *z }));
+                let float = ranges.iter().find(|(s, e, ..)| (*s..*e).contains(&index));
+                if float.is_some() {
+                    node.paint_in_region_order();
+                }
+                let key = float.map_or((1, 0, (0, 0)), |(_, _, plane, z, source)| (*plane, *z, *source));
                 (key, node)
             })
             .collect();
@@ -812,10 +902,51 @@ mod header_footer_float_order_tests {
         let mut area = node(0);
         // 차례: [앞 z9][흐름][뒤 z5][뒤 z1][흐름][앞 z2]
         area.children = (1..=6).map(node).collect();
-        let ranges = vec![(0, 1, 2, 9), (2, 3, 0, 5), (3, 4, 0, 1), (5, 6, 2, 2)];
+        let ranges = vec![(0, 1, 2, 9, (0, 0)), (2, 3, 0, 5, (0, 1)), (3, 4, 0, 1, (0, 2)), (5, 6, 2, 2, (1, 0))];
         LayoutEngine::order_header_footer_floats(&mut area, 0, &ranges);
         let ids: Vec<u32> = area.children.iter().map(|n| n.id).collect();
         assert_eq!(ids, vec![4, 3, 2, 5, 6, 1]);
+    }
+
+    /// [hwpx-cowork] 2026-12-29 한/글 2022 실측(머리말 안): 글 뒤 도형 z10 위에 글 뒤 그림 z20, 글 앞 그림 z10 위에 글 앞 도형 z20,
+    /// 번호가 같으면 문서에서 나중에 넣은 것이 위. SVG 가 자식을 다시 줄 세워도 이 차례가 남고, 누르기가 읽는 배치는 원래 값이다.
+    #[test]
+    fn header_pictures_follow_region_order_like_shapes() {
+        use crate::renderer::render_tree::ImageNode;
+        let picture = |id: u32, wrap: TextWrap| {
+            let mut image = ImageNode::new(1, None);
+            image.text_wrap = Some(wrap);
+            RenderNode::new(id, RenderNodeType::Image(image), BoundingBox::new(0.0, 0.0, 1.0, 1.0))
+        };
+        let mut area = node(0);
+        // [뒤 도형 z10][뒤 그림 z20][글][앞 그림 z10][앞 도형 z20][뒤 그림 z30][뒤 도형 z30]
+        area.children = vec![
+            node(1),
+            picture(2, TextWrap::BehindText),
+            node(3),
+            picture(4, TextWrap::InFrontOfText),
+            node(5),
+            picture(6, TextWrap::BehindText),
+            node(7),
+        ];
+        // 그림 6 은 도형 7 보다 노드가 먼저지만 문서에서는 뒤(조판 부호 5 > 4)
+        let ranges = vec![
+            (0, 1, 0, 10, (0, 0)),
+            (1, 2, 0, 20, (0, 1)),
+            (3, 4, 2, 10, (0, 2)),
+            (4, 5, 2, 20, (0, 3)),
+            (5, 6, 0, 30, (0, 5)),
+            (6, 7, 0, 30, (0, 4)),
+        ];
+        LayoutEngine::order_header_footer_floats(&mut area, 0, &ranges);
+        let expected = vec![1, 2, 7, 6, 3, 4, 5];
+        assert_eq!(area.children.iter().map(|n| n.id).collect::<Vec<_>>(), expected);
+        let mut replay: Vec<&RenderNode> = area.children.iter().collect();
+        replay.sort_by_key(|n| crate::renderer::svg::SvgRenderer::node_z_sort_key(n));
+        assert_eq!(replay.iter().map(|n| n.id).collect::<Vec<_>>(), expected, "SVG 재정렬 뒤");
+        assert_eq!(area.children[1].clicked_wrap(), Some(TextWrap::BehindText));
+        assert_eq!(area.children[5].clicked_wrap(), Some(TextWrap::InFrontOfText));
+        assert!(area.children.iter().all(|n| n.clicked_layer().is_none()));
     }
 
     /// 떠 있는 개체가 없으면 차례를 바꾸지 않고, 시작 앞(다른 소유)의 노드는 건드리지 않는다.
@@ -825,9 +956,9 @@ mod header_footer_float_order_tests {
         area.children = (1..=4).map(node).collect();
         LayoutEngine::order_header_footer_floats(&mut area, 1, &[]);
         assert_eq!(area.children.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
-        LayoutEngine::order_header_footer_floats(&mut area, 2, &[(2, 3, 0, 7)]);
+        LayoutEngine::order_header_footer_floats(&mut area, 2, &[(2, 3, 0, 7, (0, 0))]);
         assert_eq!(area.children.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
-        LayoutEngine::order_header_footer_floats(&mut area, 1, &[(1, 2, 2, 7)]);
+        LayoutEngine::order_header_footer_floats(&mut area, 1, &[(1, 2, 2, 7, (0, 0))]);
         assert_eq!(area.children.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 3, 4, 2]);
     }
 }

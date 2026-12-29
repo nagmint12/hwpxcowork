@@ -16,6 +16,7 @@ import {
   resolveCellBlockCtrlShiftS,
   resolveCellBlockLetterShortcut,
   resolveTableKeyShortcut, // [hwpx-cowork]
+  resolveObjectLetterShortcut, resolveLegacyClipboardKey, // [hwpx-cowork] 2026-12-29
   type TableKeyShortcutContext,
   type TableKeyShortcutResolution,
 } from '@/command/contextual-shortcut';
@@ -124,6 +125,8 @@ const CELL_BLOCK_FORMAT_COMMANDS = new Set([
   'format:char-ratio-decrease',
   'format:char-spacing-increase',
   'format:char-spacing-decrease',
+  'format:toggle-numbering', // [hwpx-cowork] 2026-12-29 Ctrl+Shift+Insert·Ctrl+Shift+Delete
+  'format:toggle-bullet',
 ]);
 
 function dispatchCellBlockFormatShortcut(this: any, e: KeyboardEvent): boolean {
@@ -831,7 +834,7 @@ const chordMapM: Record<string, string> = {
 /**
  * [hwpx-cowork] 2026-12-03 코드 단축키 둘째 키를 한글 IME 조합 중(key 'Process'·keyCode 229)에도 판별한다 — 물리 키(e.code 'KeyX')를
  * 영문 소문자로. 종전에는 Ctrl+M 묶음만 따로 표가 있었고 Ctrl+K·Ctrl+G·Alt+V 묶음은 조합 중이면 둘째 키를 놓쳤다
- * (감사 artifacts/codes-audit-20261202/4-editor-ux.md A 'Ctrl+G,C 한글 입력 상태').
+ * ('Ctrl+G,C 한글 입력 상태').
  */
 export function chordLetterFromCode(code: string | undefined): string | undefined {
   return code && /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : undefined;
@@ -1128,16 +1131,39 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     return;
   }
 
+  // [hwpx-cowork] 2026-12-29 Shift+Delete 오려 두기 · Shift+Insert 붙이기 — 글은 Ctrl+X/V 처럼 브라우저가 내는 cut/paste 이벤트가 처리한다
+  const legacyClipboard = e.isComposing ? null : resolveLegacyClipboardKey(e, detectPlatformKind());
+  if (legacyClipboard) {
+    const picture = this.cursor.isInPictureObjectSelection();
+    if (picture || this.cursor.isInTableObjectSelection()) {
+      if (legacyClipboard === 'cut') {
+        e.preventDefault();
+        this.dispatcher?.dispatch('edit:cut');
+      } else if (picture) {
+        this.cursor.moveOutOfSelectedPicture();
+        this.pictureObjectRenderer?.clear();
+        this.eventBus.emit('picture-object-selection-changed', false);
+      } else {
+        this.cursor.moveOutOfSelectedTable();
+        this.eventBus.emit('table-object-selection-changed', false);
+      }
+    }
+    return;
+  }
   if (dispatchCellBlockCtrlShiftS.call(this, e)) return;
   if (dispatchCellBlockLetterShortcut.call(this, e)) return;
   if (dispatchTableKeyShortcut.call(this, e)) return; // [hwpx-cowork]
-  // [hwpx-cowork] 묶을 수 있는 개체/묶음을 골랐을 때만 G·U가 본문 서식과 보기 겹글쇠보다 앞선다.
-  if (!e.altKey && !e.shiftKey && this.cursor.isInPictureObjectSelection()) {
-    const letter = chordLetterFromCode(e.code) ?? e.key.toLowerCase();
-    const command = letter === 'g' ? 'insert:group-shapes' : letter === 'u' ? 'insert:ungroup-shapes' : null;
-    if (command && this.dispatcher?.isEnabled(command)) {
+  // [hwpx-cowork] 개체를 고른 상태의 글자 단축키(P 속성 · L 선 · C 채우기 · G 묶기 · U 풀기). 할 수 있는 명령일 때만 본문 서식과 보기 겹글쇠보다 앞선다.
+  // 2026-12-29 한글 입력 상태(key 'Process')의 P 도 여기서 받는다 — 아래 IME 분기는 글자 단축키를 모른 채 끝난다.
+  if (this.cursor.isInPictureObjectSelection()) {
+    // Alt+Shift+C/V(개체 모양 복사·붙이기)도 조합 중이면 아래 IME 분기가 가운데 정렬·문서 비교로 보냈다
+    const shape = e.altKey ? objectShortcutCommand(e) : null;
+    const object = shape ? { commandId: shape, params: undefined } : resolveObjectLetterShortcut(e);
+    if (object && this.dispatcher?.isEnabled(object.commandId)) {
+      if (!e.ctrlKey && !e.metaKey) this._cellBlockLetterImeGuard?.arm(e); // 대화상자로 옮겨 간 뒤 이어지는 한글 조합이 문서에 들어가지 않게
       e.preventDefault();
-      this.dispatcher.dispatch(command);
+      if (object.params) this.dispatcher.dispatch(object.commandId, object.params);
+      else this.dispatcher.dispatch(object.commandId);
       return;
     }
   }
@@ -1157,6 +1183,12 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       e.preventDefault();
       if (e.code === 'KeyK') this._pendingChordK = true;
       else this._pendingChordG = true;
+      return;
+    }
+    // [hwpx-cowork] 2026-12-29 조합 중 Alt+V 첫째 키도 받는다
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyV') {
+      e.preventDefault();
+      this._pendingChordV = true;
       return;
     }
     // chord 2번째 키 — 대기 중인 묶음(M·K·G·V)을 e.code 로 찾는다.
@@ -1397,6 +1429,8 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       const delta = e.key === 'ArrowLeft' ? -1 : 1;
+      // [hwpx-cowork] 2026-12-29 Shift 는 고르기, 없으면 고른 것을 푼다(본문·머리말과 같다)
+      if (e.shiftKey) this.cursor.setFnAnchor(); else this.cursor.clearSelection();
       this.cursor.moveHorizontalInFn(delta);
       this.updateCaret();
       return;
@@ -1405,6 +1439,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     // Home/End → 각주 내 줄 처음·끝. 머리말/꼬리말과 같은 이유로 여기서 처리한다.
     if ((e.key === 'Home' || e.key === 'End') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
+      if (e.shiftKey) this.cursor.setFnAnchor(); else this.cursor.clearSelection(); // [hwpx-cowork] 2026-12-29
       this.cursor.moveToParagraphEdgeInFn(e.key === 'Home' ? -1 : 1);
       this.updateCaret();
       return;
@@ -1413,6 +1448,8 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     // Enter → 각주 내 문단 분할
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (this.getNonEmptyFootnoteSelection()) this.deleteSelection(); // [hwpx-cowork] 2026-12-29 고른 글을 지우고 나눈다
+      this.cursor.clearSelection();
       try {
         const target = { sectionIdx: this.cursor.fnSectionIdx, paraIdx: this.cursor.fnParaIdx, controlIdx: this.cursor.fnControlIdx, footnoteIndex: this.cursor.fnFootnoteIndex, pageNum: this.cursor.fnPageNum };
         const innerParaIdx = this.cursor.fnInnerParaIdx;
@@ -1428,6 +1465,11 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     // Backspace / Delete
     if (e.key === 'Backspace' || e.key === 'Delete') {
       e.preventDefault();
+      if (this.getNonEmptyFootnoteSelection()) { // [hwpx-cowork] 2026-12-29
+        this.deleteSelection();
+        return;
+      }
+      this.cursor.clearSelection();
       const target = { sectionIdx: this.cursor.fnSectionIdx, paraIdx: this.cursor.fnParaIdx, controlIdx: this.cursor.fnControlIdx, footnoteIndex: this.cursor.fnFootnoteIndex, pageNum: this.cursor.fnPageNum };
       const innerParaIdx = this.cursor.fnInnerParaIdx;
       const fnOff = this.cursor.fnCharOffset;
@@ -2311,8 +2353,25 @@ export function copyMultipleObjects(this: any): { text: string; html: string } {
   return { text, html: prepareRhwpInternalClipboardHtml(this, this.wasm.exportClipboardFragmentHtml(), text) };
 }
 
+/** [hwpx-cowork] 2026-12-29 각주에서 고른 글을 글로만 복사한다(엔진에 각주 조각 복사가 없다). 고른 것이 없으면 false. */
+function copyFootnoteSelection(this: any, e: ClipboardEvent): boolean {
+  const selection = this.getNonEmptyFootnoteSelection();
+  if (!selection) return false;
+  e.preventDefault();
+  if (!e.clipboardData) return false;
+  const { start, end } = selection;
+  const texts: string[] = this.wasm.getFootnoteInfo(this.cursor.fnSectionIdx, this.cursor.fnParaIdx, this.cursor.fnControlIdx).texts;
+  const lines = texts.slice(start.fnParaIdx, end.fnParaIdx + 1).map((line, i) => {
+    const p = start.fnParaIdx + i;
+    return Array.from(line).slice(p === start.fnParaIdx ? start.charOffset : 0, p === end.fnParaIdx ? end.charOffset : undefined).join('');
+  });
+  e.clipboardData.setData('text/plain', lines.join('\n'));
+  return true;
+}
+
 export function onCopy(this: any, e: ClipboardEvent, includeMultiple = true): boolean {
   if (!this.active) return false;
+  if (this.cursor.isInFootnote?.()) return copyFootnoteSelection.call(this, e); // [hwpx-cowork] 2026-12-29
 
   if (this.cursor.isInHeaderFooter() && this.getNonEmptyHeaderFooterSelection()) {
     return copyHeaderFooterSelection.call(this, e);
@@ -2599,6 +2658,12 @@ export function onPaste(this: any, e: ClipboardEvent): void {
         allowCollapsed: true,
       });
     }
+    return;
+  }
+  // [hwpx-cowork] 2026-12-29 각주도 글만 붙인다. 종전에는 아래 본문 경로로 내려가 각주 번호가 달린 본문 자리에 들어갔다.
+  if (this.cursor.isInFootnote?.()) {
+    if (text) this.replaceFootnoteSelection(text, { operationType: 'pastePlainTextInFootnote', allowCollapsed: true });
+    else showToast({ message: '각주에는 글만 붙일 수 있습니다.', durationMs: 4000 });
     return;
   }
   const hasCurrentInternalMarker = hasCurrentRhwpClipboardMarker(this, html);

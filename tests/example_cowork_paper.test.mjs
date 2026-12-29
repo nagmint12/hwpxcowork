@@ -35,7 +35,7 @@ function setup(t, agency) {
 }
 
 test('묶음: 처음 넣는 셋째 · 개인 정보 없음 · 요청자·작성자 이름 칸은 {{OWNER}} · 193건 모두 대기 · 예시 답과 같은 지시', () => {
-  assert.equal(seedIds().at(-1), 'example-cowork-paper', 'seed.json 셋째(Pages 첫 방문에 여는 문서는 그대로 첫 것)');
+  assert.equal(seedIds()[2], 'example-cowork-paper', 'seed.json 셋째(Pages 첫 방문에 여는 문서는 그대로 첫 것)');
   const text = fs.readFileSync(path.join(BUNDLE, 'example.json'), 'utf8');
   const files = [text, fs.readFileSync(SOURCE, 'utf8'),
     ...fs.readdirSync(path.join(BUNDLE, 'attachments')).filter((f) => /\.(svg|txt|md)$/.test(f)).map((f) => fs.readFileSync(path.join(BUNDLE, 'attachments', f), 'utf8'))];

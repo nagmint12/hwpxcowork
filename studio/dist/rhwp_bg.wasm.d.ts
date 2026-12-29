@@ -294,6 +294,7 @@ export const hwpdocument_getFormObjectInfo: (a: number, b: number, c: number, d:
 export const hwpdocument_getFormValue: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_getFormatBrushInfo: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_getHeaderFooter: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const hwpdocument_getHeaderFooterEditPage: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const hwpdocument_getHeaderFooterEditTarget: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_getHeaderFooterList: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_getHeaderFooterParaInfo: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

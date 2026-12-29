@@ -1366,7 +1366,7 @@ impl HwpDocument {
         page_num: u32,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         canvas: &HtmlCanvasElement,
         scale: f64,
     ) -> Result<(), JsValue> {
@@ -2659,7 +2659,7 @@ impl HwpDocument {
         &self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<String, JsValue> {
         self.get_header_footer_native(section_idx as usize, is_header, apply_to)
             .map_err(|e| e.into())
@@ -2673,7 +2673,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Result<String, JsValue> {
         self.create_header_footer_native(section_idx as usize, is_header, apply_to)
             .map_err(|e| e.into())
@@ -2687,7 +2687,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
         char_offset: u32,
         text: &str,
@@ -2711,7 +2711,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
         char_offset: u32,
         count: u32,
@@ -2735,7 +2735,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
         char_offset: u32,
         removed_para_meta: Option<String>,
@@ -2759,7 +2759,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
     ) -> Result<String, JsValue> {
         self.merge_paragraph_in_header_footer_native(
@@ -2779,7 +2779,7 @@ impl HwpDocument {
         &self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
     ) -> Result<String, JsValue> {
         self.get_header_footer_para_info_native(
@@ -2798,7 +2798,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: u32,
         start_char_offset: u32,
         end_hf_para_idx: u32,
@@ -2825,7 +2825,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: u32,
         start_char_offset: u32,
         end_hf_para_idx: u32,
@@ -2849,7 +2849,7 @@ impl HwpDocument {
         &self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
         char_offset: u32,
     ) -> Result<String, JsValue> {
@@ -2870,7 +2870,7 @@ impl HwpDocument {
         &mut self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_hf_para_idx: u32,
         start_char_offset: u32,
         end_hf_para_idx: u32,
@@ -3993,7 +3993,7 @@ impl HwpDocument {
         &self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: u32,
         char_offset: u32,
         preview_page_hint: i32,
@@ -4016,7 +4016,7 @@ impl HwpDocument {
         &self,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         page_num: u32,
         start_hf_para_idx: u32,
         start_char_offset: u32,
@@ -4059,6 +4059,13 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// [hwpx-cowork] 2026-12-29 머리말/꼬리말 정의를 고칠 쪽 — 지금 쪽에 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽.
+    #[wasm_bindgen(js_name = getHeaderFooterEditPage)]
+    pub fn get_header_footer_edit_page(&self, section_idx: u32, is_header: bool, apply_to: u32, source_page: i32) -> Result<String, JsValue> {
+        self.get_header_footer_edit_page_native(section_idx as usize, is_header, apply_to, source_page)
+            .map_err(|e| e.into())
+    }
+
     /// 머리말/꼬리말 정의가 속한 구역의 대표 편집 페이지(구역 첫 페이지)를 반환한다.
     #[wasm_bindgen(js_name = getHeaderFooterPreviewPage)]
     pub fn get_header_footer_preview_page(&self, section_idx: u32) -> Result<String, JsValue> {
@@ -4089,7 +4096,7 @@ impl HwpDocument {
         page_num: u32,
         section_idx: u32,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         x: f64,
         y: f64,
     ) -> Result<String, JsValue> {
@@ -4110,7 +4117,7 @@ impl HwpDocument {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
     ) -> Result<String, JsValue> {
         self.get_para_properties_in_hf_native(section_idx, is_header, apply_to, hf_para_idx)
@@ -4123,7 +4130,7 @@ impl HwpDocument {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         props_json: &str,
     ) -> Result<String, JsValue> {
@@ -4143,7 +4150,7 @@ impl HwpDocument {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         field_type: u8,
@@ -4165,7 +4172,7 @@ impl HwpDocument {
         &mut self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         template_id: u8,
     ) -> Result<String, JsValue> {
         self.apply_hf_template_native(section_idx, is_header, apply_to, template_id)
@@ -4180,7 +4187,7 @@ impl HwpDocument {
         is_header: bool,
         apply_to: u32,
     ) -> Result<String, JsValue> {
-        self.delete_header_footer_native(section_idx as usize, is_header, apply_to as u8)
+        self.delete_header_footer_native(section_idx as usize, is_header, apply_to)
             .map_err(|e| e.into())
     }
 
@@ -4195,7 +4202,7 @@ impl HwpDocument {
         self.get_header_footer_list_native(
             current_section_idx as usize,
             current_is_header,
-            current_apply_to as u8,
+            current_apply_to,
         )
         .map_err(|e| e.into())
     }

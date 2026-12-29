@@ -168,11 +168,21 @@ export const AgencyFields = {
 // [hwpx-cowork 2026-12-16 사용자 지시] PPT 매크로 단추의 작은 그림 — 슬라이드 매크로는 예시의 그 장, 요소 매크로는 그 장에서 넣을 요소만 밝게(나머지는 옅게).
 // 그림은 서버가 그린다(GET /api/chat/skills/:sid/agency/macro-thumb — /mcp/pptx read(view='preview') 와 같은 그리기). 판(version)마다 한 번만 받는다.
 const thumbs = new Map();   // `${sid}|${version}|${name}|${w}` → Promise<dataURL|''>
+// [hwpx-cowork] 2026-12-29 한 번에 둘씩만 받는다: 매크로 17개를 한꺼번에 부르면 브라우저가 한 서버에 여는 연결(6개)을 다 차지해, 다 그릴 때까지(6초 넘게)
+// 저장·반영·튜토리얼 진행 같은 다른 요청이 그 뒤에서 기다렸다. 그림은 서버가 하나씩 그려 끝나는 시각은 거의 같다
+const THUMB_LANES = 2; let thumbsRunning = 0; const thumbQueue = [];
+function thumbLane(run) {
+  return new Promise((resolve) => {
+    thumbQueue.push(() => run().then(resolve).finally(() => { thumbsRunning--; pumpThumbs(); }));
+    pumpThumbs();
+  });
+}
+function pumpThumbs() { while (thumbsRunning < THUMB_LANES && thumbQueue.length) { thumbsRunning++; thumbQueue.shift()(); } }
 export function macroThumb(sid, version, name, w = 240) {
   const key = `${sid}|${version}|${name}|${w}`;
   if (!thumbs.has(key)) {
-    thumbs.set(key, api(`/api/chat/skills/${encodeURIComponent(sid)}/agency/macro-thumb?name=${encodeURIComponent(name)}&w=${w}&version=${version}`)
-      .then((r) => 'data:image/png;base64,' + r.png).catch(() => { thumbs.delete(key); return ''; }));
+    thumbs.set(key, thumbLane(() => api(`/api/chat/skills/${encodeURIComponent(sid)}/agency/macro-thumb?name=${encodeURIComponent(name)}&w=${w}&version=${version}`)
+      .then((r) => 'data:image/png;base64,' + r.png).catch(() => { thumbs.delete(key); return ''; })));
     while (thumbs.size > 200) thumbs.delete(thumbs.keys().next().value);
   }
   return thumbs.get(key);

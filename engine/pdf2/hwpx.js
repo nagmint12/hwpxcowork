@@ -71,13 +71,13 @@ export class Doc {
   }
 
   /** 글자 모양: { size(HU), color, bold, italic, font, spacing(자간 %), ratio(장평 %), underline(#색), strike(#색), script(1 위·2 아래), shade } */
-  cp({ size = 1000, color = '#000000', bold = false, italic = false, font = '함초롬바탕', spacing = 0, ratio = 100, underline = null, strike = null, script = 0, shade = 'none', fontSpace = 1, offset = 0, relLatin = 100, offLatin = 0, relAll = 100 } = {}) {
+  cp({ size = 1000, color = '#000000', bold = false, italic = false, font = '함초롬바탕', spacing = 0, ratio = 100, underline = null, strike = null, script = 0, shade = 'none', fontSpace = 1, offset = 0, relLatin = 100, offLatin = 0, relAll = 100, shadow = null } = {}) {
     size = Math.max(100, R(size)); spacing = Math.max(-50, Math.min(50, R(spacing)));
     // 장평: 숫자 하나 또는 언어 칸별 객체({hangul, latin, …} — 대체 글꼴 폭 보정 fontfit.js). 한/글은 정수 %, 50~200.
     const rat = l => Math.max(50, Math.min(200, R(typeof ratio === 'object' ? (ratio[l] ?? 100) : ratio)));
     if (typeof ratio === 'object' && LANGS.every(l => rat(l) === rat('hangul'))) ratio = rat('hangul');
     if (typeof ratio !== 'object') ratio = rat('hangul');
-    const key = [size, color, +bold, +italic, font, spacing, typeof ratio === 'object' ? LANGS.map(rat).join(',') : ratio, underline, strike, script, shade, fontSpace, R(offset), R(relLatin), R(offLatin), R(relAll)].join('|');
+    const key = [size, color, +bold, +italic, font, spacing, typeof ratio === 'object' ? LANGS.map(rat).join(',') : ratio, underline, strike, script, shade, fontSpace, R(offset), R(relLatin), R(offLatin), R(relAll), shadow || ''].join('|');
     if (this.cpKey.has(key)) return this.cpKey.get(key);
     const i = this.charprs.length, f = this.font(font);
     const ul = underline ? `<hh:underline type="BOTTOM" shape="SOLID" color="${underline}"/>` : '<hh:underline type="NONE" shape="SOLID" color="#000000"/>';
@@ -85,7 +85,7 @@ export class Doc {
     this.charprs.push(`<hh:charPr id="${i}" height="${size}" textColor="${color}" shadeColor="${shade}" useFontSpace="${fontSpace ? 1 : 0}" useKerning="0" symMark="NONE" borderFillIDRef="2">` +
       `<hh:fontRef ${LANGS.map(l => `${l}="${f}"`).join(' ')}/><hh:ratio ${LANGS.map(l => `${l}="${rat(l)}"`).join(' ')}/>${all7('spacing', spacing)}${per7('relSz', l => Math.max(10, Math.min(250, R(relAll * (l === 'latin' ? relLatin : 100) / 100))))}${per7('offset', l => Math.max(-100, Math.min(100, R(offset) + (l === 'latin' ? R(offLatin) : 0))))}` +
       `${italic ? '<hh:italic/>' : ''}${bold ? '<hh:bold/>' : ''}${ul}${so}<hh:outline type="NONE"/>` +
-      `<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>${script === 1 ? '<hh:supscript/>' : script === 2 ? '<hh:subscript/>' : ''}</hh:charPr>`);
+      `${shadow ? (([t, c, x, y]) => `<hh:shadow type="${t}" color="${c}" offsetX="${R(x / 2.08)}" offsetY="${R(y / 2.08)}"/>`)(shadow.split('|')) : '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'}${script === 1 ? '<hh:supscript/>' : script === 2 ? '<hh:subscript/>' : ''}</hh:charPr>`);
     this.cpKey.set(key, i);
     return i;
   }
@@ -103,14 +103,14 @@ export class Doc {
   }
 
   /** 문단 모양. line = 줄 간격 값(FIXED 면 HU, PERCENT 면 %), indent = 첫 줄 들여쓰기(+)·내어쓰기(−) */
-  pp({ align = 'LEFT', left = 0, right = 0, indent = 0, prev = 0, next = 0, line = 160, lineType = 'PERCENT', border = 1, boff = [0, 0, 0, 0], tab = 0, pbb = 0, keepWord = true, squeeze = false, bullet = 0, condense = 0 } = {}) {
+  pp({ align = 'LEFT', left = 0, right = 0, indent = 0, prev = 0, next = 0, line = 160, lineType = 'PERCENT', border = 1, boff = [0, 0, 0, 0], tab = 0, pbb = 0, wordWrap = false, squeeze = false, bullet = 0, condense = 0 } = {}) {
     [left, right, indent, prev, next, line] = [left, right, indent, prev, next, line].map(R);
-    const key = [align, left, right, indent, prev, next, line, lineType, border, boff.join(','), tab, pbb, +keepWord, +squeeze, bullet, condense].join('|');
+    const key = [align, left, right, indent, prev, next, line, lineType, border, boff.join(','), tab, pbb, +wordWrap, +squeeze, bullet, condense].join('|');
     if (this.ppKey.has(key)) return this.ppKey.get(key);
     const i = this.paraprs.length;
     const m = `<hh:margin><hc:intent value="${indent}" unit="HWPUNIT"/><hc:left value="${left}" unit="HWPUNIT"/><hc:right value="${right}" unit="HWPUNIT"/>` +
       `<hc:prev value="${prev}" unit="HWPUNIT"/><hc:next value="${next}" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="${lineType}" value="${line}" unit="HWPUNIT"/>`;
-    const brk = keepWord ? 'KEEP_WORD' : 'BREAK_WORD';
+    const brk = wordWrap ? 'BREAK_WORD' : 'KEEP_WORD';   // [hwpx-cowork] 2026-12-29 이름과 뜻이 반대다(한/글 2022 실측): KEEP_WORD = 글자 단위, BREAK_WORD = 어절 단위(wrapjoin.js)
     this.paraprs.push(`<hh:paraPr id="${i}" tabPrIDRef="${tab}" condense="${Math.max(0, Math.min(75, Math.round(condense)))}" fontLineHeight="0" snapToGrid="0" suppressLineNumbers="0" checked="0">` +
       `<hh:align horizontal="${align}" vertical="BASELINE"/><hh:heading type="${bullet ? 'BULLET' : 'NONE'}" idRef="${bullet || 0}" level="0"/>` +
       `<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="${brk}" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="${pbb}" lineWrap="${squeeze ? 'SQUEEZE' : 'BREAK'}"/>` +
@@ -226,7 +226,7 @@ const TAB = '<hp:tab width="0" leader="0" type="1"/>';
 /** 글(\n = 줄 나눔, \t = 탭) + 같은 run 안 앞에 붙는 개체·조판 부호(extra) */
 export function run(text, cp, extra = '') {
   let t = '';
-  const tx = s => (s ? '<hp:t>' + String(s).split('\n').map(p => p.split('\t').map(esc).join(TAB)).join('<hp:lineBreak/>') + '</hp:t>' : '');
+  const tx = s => (s ? '<hp:t>' + String(s).split('\n').map(p => p.split('\t').map(q => esc(q).replace(/\u2007/g, '<hp:fwSpace/>')).join(TAB)).join('<hp:lineBreak/>') + '</hp:t>' : '');
   // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 글 안의 그림 자리표(평면 16 사용자 영역, inlineMark)는 그 자리에 글자처럼 놓인 개체 XML 로
   if (text != null && text !== '' && INLINE.test(text)) {
     for (const part of String(text).split(INLINE_SPLIT)) { const x = part && inlineObjs.get(part.codePointAt(0)); t += x && [...part].length === 1 ? x : tx(part); }

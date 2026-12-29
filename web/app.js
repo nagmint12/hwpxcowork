@@ -22,7 +22,7 @@ import { NewDocStyleDialog, newDocStyleOn } from './new-doc-style.js';
 import { FormatBundleStrip, STANDARD } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 서식묶음 띠(오른쪽 패널 모든 탭 위)   // [hwpx-cowork] 2026-12-10 새 문서 기본 스타일 목록
 // [genoffice] DOCX·PPTX·PDF 문서(GenOffice 엔진, 2026-11-30) — 서버 /api/office/config 가 켜졌을 때만 목록·올리기·탭에 끼어든다
 import { isOfficeId, mergeOfficeDocs, isOfficeFile, uploadOffice, officeAccept, GenofficeViewAsync, officeOpenAccept, officeOpenable, uploadOfficeBytes, docApiBase, officeNow, createOfficeDoc, officeSummary, uploadKindsText } from './genoffice-lib.js';
-import { pdfConvertOn, isPdfName, pdfAccept, askPdfOpen, uploadPdfAsHwpx } from './pdf-open-choice.js';   // [hwpx-cowork] 2026-12-08 PDF → 한글 문서로 바꿔 열기(서버 features.pdfConvert)
+import { pdfConvertOn, isPdfName, pdfAccept, askPdfOpen, uploadPdfAsHwpx, uploadPdfAsPptx } from './pdf-open-choice.js';   // [hwpx-cowork] 2026-12-08 PDF → 한글 문서로 바꿔 열기(서버 features.pdfConvert)
 import { fileIcon, docKind, NEW_DOC_KINDS } from './file-icons.js';   // 문서함 줄 맨 왼쪽 종류 아이콘·새 문서 종류(2026-12-01)
 import { isMobileDevice } from './mobile-settings.js';
 import { mountEditor } from './editor.js';
@@ -242,7 +242,7 @@ const DocList = {
         </div>
         <div class="row lib-tools">
           <button class="small" data-testid="lib-newfolder" :disabled="!can('write')" :title="can('write') ? '이 자리에 폴더를 만듭니다' : '이 자리에 폴더를 만들 권한이 없습니다'" @click="dlg = { type: 'name', mode: 'new' }"><span class="ic" v-html="ICON.folder"></span><span class="toolbar-label">새 폴더</span></button>
-          <label class="btnlike small primary" :class="{ disabled: !can('write'), busy: !!uploading }" :aria-busy="uploading ? 'true' : 'false'" :title="uploading ? uploading.name + (uploading.convert ? ' 한글 문서로 바꾸는 중' : ' 올리는 중') : can('write') ? (officeNow.kinds ? '이 자리에 파일을 올립니다(' + uploadKindsText(hwpOpen) + ')' : '이 자리에 HWPX 를 올립니다') : '이 자리에 올릴 권한이 없습니다'" data-testid="lib-upload">
+          <label class="btnlike small primary" :class="{ disabled: !can('write'), busy: !!uploading }" :aria-busy="uploading ? 'true' : 'false'" :title="uploading ? uploading.name + (uploading.convert ? (uploading.convert === 'pptx' ? ' PPTX로 바꾸는 중' : ' 한글 문서로 바꾸는 중') : ' 올리는 중') : can('write') ? (officeNow.kinds ? '이 자리에 파일을 올립니다(' + uploadKindsText(hwpOpen) + ')' : '이 자리에 HWPX 를 올립니다') : '이 자리에 올릴 권한이 없습니다'" data-testid="lib-upload">
             <input type="file" :accept="(hwpOpen ? '.hwpx,.hwp' : '.hwpx') + officeAccept() + pdfAccept(officeAccept())" multiple style="display:none" ref="uploadInput" :disabled="!can('write') || !!uploading" @change="upload"/><template v-if="uploading"><span class="spin" aria-hidden="true"></span><span class="toolbar-label">{{ uploading.step || ((uploading.convert ? '바꾸는 중' : '올리는 중') + ' ' + uploading.n + '/' + uploading.total) }}</span></template><template v-else><span class="ic" aria-hidden="true" v-html="ICON.plus"></span><span class="toolbar-label">{{ officeNow.kinds && officeNow.enabled ? '파일 올리기' : 'HWPX 올리기' }}</span></template></label>
           <button class="small" data-testid="lib-newdoc" :disabled="!can('write')" :title="can('write') ? (newKinds.length > 1 ? '이 자리에 빈 문서(' + newKinds.map((k) => k.label).join('·') + ')를 만들어 엽니다' : '이 자리에 빈 한글 문서를 만들어 엽니다') : '이 자리에 문서를 만들 권한이 없습니다'" @click="dlg = newDocDlg()"><span class="ic" v-html="ICON.edit"></span><span class="toolbar-label">새 문서로 시작</span></button>
           <button class="small" v-if="curAccess" data-testid="lib-access" :title="curAccess.tip" @click="dlg = { type: 'access', target: curAccess.target }"><span class="ic" v-html="ICON.people"></span><span class="toolbar-label">권한</span></button>
@@ -445,7 +445,12 @@ const DocList = {
       try {
         for (const [i, f] of files.entries()) {
           if (pdfs.includes(f) && !pdfMode) continue;
-          uploading.value = { n: i + 1, total: files.length, name: f.name, convert: pdfs.includes(f) && pdfMode === 'hwpx' };
+          uploading.value = { n: i + 1, total: files.length, name: f.name, convert: pdfs.includes(f) && (pdfMode === 'pptx' ? 'pptx' : pdfMode === 'hwpx') };
+          // [hwpx-cowork] 2026-12-29 PDF → PPTX(pdf-open-choice.js uploadPdfAsPptx)
+          if (uploading.value.convert === 'pptx') {
+            try { await uploadPdfAsPptx(await f.arrayBuffer(), c, f.name); done++; } catch (err) { toastError(err, `${f.name}: `); }
+            continue;
+          }
           // 서버 변환이 실패하면 쪽 그림으로(서버가 features.pdfPages 를 알릴 때 — pdf-open-choice.js uploadPdfAsHwpx)
           if (uploading.value.convert) {
             const at = uploading.value;
@@ -1781,6 +1786,14 @@ const DocView = {
       if (!t) { toast('편집기 본문에 커서를 두세요'); return; }
       d.openPopover('memo', t, winAnchor(sel?.rect ? d.editor.anchorToPage(sel.rect) : null));
     }
+    /** Ctrl+D·Ctrl+Q(편집기 밖에 포커스가 있을 때 — 편집기 안의 키는 플러그인이 받는다): 지금 선택(없으면 캐럿 문단)을 AI에게 맡기기 */
+    async function askOnSelection() {
+      if (s.composer) return;   // 이미 열려 있다 — 쓰던 요청을 새 창으로 바꾸지 않는다
+      const sel = await d.editor?.getSelection?.();
+      const t = d.targetFromCw(sel);
+      if (!t) { toast('편집기 본문에 커서를 두세요'); return; }
+      d.openComposer(t, 'instruct', { anchor: winAnchor(sel?.rect ? d.editor.anchorToPage(sel.rect) : null) });
+    }
     function onEditorKey(k) {
       if (!props.active) return;
       if (k.key === 'Escape') { if (!closeFloating({ fromEditor: true }) && peek.value) closePeek(); }
@@ -1792,6 +1805,8 @@ const DocView = {
       else if (e.key === 'Escape' && !isTyping()) { if (!closeFloating() && peek.value) closePeek(); }
       else if ((e.ctrlKey || e.metaKey) && e.altKey && !isTyping() && (e.code === 'KeyM' || e.key.toLowerCase() === 'm')) { e.preventDefault(); memoOnSelection(); }
       else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'F10' || e.key === 'F10')) openSymbols(e);
+      // 글을 쓰는 칸이 아니면 브라우저의 즐겨찾기 추가(Ctrl+D) 대신 AI에게 맡기기
+      else if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !isTyping() && (e.code === 'KeyD' || e.code === 'KeyQ')) { e.preventDefault(); if (!e.repeat) askOnSelection(); }
     }
     // Alt+F10(문자표): 편집기 밖(AI 작업 창·메모 등)에 포커스가 있어도 편집기의 문자표를 연다. 편집기 안의 키는 편집기가 직접 받는다.
     // 보기 옵션과 같은 자동화 길(rhwpStudio.automation.execute)을 쓴다 — 옛 편집기도 이 명령을 알고, 모르면 결과만 실패로 돌아온다.
@@ -2899,6 +2914,15 @@ const App = {
           let tab = tabs.fromSource(source);
           if (!tab && pdfs.includes(input)) {
             if (!pdfMode) continue;
+            // [hwpx-cowork] 2026-12-29 PDF → PPTX — 돌아온 office 문서를 아래 office 파일과 같은 방법으로 탭에
+            if (pdfMode === 'pptx') {
+              const body = await officeFileBytes(input);
+              if (!body?.byteLength) throw new Error('파일에 내용이 없습니다.');
+              const doc = await uploadPdfAsPptx(body, where, String(input.name).split(/[\\/]/).pop());
+              if (state.me !== me) continue;
+              tabs.add({ id: doc.id, title: doc.title, source });
+              tab = tabs.find(doc.id);
+            }
             if (pdfMode === 'hwpx') {
               const body = await officeFileBytes(input);
               if (!body?.byteLength) throw new Error('파일에 내용이 없습니다.');

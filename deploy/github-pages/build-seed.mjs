@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
 import { normSvg, renderSvg } from '../../server/figure-svg.js';
 import { normChart, renderChart } from '../../server/chart.js';
-import { seedIds } from '../../server/example-docs.js';
+import { seedIds, exampleKind } from '../../server/example-docs.js';
 export async function buildSeed(root, target) {
   const zip = new JSZip();
   const add = name => zip.file(name, fs.readFileSync(path.join(root, name)), { createFolders: false });
@@ -26,6 +26,7 @@ export async function buildSeed(root, target) {
   const examples = path.join(root, 'server/examples');
   if (fs.existsSync(path.join(examples, 'seed.json'))) add('server/examples/seed.json');
   for (const id of seedIds(examples)) {
+    if (exampleKind(examples, id) !== 'hwpx') continue;   // 2026-12-29 PPTX 예시는 office 문서가 없는 웹판에 싣지 않는다
     add(`server/examples/${id}/example.json`);
     // 예시를 만든 때의 빈 문서(server/example-docs.js exampleBase) — 없으면 지금 틀로 넣어 첫 제안이 서식 지문 충돌로 반영되지 않는다
     if (fs.existsSync(path.join(examples, id, 'base.hwpx'))) add(`server/examples/${id}/base.hwpx`);

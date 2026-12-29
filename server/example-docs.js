@@ -16,6 +16,9 @@
 //  - 실패해도 서버 시작을 막지 않는다(오류 글만 돌려준다).
 //  - [hwpx-cowork] 2026-12-15 묶음의 requires:['agencySkill'] = 기관 서식 기능(config.experiments.agencySkill)이 켜진 서버에만 넣는다(표 꼴·뼈대·skill 묶음
 //    제안은 꺼진 서버에서 반영되지 않는다 — '[튜토리얼] 기관서식기능'). 꺼진 서버에서는 건너뛰기만 하고 표지에 적지 않는다(나중에 켜면 넣는다)
+//  - [hwpx-cowork] 2026-12-29 묶음의 kind:'pptx' = PowerPoint 문서 예시(사용자 지시 — PPT 기관 서식의 '반영 직전' 예시). office 문서 저장소(service.office.store)에
+//    base.pptx 로 만들고 제안·요청·첨부와 반영 뒤 사본(preview/)을 옮긴다. requires 에 'office' 를 싣는다 — office 문서가 없는 서버(Pages)에서는 건너뛴다.
+//    GenOffice 를 띄워야 해서 서버가 접속을 받은 뒤에 넣는다(server/index.js — kinds:'office')
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,12 +33,15 @@ const OWNER = '{{OWNER}}';
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const SAFE_FILE = /^[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9]{1,8}){1,2}$/;
 
-/** 묶음 폴더에 있는 예시 id(폴더 이름 차례) */
-/** 이 서버에서 넣을 수 있는 예시인가 — 묶음의 requires(지금은 'agencySkill' 하나)가 모두 켜져 있으면 참 */
-export function exampleAvailable(dir, exampleId) {
+/** 이 서버에서 넣을 수 있는 예시인가 — 묶음의 requires('agencySkill'·'office')가 모두 켜져 있으면 참 */
+export function exampleAvailable(dir, exampleId, service = null) {
   let requires = [];
   try { requires = JSON.parse(fs.readFileSync(path.join(dir, exampleId, 'example.json'), 'utf8')).requires || []; } catch { return true; }   // 읽기 오류는 넣기에서 알린다
-  return requires.every((r) => (r === 'agencySkill' ? agencySkillOn() : false));
+  return requires.every((r) => (r === 'agencySkill' ? agencySkillOn() : r === 'office' ? service?.office?.enabled === true : false));
+}
+/** 예시의 문서 종류 — 'hwpx'(kind 칸 없음) 또는 office 종류('pptx') */
+export function exampleKind(dir, exampleId) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, exampleId, 'example.json'), 'utf8')).kind || 'hwpx'; } catch { return 'hwpx'; }
 }
 /** 예시의 빈 문서 — 예시를 만들 때의 본보기 사본(base.hwpx)이 있으면 그것, 없으면 지금 본보기 */
 export function exampleBase(dir, exampleId) {
@@ -61,6 +67,7 @@ export function seedIds(dir = EXAMPLES_DIR, config = null) {
   return [...new Set(pick.map(String))].filter((id) => have.has(id));
 }
 
+/** 묶음 폴더에 있는 예시 id(폴더 이름 차례) */
 export function exampleIds(dir = EXAMPLES_DIR) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true })
@@ -103,6 +110,7 @@ function readMark(file) {
 async function seedOne({ service, owner, exampleId, dir, now, space = 'private' }) {
   const bundle = JSON.parse(fs.readFileSync(path.join(dir, exampleId, 'example.json'), 'utf8'));
   if (bundle.format !== 1) throw new Error(`모르는 묶음 꼴입니다(format ${bundle.format})`);
+  if (bundle.kind && bundle.kind !== 'hwpx') return seedOffice({ service, owner, exampleId, dir, now, space, bundle });
   // 묶음의 마지막 기록 시각이 지금이 되게 모든 시각을 함께 옮긴다(AI 작업이 문서를 만든 뒤에 있었던 일로 보이게)
   const shiftMs = Date.parse(bundle.baseTime) ? now - Date.parse(bundle.baseTime) : 0;
   const b = personalize(bundle, { owner: owner.name, shiftMs });
@@ -149,7 +157,51 @@ async function seedOne({ service, owner, exampleId, dir, now, space = 'private' 
   return id;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-29 office(PPTX) 예시 하나 넣기 → 새 문서 id. 제안은 대기 그대로이고, 반영 뒤 사본(preview/p<번호>)을 함께 두어
+ * [반영]이 만들 때와 같은 파일을 쓴다(사본이 없으면 저장소가 ops 를 다시 적용한다 — 그때 읽는 .skill·첨부도 attachments/ 에 있다)
+ */
+async function seedOffice({ service, owner, exampleId, dir, now, space, bundle }) {
+  const store = service.office.store;
+  const shiftMs = Date.parse(bundle.baseTime) ? now - Date.parse(bundle.baseTime) : 0;
+  const b = personalize(bundle, { owner: owner.name, shiftMs });
+  const from = path.join(dir, exampleId);
+  const copies = [];
+  const need = (sub, f) => {
+    if (typeof f !== 'string' || !SAFE_FILE.test(f)) throw new Error(`묶음의 파일 이름이 이상합니다: ${sub}/${f}`);
+    const file = path.join(from, sub, f);
+    if (!fs.existsSync(file)) throw new Error(`묶음의 파일이 없습니다: ${sub}/${f}`);
+    copies.push([sub, f, file]);
+  };
+  for (const a of b.attachments || []) {
+    need('attachments', a.file);
+    if (fs.existsSync(path.join(from, 'attachments', `${a.aid}.text.txt`))) need('attachments', `${a.aid}.text.txt`);
+  }
+  for (const p of b.proposals || []) if (p.preview) need('preview', p.preview);
+  const made = await store.create({ name: b.fileName, title: b.title, bytes: fs.readFileSync(path.join(from, `base.${b.kind}`)), by: owner.name,
+    extra: { space: space === 'public' ? 'public' : 'private', spaceOwner: space === 'public' ? null : owner.name, folderId: null, createdBy: owner.name, requests: [], nextRid: 1,
+      exampleId, exampleRev: exampleRev(dir, exampleId) } });
+  const home = store._docDir(made.id);
+  for (const [sub, f, file] of copies) { fs.mkdirSync(path.join(home, sub), { recursive: true }); fs.copyFileSync(file, path.join(home, sub, f)); }
+  await store.update(made.id, (m) => {
+    if (Date.parse(b.createdAt)) { m.createdAt = b.createdAt; if (m.steps?.[0]) m.steps[0].at = b.createdAt; }
+    m.proposals = b.proposals || []; m.nextPid = b.nextPid || m.proposals.length + 1;
+    m.requests = b.requests || []; m.nextRid = b.nextRid || m.requests.length + 1;
+    m.attachments = b.attachments || []; m.nextAid = b.nextAid || m.attachments.length;   // nextAid 는 마지막에 쓴 번호다(server/office.js addAttachment)
+    return null;
+  });
+  return made.id;
+}
+
 export const RETIRED_DIR = 'examples-retired';
+
+/** 문서 id 의 저장소 — office 문서(o + 16진 12자)와 HWPX 문서는 폴더가 다르다(2026-12-29) */
+function docHome(service, id) {
+  if (!/^o[0-9a-f]{12}$/.test(id)) return { meta: () => (service.store.has(id) ? service.store.readMeta(id) : null), dir: () => service.store._docDir(id), drop: () => { service.store.cache?.delete?.(id); service.store.dropPeek?.(id); } };
+  const store = service.office?.enabled ? service.office.store : null;
+  if (!store) return null;   // office 를 끈 서버 — 지웠는지 알 수 없으니 건드리지 않는다
+  return { meta: () => (store.has(id) ? store.peekMeta(id) : null), dir: () => store._docDir(id), drop: () => {} };
+}
 
 /**
  * [hwpx-cowork] 2026-12-15 사용자 지시('pc앱에는 정확히 2개의 문서가 예시로 들어있어야하며 이는 기존 문서랑은 다른문서임', 'pages 도 동일해야함'):
@@ -173,7 +225,9 @@ export function retireExampleDocs({ service, config, dir = EXAMPLES_DIR, now = D
     const stale = rev > (Number(entry.rev) || 1);   // 목록 안 예시의 새 판
     if (listed.has(exampleId) && !stale) continue;
     try {
-      const meta = service.store.has(entry.id) ? service.store.readMeta(entry.id) : null;
+      const home = docHome(service, entry.id);
+      if (!home) continue;
+      const meta = home.meta();
       if (!meta) {   // 사용자가 이미 지웠다
         if (stale) entry.rev = rev;
         else entry.retired = { at: new Date(now).toISOString(), missing: true };
@@ -183,9 +237,8 @@ export function retireExampleDocs({ service, config, dir = EXAMPLES_DIR, now = D
       const to = path.join(config.dataDir, RETIRED_DIR, entry.id);
       if (fs.existsSync(to)) throw new Error(`옮길 자리가 이미 있습니다: ${RETIRED_DIR}/${entry.id}`);
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.renameSync(service.store._docDir(entry.id), to);
-      service.store.cache?.delete?.(entry.id);
-      service.store.dropPeek?.(entry.id);
+      fs.renameSync(home.dir(), to);
+      home.drop();
       const moved = { at: new Date(now).toISOString(), to: `${RETIRED_DIR}/${entry.id}` };
       if (stale) {
         mark.replaced = [...(Array.isArray(mark.replaced) ? mark.replaced : []), { exampleId, id: entry.id, rev: Number(entry.rev) || 1, ...moved }];
@@ -207,8 +260,9 @@ export function retireExampleDocs({ service, config, dir = EXAMPLES_DIR, now = D
 /**
  * config.examples.seed 가 켜져 있으면 아직 넣지 않은 예시를 관리자의 개인 문서함(config.examples.space 'public' 이면 공용 문서함 맨 위)에 넣는다 → { seeded: [{ exampleId, id }], skipped, errors } | null(꺼짐)
  * service: server/service.js Service, config: loadConfig 결과(dataDir·users)
+ * kinds: 'hwpx' = 한글 예시만(접속을 받기 전), 'office' = PPTX 예시만(접속을 받은 뒤 — GenOffice 를 띄운다), 없으면 모두
  */
-export async function seedExampleDocs({ service, config, dir = EXAMPLES_DIR, now = Date.now() }) {
+export async function seedExampleDocs({ service, config, dir = EXAMPLES_DIR, now = Date.now(), kinds = null }) {
   if (config?.examples?.seed !== true) return null;
   const owner = (config.users || []).find((u) => u.role === 'admin') || null;
   if (!owner?.name) return { seeded: [], skipped: [], errors: ['관리자 사용자가 없어 예시 문서를 넣지 않았습니다'] };
@@ -221,9 +275,10 @@ export async function seedExampleDocs({ service, config, dir = EXAMPLES_DIR, now
   let present = null;
   let changed = false;
   for (const exampleId of seedIds(dir, config)) {
+    if (kinds && (exampleKind(dir, exampleId) === 'hwpx') !== (kinds === 'hwpx')) continue;
     if (mark.seeded[exampleId]) { out.skipped.push(exampleId); continue; }
-    if (!exampleAvailable(dir, exampleId)) { out.skipped.push(exampleId); continue; }
-    present ??= new Map(service.store.list().filter((m) => m.exampleId).map((m) => [m.exampleId, m]));
+    if (!exampleAvailable(dir, exampleId, service)) { out.skipped.push(exampleId); continue; }
+    present ??= new Map([...service.store.list(), ...(service.office?.enabled ? service.office.store.peekAll() : [])].filter((m) => m.exampleId).map((m) => [m.exampleId, m]));
     if (present.has(exampleId)) {   // 표지 파일을 잃었어도 같은 예시가 이미 있으면 다시 넣지 않는다(판이 낮으면 다음 시작 때 retireExampleDocs 가 바꾼다)
       const m = present.get(exampleId);
       mark.seeded[exampleId] = { at: new Date(now).toISOString(), id: m.id, rev: Number(m.exampleRev) || 1 };

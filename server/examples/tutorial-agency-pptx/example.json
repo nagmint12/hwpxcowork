@@ -1,0 +1,1148 @@
+{
+ "format": 1,
+ "kind": "pptx",
+ "rev": 1,
+ "exampleId": "tutorial-agency-pptx",
+ "requires": [
+  "agencySkill",
+  "office"
+ ],
+ "title": "[튜토리얼] PPT 기관서식기능",
+ "fileName": "[튜토리얼] PPT 기관서식기능.pptx",
+ "source": {
+  "title": "솔빛시 마을 도서관 야간 운영 추진계획(가상)",
+  "by": "HWPX Cowork — 직접 만든 예시 서식",
+  "icons": "Phosphor Icons(MIT)",
+  "font": "Pretendard(SIL OFL 1.1) — 파일에 넣지 않고 이름만 쓴다"
+ },
+ "createdAt": "2026-12-29T05:19:20.788Z",
+ "baseTime": "2026-12-29T05:23:20.788Z",
+ "nextPid": 2,
+ "nextRid": 3,
+ "nextAid": 3,
+ "attachments": [
+  {
+   "aid": "a1",
+   "name": "솔빛시-발표-서식.skill",
+   "size": 435463,
+   "mime": "application/zip",
+   "kind": "skill",
+   "file": "a1.skill",
+   "text": {
+    "chars": 2732,
+    "truncated": false
+   },
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-29T05:21:20.788Z",
+   "result": true,
+   "rid": 1
+  },
+  {
+   "aid": "a2",
+   "name": "솔빛시-2027년-어린이-등굣길-안전-사업.pptx",
+   "size": 523080,
+   "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+   "kind": "doc",
+   "file": "a2.pptx",
+   "text": {
+    "chars": 1693,
+    "truncated": false
+   },
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-29T05:23:20.788Z",
+   "result": true,
+   "rid": 2
+  },
+  {
+   "aid": "a3",
+   "name": "솔빛시_야간도서관_추진계획.pptx",
+   "size": 475275,
+   "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+   "kind": "doc",
+   "file": "a3.pptx",
+   "text": {
+    "chars": 5982,
+    "truncated": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-29T05:20:20.788Z"
+  }
+ ],
+ "requests": [
+  {
+   "rid": 1,
+   "by": "{{OWNER}}",
+   "text": "첨부한 「솔빛시_야간도서관_추진계획.pptx」를 기관서식 skill 로 저장해 주세요. 이름: 솔빛시 발표 서식\n\n표지, 목차, 간지, 본문, 표와 도식, 맺음 장까지 빠짐없이 배워 다른 주제의 발표자료에도 쓸 수 있게 해 주세요.",
+   "mode": "edit",
+   "status": "done",
+   "at": "2026-12-29T05:20:20.788Z",
+   "attempt": 1,
+   "proposals": [],
+   "handledBy": "예시 답변",
+   "claimedAt": "2026-12-29T05:20:20.788Z",
+   "doneAt": "2026-12-29T05:21:20.788Z",
+   "aiSummary": "「솔빛시 발표 서식」을 저장했습니다. 원본 23장의 표지·목차·간지·본문·맺음 구조와 표·차트·도식 서식을 다른 주제에 재사용할 수 있도록 정리했습니다.",
+   "open": 0,
+   "skills": [
+    {
+     "id": "b:agency-learn",
+     "name": "기관 서식 skill 만들기",
+     "scope": "builtin",
+     "command": "서식학습"
+    }
+   ],
+   "attachments": [
+    {
+     "aid": "a3",
+     "name": "솔빛시_야간도서관_추진계획.pptx",
+     "kind": "doc"
+    }
+   ]
+  },
+  {
+   "rid": 2,
+   "by": "{{OWNER}}",
+   "text": "「솔빛시 발표 서식」 기관서식으로 솔빛시의 「2027년 어린이 등굣길 안전 사업 추진계획」 발표자료를 12장 안팎으로 만들어 주세요(가상 사례임을 표지에 밝혀 주세요).\n\n꼭 넣을 내용\n- 추진 배경: 2026년 학부모 조사 800명 가운데 70%(560명)가 등굣길 교통사고를 걱정\n- 사업 내용: 초등학교 12곳(3개 권역에 4곳씩), 안전 지킴이 36명, 노란 횡단보도와 바닥 신호등 24곳, 걷기 안전 교실 48회\n- 예산: 모두 7억 2,000만 원(시설 개선 4억 3,200만 원, 인건비 2억 1,600만 원, 교육·홍보 7,200만 원)\n- 추진 일정: 1~2월 통학로 조사, 3월 시범 4곳, 4~8월 시설 공사, 9월 12곳으로 확대, 12월 평가\n- 기대 효과: 통학로 교통사고 한 해 20건 → 10건 이하, 걸어서 등교하는 어린이 55% → 70%\n- 주관: 솔빛시 교통안전과\n\n예산은 도넛 차트와 표로, 일정은 월별 일정표로, 추진 절차는 단계 도식으로 보여 주세요. 예시의 도서관 내용과 그림은 옮기지 말고, 그림 자리는 주제에 맞게 새로 그려 주세요. 저장하기 전에 쪽 그림을 보고 넘치거나 겹치는 곳을 고쳐 주세요.",
+   "mode": "edit",
+   "status": "done",
+   "at": "2026-12-29T05:22:20.788Z",
+   "attempt": 1,
+   "proposals": [
+    1
+   ],
+   "handledBy": "예시 답변",
+   "claimedAt": "2026-12-29T05:22:20.788Z",
+   "doneAt": "2026-12-29T05:23:20.788Z",
+   "aiSummary": "솔빛시 발표 서식으로 가상 사례임을 표지에 밝힌 12장 발표자료를 제안했습니다. 새 삽화와 편집 가능한 예산 도넛 차트·표, 월별 일정표, 5단계 추진 도식을 넣고 전체 쪽 그림에서 글자 넘침과 배치를 점검했습니다.",
+   "open": 1,
+   "attachments": [
+    {
+     "aid": "a1",
+     "name": "솔빛시-발표-서식.skill",
+     "kind": "skill"
+    }
+   ]
+  }
+ ],
+ "proposals": [
+  {
+   "pid": 1,
+   "rid": 2,
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-29T05:23:20.788Z",
+   "tool": "slides_apply",
+   "ops": [
+    {
+     "op": "applyTemplate",
+     "attachment": "a2",
+     "slides": [
+      {
+       "slide": 0,
+       "layout": "표지"
+      }
+     ]
+    },
+    {
+     "op": "insert_document",
+     "attachment": "a2",
+     "from": "s_1",
+     "to": "s_23",
+     "after": "end",
+     "fill": [
+      {
+       "op": "replace",
+       "at": "s_1/e_3",
+       "with": "가상 사례 · 교통안전"
+      },
+      {
+       "op": "replace",
+       "at": "s_1/e_4",
+       "with": "2027년 어린이 등굣길\n안전 사업 추진계획"
+      },
+      {
+       "op": "replace",
+       "at": "s_1/e_5",
+       "with": "솔빛시 어린이 통학로 안전 개선\n사업 기간  2027. 1. ~ 12."
+      },
+      {
+       "op": "replace",
+       "at": "s_1/e_6",
+       "with": "2026. 12."
+      },
+      {
+       "op": "replace",
+       "at": "s_1/e_7",
+       "with": "솔빛시 교통안전과"
+      },
+      {
+       "op": "replace",
+       "at": "s_1/e_8",
+       "with": "가상의 도시와 사업을 바탕으로 만든 발표자료입니다."
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_2",
+       "with": "CONTENTS"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_3",
+       "with": "목차"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_6",
+       "with": "01"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_7",
+       "with": "추진 배경"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_8",
+       "with": "학부모 조사 결과\n사업 추진 방향"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_11",
+       "with": "02"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_12",
+       "with": "사업 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_13",
+       "with": "지원 학교와 권역\n시설·인력·교육"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_16",
+       "with": "03"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_17",
+       "with": "추진 계획"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_18",
+       "with": "5단계 추진 절차\n2027년 월별 일정"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_21",
+       "with": "04"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_22",
+       "with": "예산 및 기대 효과"
+      },
+      {
+       "op": "replace",
+       "at": "s_2/e_23",
+       "with": "예산 배분과 세부 내역\n사고 감소·도보 등교 목표"
+      },
+      {
+       "op": "setTransform",
+       "target": {
+        "slide": "s_3",
+        "el": "e_2"
+       },
+       "box": {
+        "x": 640080,
+        "y": 1325880,
+        "cx": 2743200,
+        "cy": 1100000
+       }
+      },
+      {
+       "op": "replace",
+       "at": "s_3/e_2",
+       "with": "01"
+      },
+      {
+       "op": "replace",
+       "at": "s_3/e_3",
+       "with": "추진 배경"
+      },
+      {
+       "op": "replace",
+       "at": "s_3/e_4",
+       "with": "2026년 학부모 조사\n사업 추진 방향"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_2",
+       "with": "01  추진 배경"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_3",
+       "with": "학부모가 걱정하는 등굣길 교통사고"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_27",
+       "with": "2026년 학부모 조사"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_28",
+       "with": "70%"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_29",
+       "with": "800명 중 560명"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_30",
+       "with": "등굣길 교통사고를 걱정함"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_32",
+       "with": "학부모 응답 구성"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_44",
+       "with": "교통사고를 걱정함"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_46",
+       "with": "그 외 응답"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_47",
+       "with": "사업 추진 방향"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_49",
+       "with": "통학로 시설 개선"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_51",
+       "with": "안전 지킴이 배치"
+      },
+      {
+       "op": "replace",
+       "at": "s_5/e_53",
+       "with": "걷기 안전 교육"
+      },
+      {
+       "op": "setTransform",
+       "target": {
+        "slide": "s_9",
+        "el": "e_2"
+       },
+       "box": {
+        "x": 640080,
+        "y": 1325880,
+        "cx": 2743200,
+        "cy": 1100000
+       }
+      },
+      {
+       "op": "replace",
+       "at": "s_9/e_2",
+       "with": "02"
+      },
+      {
+       "op": "replace",
+       "at": "s_9/e_3",
+       "with": "사업 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_9/e_4",
+       "with": "초등학교 12곳과 3개 권역\n안전시설·지킴이·걷기 안전 교실"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_2",
+       "with": "02  사업 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_3",
+       "with": "지원 학교와 권역"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_6",
+       "with": "지원 대상"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_7",
+       "with": "솔빛시 초등학교 12곳\n3개 권역에 4곳씩 지원"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_10",
+       "with": "시범에서 전체로 확대"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_11",
+       "with": "3월 시범 운영 4곳\n9월 초등학교 12곳으로 확대"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_12",
+       "with": "권역별 지원 규모"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_14",
+       "with": "A"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_15",
+       "with": "권역 A"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_16",
+       "with": "초등학교 4곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_18",
+       "with": "B"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_19",
+       "with": "권역 B"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_20",
+       "with": "초등학교 4곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_22",
+       "with": "C"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_23",
+       "with": "권역 C"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_24",
+       "with": "초등학교 4곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_30",
+       "with": "3개 권역 × 4곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_32",
+       "with": "A"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_38",
+       "with": "B"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_44",
+       "with": "C"
+      },
+      {
+       "op": "replace",
+       "at": "s_7/e_49",
+       "with": "※ 학교 위치를 표시한 실제 지도가 아님"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_2",
+       "with": "02  사업 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_3",
+       "with": "통학로 안전 사업의 주요 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_7",
+       "with": "지원 학교"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_8",
+       "with": "12곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_10",
+       "with": "권역별 배치"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_11",
+       "with": "3개 권역에\n초등학교 4곳씩 지원"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_15",
+       "with": "안전 지킴이"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_16",
+       "with": "36명"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_18",
+       "with": "등굣길 안전 지원"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_19",
+       "with": "등교 시간에\n통학로 안전 지원"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_23",
+       "with": "안전시설"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_24",
+       "with": "24곳"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_26",
+       "with": "시설 개선"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_27",
+       "with": "노란 횡단보도와\n바닥 신호등 설치"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_31",
+       "with": "걷기 안전 교육"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_32",
+       "with": "48회"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_34",
+       "with": "안전 교실"
+      },
+      {
+       "op": "replace",
+       "at": "s_12/e_35",
+       "with": "어린이 걷기\n안전 교실 운영"
+      },
+      {
+       "op": "setTransform",
+       "target": {
+        "slide": "s_15",
+        "el": "e_2"
+       },
+       "box": {
+        "x": 640080,
+        "y": 1325880,
+        "cx": 2743200,
+        "cy": 1100000
+       }
+      },
+      {
+       "op": "replace",
+       "at": "s_15/e_2",
+       "with": "03"
+      },
+      {
+       "op": "replace",
+       "at": "s_15/e_3",
+       "with": "추진 계획"
+      },
+      {
+       "op": "replace",
+       "at": "s_15/e_4",
+       "with": "조사부터 평가까지 5단계\n2027년 월별 일정"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_2",
+       "with": "03  추진 계획"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_3",
+       "with": "조사부터 평가까지 5단계"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_27",
+       "with": "01"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_29",
+       "with": "1 ~ 2월"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_30",
+       "with": "통학로 조사"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_31",
+       "with": "학교 주변\n통학로 조사"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_34",
+       "with": "02"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_36",
+       "with": "3월"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_37",
+       "with": "시범 운영"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_38",
+       "with": "초등학교\n4곳에서 시범 운영"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_41",
+       "with": "03"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_43",
+       "with": "4 ~ 8월"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_44",
+       "with": "시설 공사"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_45",
+       "with": "노란 횡단보도·\n바닥 신호등 설치"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_48",
+       "with": "04"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_50",
+       "with": "9월"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_51",
+       "with": "사업 확대"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_52",
+       "with": "초등학교\n12곳으로 확대"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_55",
+       "with": "05"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_57",
+       "with": "12월"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_58",
+       "with": "사업 평가"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_59",
+       "with": "사고 건수와\n도보 등교율 확인"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_62",
+       "with": "주관"
+      },
+      {
+       "op": "replace",
+       "at": "s_16/e_63",
+       "with": "솔빛시 교통안전과"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_2",
+       "with": "03  추진 계획"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_3",
+       "with": "2027년 월별 추진 일정"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_32",
+       "with": "추진 기간"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_34",
+       "with": "주요 시점"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_2",
+       "with": "04  예산 및 기대 효과"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_3",
+       "with": "소요 예산"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_5",
+       "with": "총 예산\n7억 2,000만 원"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_27",
+       "with": "시설 개선 60%"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_29",
+       "with": "인건비 30%"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_31",
+       "with": "교육·홍보 10%"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_3",
+       "with": "기대 효과"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_4",
+       "with": "등굣길 교통사고를 줄이고\n걸어서 등교하는 어린이를 늘립니다"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_6",
+       "with": "01"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_7",
+       "with": "교통사고 감소"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_8",
+       "with": "통학로 교통사고 한 해\n20건 → 10건 이하"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_10",
+       "with": "02"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_11",
+       "with": "도보 등교 확대"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_12",
+       "with": "걸어서 등교하는 어린이\n55% → 70%"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_14",
+       "with": "03"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_15",
+       "with": "성과 확인"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_16",
+       "with": "12월 사업 평가에서\n두 목표의 달성 여부 확인"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_17",
+       "with": "솔빛시 교통안전과"
+      },
+      {
+       "op": "replace",
+       "at": "s_23/e_18",
+       "with": "2027년 어린이 등굣길 안전 사업"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 0,
+       "col": 0,
+       "with": "추진 내용"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 0,
+       "col": 1,
+       "with": "1분기"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 0,
+       "col": 4,
+       "with": "2분기"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 0,
+       "col": 7,
+       "with": "3분기"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 0,
+       "col": 10,
+       "with": "4분기"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 1,
+       "with": "1월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 2,
+       "with": "2월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 3,
+       "with": "3월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 4,
+       "with": "4월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 5,
+       "with": "5월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 6,
+       "with": "6월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 7,
+       "with": "7월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 8,
+       "with": "8월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 9,
+       "with": "9월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 10,
+       "with": "10월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 11,
+       "with": "11월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 1,
+       "col": 12,
+       "with": "12월"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 2,
+       "col": 0,
+       "with": "통학로 조사"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 3,
+       "col": 0,
+       "with": "시범 운영(4곳)"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 4,
+       "col": 0,
+       "with": "시설 공사"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 5,
+       "col": 0,
+       "with": "사업 확대(12곳)"
+      },
+      {
+       "op": "replace",
+       "at": "s_17/e_18",
+       "row": 6,
+       "col": 0,
+       "with": "사업 평가"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 0,
+       "col": 0,
+       "with": "항목"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 0,
+       "col": 1,
+       "with": "금액(천 원)"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 0,
+       "col": 2,
+       "with": "내역"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 1,
+       "col": 0,
+       "with": "시설 개선"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 1,
+       "col": 1,
+       "with": "432,000"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 1,
+       "col": 2,
+       "with": "노란 횡단보도·바닥 신호등"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 2,
+       "col": 0,
+       "with": "인건비"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 2,
+       "col": 1,
+       "with": "216,000"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 2,
+       "col": 2,
+       "with": "안전 지킴이 36명"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 3,
+       "col": 0,
+       "with": "교육·홍보"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 3,
+       "col": 1,
+       "with": "72,000"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 3,
+       "col": 2,
+       "with": "걷기 안전 교실 등"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 4,
+       "col": 0,
+       "with": "합계"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 4,
+       "col": 1,
+       "with": "720,000"
+      },
+      {
+       "op": "replace",
+       "at": "s_21/e_22",
+       "row": 4,
+       "col": 2,
+       "with": "2027년 사업 예산"
+      },
+      {
+       "op": "setTransform",
+       "target": {
+        "slide": "s_16",
+        "el": "e_62"
+       },
+       "box": {
+        "x": 832104,
+        "y": 5440680,
+        "cx": 650000,
+        "cy": 493776
+       }
+      }
+     ]
+    },
+    {
+     "op": "deleteSlide",
+     "target": {
+      "slide": 0
+     }
+    }
+   ],
+   "reason": "",
+   "status": "pending",
+   "baseVersion": 1,
+   "plan": [
+    "applyTemplate a2(솔빛시-2027년-어린이-등굣길-안전-사업.pptx): masters 1, layouts [DEFAULT, 표지, 간지, 본문, 맺음]; slides → 표지: 0",
+    "insert_document s_1~s_23 · 슬라이드 12장 넣기(2번째부터) · 글 169곳 채움 · 「insert_document s_1~s_23」 fill 의 162곳은 예시 글과 같아 그대로 두었다",
+    "applied 1 of 1 ops to 755053c4-683f-402c-8ff5-1082957ab397.pptx"
+   ],
+   "log": [
+    {
+     "at": "2026-12-29T05:23:20.788Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose"
+    }
+   ],
+   "mode": "held",
+   "preview": "p1.pptx",
+   "targets": [],
+   "changes": [
+    {
+     "type": "applyTemplate",
+     "attachment": "a2",
+     "text": "템플릿 적용 — 레이아웃 5개(DEFAULT, 표지, 간지, 본문, 맺음), 슬라이드 1장 다시 이음"
+    },
+    {
+     "type": "insert_document",
+     "text": "insert_document s_1~s_23 · 슬라이드 12장 넣기(2번째부터) · 글 169곳 채움 · 「insert_document s_1~s_23」 fill 의 162곳은 예시 글과 같아 그대로 두었다"
+    },
+    {
+     "type": "deleteSlide",
+     "slide": "s_1",
+     "created": []
+    }
+   ]
+  }
+ ]
+}

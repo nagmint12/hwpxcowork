@@ -23,6 +23,9 @@ export function hasCover(p) {
 const hasBleed = p => p.boxes.some(b => b.fill && !isWhite(b.fill) && b.x0 <= 50 && b.x1 >= p.width - 50 && (b.y0 <= 50 || b.y1 >= p.height - 50) && height(b) >= 0.08 * p.height);
 /** 디자인 문서: 쪽 절반 이상이 종이를 덮는 바탕을 가진 묶음 */
 export function isDesignDoc(pages) { return pages.length > 0 && pages.filter(hasCover).length >= 0.5 * pages.length; }
+/** [hwpx-cowork] 2026-12-29 발표 프로그램이 만든 PDF 인가(만든 프로그램 이름) — 슬라이드는 모든 것이 제자리인 매체라 흰 바탕이어도 디자인 문서로 푼다. 본문으로 흘리면 옆에 놓인 표·상자가 아래로 쌓여
+ *  쪽이 넘치고(만족도 보고 16장 → 18쪽) 쪽을 두르는 둥근 틀이 내용 전체를 담은 표가 되어 옆으로 밀렸다(카드뉴스 11·15쪽) */
+export const isSlideDoc = meta => /power\s?point|keynote|impress|google slides|한쇼|hanshow|\bcanva\b/i.test(`${meta?.Creator || ''} ${meta?.Producer || ''}`);
 export const isDesignPage = p => hasCover(p) || hasBleed(p);
 /** 보통 해석이 쪽 크기 표를 만들었나 — 표지처럼 바탕까지 칸이 된 쪽 */
 export function paperTable(s, W, H) { return s.tables.some(t => t.x1 - t.x0 >= 0.97 * W && t.y1 - t.y0 >= 0.97 * H); }
@@ -54,6 +57,10 @@ export async function designStructure(page, { flowText = true } = {}) {
     if (!t) continue;
     const full = t.cells.filter(k => k.texts.length).length, rows = t.ys.length - 1, cols = t.xs.length - 1;
     if (rows < 3 || cols < 2 || full < 0.6 * t.cells.length) continue;
+    // [hwpx-cowork] 2026-12-29 칸 경계를 넘는 곡선·사선·도형(30pt 넘는 것, 표 전체를 덮는 바탕은 빼고)이 얹혀 있으면 그래프다(눈금선 + 축 글이 표로 보인 것 — 표가 되면 흰 칸이 꺾은선을 덮고 눈금선은 사라졌다: 시험 문서 8쪽)
+    const cuts = b => Math.max(b.x1 - b.x0, b.y1 - b.y0) > 3000 && !(b.x0 <= c.x0 + 100 && b.y0 <= c.y0 + 100 && b.x1 >= c.x1 - 100 && b.y1 >= c.y1 - 100) &&
+      (t.xs.slice(1, -1).some(x => b.x0 < x - 200 && b.x1 > x + 200) || t.ys.slice(1, -1).some(y => b.y0 < y - 200 && b.y1 > y + 200)) && inside(c, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    if ([...page.arts.map(a => a.box), ...page.shapes.map(a => a.box), ...page.diags.map(d => ({ x0: Math.min(d.x0, d.x1), y0: Math.min(d.y0, d.y1), x1: Math.max(d.x0, d.x1), y1: Math.max(d.y0, d.y1) }))].some(cuts)) continue;
     t.design = true;
     t.z = Math.min(...list.map(i => i.o.z ?? 0));
     tables.push(t);

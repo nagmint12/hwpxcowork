@@ -864,6 +864,9 @@ pub struct LayoutEngine {
     /// `layout_wrap_around_paras` 가 호출 직전에 Some(원래 col_area.x, col_area.width)
     /// 로 설정하고, 호출 직후 None 으로 복원한다.
     border_box_override: std::cell::Cell<Option<(f64, f64)>>,
+    /// [hwpx-cowork] 2026-12-29 머리말·꼬리말 문단의 줄이 피할 자리차지 띠(쪽 좌표 px, 위끝·아래끝). `Some` 이면 문단 그리기는 제 그림·도형의
+    /// 자리차지 띠를 따로 만들지 않고 이것을 쓴다(`layout/header_footer_layout.rs` — 앞 문단 개체의 띠까지 든다).
+    region_push_bands: std::cell::RefCell<Option<Vec<(f64, f64)>>>,
     /// 레이아웃 검증 결과: 경계 초과 목록
     layout_overflows: std::cell::RefCell<Vec<LayoutOverflow>>,
     /// [#4515] 레이아웃 검증 결과: 최상위 표 y 겹침 목록
@@ -1102,6 +1105,7 @@ impl LayoutEngine {
             paragraph_spacing_consumed: std::cell::RefCell::new(std::collections::HashMap::new()),
             collect_cell_para_borders: std::cell::Cell::new(false),
             border_box_override: std::cell::Cell::new(None),
+            region_push_bands: std::cell::RefCell::new(None),
             layout_overflows: std::cell::RefCell::new(Vec::new()),
             layout_table_overlaps: std::cell::RefCell::new(Vec::new()),
             last_item_content_bottom: std::cell::Cell::new(f64::NAN),

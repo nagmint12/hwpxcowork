@@ -254,6 +254,16 @@ export async function ocrOutlineText(scene, { recognize, Resvg, debug = false } 
   }
   // ③ 줄마다 크기·기준선·낱말 경계를 정하고 글자를 만든다
   const med = a => { const v = [...a].sort((x, y) => x - y); return v.length ? v[v.length >> 1] : 0; };
+  const weights = [];
+  const stemOf = list => {
+    let A = 0, P = 0;
+    for (const k of list) for (const q of k.parts) {
+      let a = 0;
+      for (const g of pathPolys(q)) { let t = 0; for (let i = 0; i < g.length; i++) { const [x0, y0] = g[i], [x1, y1] = g[(i + 1) % g.length]; t += x0 * y1 - x1 * y0; P += Math.hypot(x1 - x0, y1 - y0); } a += t / 2; }
+      A += Math.abs(a);
+    }
+    return { A, P };
+  };
   for (const { s, per, spaces, img } of work) {
     const items = s.items.filter(k => per.get(k).length), H = s.H;
     if (!items.length) continue;
@@ -283,7 +293,11 @@ export async function ocrOutlineText(scene, { recognize, Resvg, debug = false } 
     // 0.25em 넘는 틈은 늘 경계(HWPX Cowork.pdf: 낱말 안 틈 ≤ 0.21, 낱말 사이 ≥ 0.24 — 큰 제목은 0.28), OCR 이 빈칸을 낸 틈은 0.1em 넘으면 경계,
     // 그 사이(문턱 T 위)는 그 줄에 OCR 빈칸이 하나라도 있을 때만 — 빈칸 없는 한 낱말 줄('감사합니다.' 0.21)의 조금 넓은 틈을 가르지 않는다
     const spaceAt = j => spaces.some(x => x >= items[j].box.x1 - 0.1 * H && x <= items[j + 1].box.x0 + 0.1 * H);
-    const boundary = gaps.map((g, j) => g >= 0.25 || (g > 0.1 && spaceAt(j)) || (g >= T && spaces.length > 0));
+    // [hwpx-cowork] 2026-12-29 숫자 '1' 옆 틈: 숫자 폭이 같은 글꼴에서 '1' 은 잉크가 좁아 양옆 틈이 넓게 재진다(예시2.pdf 실측 — '1' 뒤 0.26~0.30em·앞 0.15~0.21em,
+    //   진짜 빈칸은 0.32~0.59em 이고 OCR 도 빈칸을 냈다). '1' 에 닿은 0.4em 아래 틈은 OCR 이 빈칸을 낸 때만 경계로 본다('1 학년'·'201 7'·'8,031 명' 이 붙는다).
+    const isOne = k => { const l = per.get(k); return l.length === 1 && l[0].ch === '1'; };
+    const byOne = j => (isOne(items[j]) || isOne(items[j + 1])) && !spaceAt(j);
+    const boundary = gaps.map((g, j) => (g >= 0.25 && !(byOne(j) && g < 0.4)) || (g > 0.1 && spaceAt(j)) || (g >= T && spaces.length > 0 && !byOne(j)));
     if (process.env.PDF2_OCR_GAPS) console.error(`[틈] T=${T.toFixed(2)} ` + items.map((k, j) => per.get(k).map(c => c.ch).join('') + (j < gaps.length ? `(${gaps[j].toFixed(2)}${boundary[j] ? '|' : ''}${spaceAt(j) ? 's' : ''})` : '')).join(''));
     // 글꼴·색 본: 같은 줄(기준선 ±0.3em)의 진짜 글자 — 없으면 기본(함초롬돋움)
     let tpl = null, bd = Infinity;
@@ -292,6 +306,10 @@ export async function ocrOutlineText(scene, { recognize, Resvg, debug = false } 
     // 굵기: 한글 글자의 잉크 농도 가운데값 — 보통 글꼴은 0.30 안팎, 굵은 글꼴은 0.39~0.45(HWPX Cowork.pdf 실측, 한/글이 윤곽으로 찍은 함초롬돋움·KoPub). 0.35 를 넘으면 굵게
     const dens = items.filter(k => per.get(k).some(c => /[가-힣]/.test(c.ch))).map(k => inkDensity(img, k)).sort((a, b) => a - b);
     const heavy = dens.length >= 2 ? dens[dens.length >> 1] > BOLD_INK : null;
+    // [hwpx-cowork] 2026-12-29 획 굵기 어림 = 2 × 넓이 ÷ 둘레(가늘고 긴 획에서 넓이 ≈ 길이 × 굵기, 둘레 ≈ 2 × 길이) ÷ 글자 크기 — 한글 없는 줄(숫자·영문)의 굵기를 아래에서 정한다
+    const ap = stemOf(items);
+    const info = { heavy, stem: ap.P > 0 ? 2 * ap.A / ap.P / size : 0, A: ap.A, P: ap.P, size, base, han: han.length, chars: [], x0: items[0].box.x0, x1: items.at(-1).box.x1, fill: items[0].p.fill };
+    weights.push(info);
     let prev = null;
     for (let j = 0; j < items.length; j++) {
       const k = items[j], l = per.get(k), next = items[j + 1];
@@ -302,10 +320,61 @@ export async function ocrOutlineText(scene, { recognize, Resvg, debug = false } 
           g: undefined, sp: undefined, lw: undefined, hsz: undefined, szc: undefined, outline: 1, ocr: 1, hscale: 100, cs: 0 };
         if (heavy !== null) ch.bold = heavy ? 1 : 0;
         if (n === 0 && j > 0 && boundary[j - 1] && prev) ch.spcPrev = prev;   // 낱말 경계(text.js 가 빈칸을 넣는다 — 틈이 좁아도)
-        made.push(ch); prev = ch;
+        made.push(ch); info.chars.push(ch); prev = ch;
       });
       for (const q of k.parts) gone.add(q);
     }
+  }
+  // [hwpx-cowork] 2026-12-29 같은 글줄이 두 띠로 갈린 덩이 잇기. rows() 는 키가 1.3배 넘게 다른 띠를 합치지 않는다 — 키 큰 한글(1069)과 숫자(805, 1.33배)가 섞인
+  //   표 행(예시2.pdf 12쪽)에서 숫자 띠('1,61'·'1,061'·'+1.3'·'84')와 한글 띠('6건'·'명'·'5점'·'.7%')가 따로 읽혀 그 사이에 빈칸이 들어갔다('1,61 6건').
+  //   기준선·크기가 거의 같고(기준선 0.12em·크기 12% 안) 색이 같은 오른쪽 이웃 덩이와의 틈에 덩이 안과 같은 경계 규칙을 쓴다(0.25em, '1' 에 닿으면 0.4em — 위 실측).
+  //   이으면: 앞 덩이 끝 글자의 진행을 뒤 덩이 첫 글자까지로, 한글이 있는 쪽의 크기·기준선·굵기를 한글 없는 쪽이 따른다(한글 높이로 잰 값이 더 믿을 만하다).
+  {
+    const live = weights.filter(q => q.chars.length);
+    const groupOf = new Map(live.map(q => [q, [q]]));
+    for (const a of live) {
+      let best = null;
+      for (const b of live) {
+        if (b === a || b.fill !== a.fill || b.x0 < a.x1 - 0.05 * a.size) continue;
+        const sz = Math.min(a.size, b.size);
+        if (Math.abs(a.base - b.base) > 0.12 * sz || Math.max(a.size, b.size) > 1.12 * sz) continue;
+        const g = (b.x0 - a.x1) / sz;
+        if (!best || g < best.g) best = { b, g };
+      }
+      if (!best) continue;
+      const last = a.chars.at(-1), first = best.b.chars[0];
+      if (best.g >= (last.c === '1' || first.c === '1' ? 0.4 : 0.25)) continue;
+      last.w = Math.max(last.w, first.x - last.x);
+      delete first.spcPrev;
+      const ga = groupOf.get(a), gb = groupOf.get(best.b);
+      if (ga !== gb) { ga.push(...gb); for (const q of gb) groupOf.set(q, ga); }
+    }
+    for (const g of new Set(groupOf.values())) {
+      if (g.length < 2) continue;
+      const ref = g.filter(q => q.han).sort((p, q) => q.han - p.han)[0];
+      if (ref) {
+        for (const q of g) {
+          if (q === ref || q.han) continue;
+          for (const ch of q.chars) { ch.size = ref.size; ch.y = ref.base; if (ref.heavy !== null) ch.bold = ref.heavy ? 1 : 0; }
+          q.heavy = ref.heavy; q.size = ref.size;
+        }
+      } else {
+        // 한글이 하나도 없는 묶음('84' + '.7%'): 획 굵기를 묶음 전체로 다시 잰다(아래 문턱이 한 번에 정한다)
+        //   크기·기준선은 숫자·대문자만으로 된 쪽을 따른다(크기 어림이 '숫자·대문자 높이 ≈ 0.72em' 이라 '%'·문장부호가 낀 쪽보다 믿을 만하다 — 같으면 글자가 많은 쪽)
+        const plain = q => q.chars.filter(c => /[0-9A-Z]/.test(c.c)).length / q.chars.length;
+        const lead = [...g].sort((p, q) => plain(q) - plain(p) || q.chars.length - p.chars.length)[0];
+        const A = g.reduce((n, q) => n + q.A, 0), P = g.reduce((n, q) => n + q.P, 0);
+        for (const q of g) { q.stem = P > 0 ? 2 * A / P / lead.size : 0; if (q !== lead) { for (const ch of q.chars) { ch.size = lead.size; ch.y = lead.base; } q.size = lead.size; } }
+      }
+    }
+  }
+  // 한글이 없어 굵기를 못 정한 줄(큰 숫자 '55.3%' 등): 같은 쪽 보통 한글 줄의 획 굵기 가운데값보다 12% 넘게 굵으면 굵게(그 쪽에 굵은 줄·보통 줄이 다 있고 15% 넘게 벌어질 때만).
+  //   예시2.pdf 실측(획 굵기 ÷ 크기): 한글 보통 0.070~0.074 · 한글 굵게 0.098~0.102 · 숫자 보통 0.065~0.073 · 숫자 굵게 0.084~0.097(숫자 줄은 크기를 높이 ÷ 0.72 로 어림해 한글보다 낮게 나온다)
+  {
+    const of = v => med(weights.filter(q => q.heavy === v && q.stem > 0).map(q => q.stem));
+    const hv = of(true), lt = of(false);
+    if (process.env.PDF2_OCR_GAPS) console.error('[굵기] 굵은 ' + hv.toFixed(3) + ' 보통 ' + lt.toFixed(3) + ' | ' + weights.map(q => `${q.chars.map(c => c.c).join('').slice(0, 8)}:${q.heavy === null ? '?' : q.heavy ? 'B' : 'r'}${q.stem.toFixed(3)}`).join(' '));
+    if (hv > 0 && lt > 0 && hv > 1.15 * lt) for (const q of weights) if (q.heavy === null && q.stem > 0) for (const ch of q.chars) ch.bold = q.stem > 1.12 * lt ? 1 : 0;
   }
   if (made.length) {
     scene.paths = scene.paths.filter(p => !gone.has(p));

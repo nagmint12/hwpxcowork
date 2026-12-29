@@ -109,8 +109,11 @@ pub(crate) const TABLE_CAPTION_CELL_SENTINEL: usize = 65_534;
 /// Studio/WASM의 `applyTo` 숫자를 core 열거형으로 변환한다.
 ///
 /// 공개 API의 기존 호환 규칙대로 1=짝수, 2=홀수, 나머지는 양쪽이다.
-pub(crate) fn header_footer_apply_from_u8(value: u8) -> HeaderFooterApply {
-    match value {
+/// [hwpx-cowork] 2026-12-29 위 비트는 '같은 종류·적용 쪽 가운데 몇 번째인가'(0부터)다. 한 구역에 `양 쪽` 머리말이 둘 이상이면
+/// 적용 쪽만으로는 첫째만 가리켜, 3쪽에서 새로 시작한 머리말을 두 번 눌러 고치면 1쪽 머리말이 바뀌었다(한/글 2022 는 누른
+/// 머리말을 고친다). 첫째는 예전과 같은 값(0·1·2)이다.
+pub(crate) fn header_footer_apply_from_target(value: u32) -> HeaderFooterApply {
+    match value & 3 {
         1 => HeaderFooterApply::Even,
         2 => HeaderFooterApply::Odd,
         _ => HeaderFooterApply::Both,
@@ -124,6 +127,11 @@ pub(crate) fn header_footer_apply_to_u8(value: HeaderFooterApply) -> u8 {
         HeaderFooterApply::Even => 1,
         HeaderFooterApply::Odd => 2,
     }
+}
+
+/// [hwpx-cowork] 2026-12-29 적용 쪽 + 같은 종류 가운데 몇 번째 → `applyTo`(편집 대상 값).
+pub(crate) fn header_footer_target_value(apply: HeaderFooterApply, nth: usize) -> u32 {
+    header_footer_apply_to_u8(apply) as u32 | ((nth as u32) << 2)
 }
 
 /// 내부 클립보드 데이터
@@ -415,7 +423,7 @@ pub struct DocumentCore {
     /// apply_to)`만 보존한다. 일반 page cache와 분리해 pagination의 실제 active
     /// header/footer tree를 오염시키지 않는다.
     pub(crate) header_footer_preview_tree_cache:
-        RefCell<Option<((u32, usize, bool, u8), PageRenderTree)>>,
+        RefCell<Option<((u32, usize, bool, u32), PageRenderTree)>>,
     /// [Task #2222] 페이지 레이어 트리 JSON 캐시 — (출력옵션 지문, 직렬화 결과).
     /// 이미지 base64 인라인으로 페이지당 1MB 급이라 재직렬화(실측 15ms/회)가
     /// 렌더 자체와 맞먹는다. 편집 무효화는 page_tree_cache 와 동일 지점에서.
@@ -512,13 +520,14 @@ impl DocumentCore {
     /// 구역에서 지정한 머리말/꼬리말 정의의 원본 control 위치를 찾는다.
     ///
     /// 편집 command와 대표 페이지 renderer가 반드시 이 resolver를 공유해야 한다
-    /// (#6453). 먼저 발견된 동일 종류·적용 범위 control이 canonical target이다.
+    /// (#6453). [hwpx-cowork] 2026-12-29 `apply_to` 의 위 비트가 가리키는 차례의 control 이다(0 = 첫째).
     pub(crate) fn find_header_footer_control(
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: HeaderFooterApply,
+        apply_to: u32,
     ) -> Option<(usize, usize)> {
+        let (apply_to, mut nth) = (header_footer_apply_from_target(apply_to), apply_to >> 2);
         let section = self.document.sections.get(section_idx)?;
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             for (control_index, control) in para.controls.iter().enumerate() {
@@ -528,11 +537,29 @@ impl DocumentCore {
                     _ => false,
                 };
                 if matches {
-                    return Some((para_index, control_index));
+                    if nth == 0 {
+                        return Some((para_index, control_index));
+                    }
+                    nth -= 1;
                 }
             }
         }
         None
+    }
+
+    /// [hwpx-cowork] 2026-12-29 그 자리의 머리말/꼬리말 control 을 가리키는 `applyTo` — `find_header_footer_control` 의 거꾸로.
+    pub(crate) fn header_footer_target_at(&self, section_idx: usize, para_index: usize, control_index: usize) -> Option<(bool, u32)> {
+        let kind = |control: &Control| match control {
+            Control::Header(header) => Some((true, header.apply_to)),
+            Control::Footer(footer) => Some((false, footer.apply_to)),
+            _ => None,
+        };
+        let paragraphs = &self.document.sections.get(section_idx)?.paragraphs;
+        let own = kind(paragraphs.get(para_index)?.controls.get(control_index)?)?;
+        let before = paragraphs[..para_index].iter().flat_map(|para| &para.controls)
+            .chain(&paragraphs[para_index].controls[..control_index]);
+        let nth = before.filter(|control| kind(control) == Some(own)).count();
+        Some((own.0, header_footer_target_value(own.1, nth)))
     }
 }
 

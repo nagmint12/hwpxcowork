@@ -23,8 +23,8 @@ const PRIVATE = [/ChatGPT\s*\(?Edu\)?/, /공유자/, /[\w.+-]+@(?:gmail|naver|da
   /[A-Za-z]:[\\/]+Users[\\/]+\w/, /개인 키/];
 
 test('예시 묶음: 개인 정보 없음 · 첨부 모두 있음 · 대기 제안 69건(거둔 27건) · 사람 이름 자리는 {{OWNER}}', () => {
-  assert.deepEqual(exampleIds(), ['example-cowork-paper', 'paper-5p', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
-  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill', 'example-cowork-paper'], '처음 넣는 것은 seed.json 의 셋(차례 = seed.json — Pages 첫 방문은 첫 것)');
+  assert.deepEqual(exampleIds(), ['example-cowork-paper', 'paper-5p', 'tutorial-agency-pptx', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
+  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill', 'example-cowork-paper', 'tutorial-agency-pptx'], '처음 넣는 것은 seed.json 의 넷 — 넷째는 PPTX(2026-12-29, tests/example_agency_pptx.test.mjs · office 가 꺼진 서버에는 없다)(차례 = seed.json — Pages 첫 방문은 첫 것)');
   assert.deepEqual(seedIds(EXAMPLES_DIR, { examples: { seed: true, ids: ['paper-5p', 'nope'] } }), ['paper-5p'], 'config.examples.ids 가 이긴다(없는 id 는 뺀다)');
   const dir = path.join(EXAMPLES_DIR, 'paper-5p');
   const text = fs.readFileSync(path.join(dir, 'example.json'), 'utf8');
@@ -105,11 +105,11 @@ test('예전 판에서 업데이트(문서가 있는 데이터 폴더·examples 
   assert.ok(!fs.existsSync(path.join(off.dataDir, SEED_MARK)));
 });
 
-test('개인용 앱 기본 튜토리얼 구성 — 결과보고서·AI로 보고서 만들기·기관 서식 기능·AI 연결·관리자 참고만 켜짐(차례 = 2026-12-15 사용자 지시, 제목은 기본 구성 그대로)', () => {
+test('개인용 앱 기본 튜토리얼 구성 — 결과보고서·AI로 보고서 만들기·기관 서식 기능·PPT 기관 서식 기능(2026-12-29 사용자 지시)·AI 연결·관리자 참고만 켜짐(차례 = 2026-12-15 사용자 지시, 제목은 기본 구성 그대로)', () => {
   const d = normalizeTutorialDefinition(appTutorialDefinition());
   validateTutorialStepReferences(d);
   const on = d.courses.filter((c) => c.enabled);
-  assert.deepEqual(on.map((c) => c.id), ['report', 'ai-work', 'agency-skill', 'ai-connect', 'admin']);
+  assert.deepEqual(on.map((c) => c.id), ['report', 'ai-work', 'agency-skill', 'agency-pptx', 'ai-connect', 'admin']);
   assert.equal(d.courses.find((c) => c.id === 'example-doc')?.enabled, false, '예시 문서 작성은 목록에 남고 꺼짐');
   const base = defaultTutorialDefinition();
   for (const c of on) assert.equal(c.title, base.courses.find((x) => x.id === c.id).title);
@@ -165,7 +165,7 @@ test('개인용 앱 서버: 처음 켜면 예시 문서가 개인 문서함에 �
   assert.equal(done.counts.applied, 68);
   assert.equal((await admin(`/api/docs/${id}/proposals?status=pending`)).length, 0);
 
-  // 튜토리얼 목록 = 다섯(2026-12-15 사용자 지시 차례 — 설치 앱은 기관 서식 켬)
+  // 튜토리얼 목록 = 다섯(2026-12-15 사용자 지시 차례 — 설치 앱은 기관 서식 켬). PPT 과정은 office 문서가 꺼진 이 서버에는 없다(켠 서버는 tests/tutorial_agency_pptx.test.mjs)
   const tut = await admin('/api/tutorial');
   assert.equal(tut.enabled, true);
   assert.deepEqual(tut.items.map((x) => x.id), ['report', 'ai-work', 'agency-skill', 'ai-connect', 'admin']);

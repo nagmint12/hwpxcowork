@@ -13,7 +13,8 @@ import { computeLineEndpointRecord } from './object-drag-record';
 import { lineEndpointTarget, lineOffsetOrigin, toLineOffsetSpace } from './line-endpoint-target';
 import { emitHeaderFooterModeChanged } from './header-footer-mode';
 import { cacheTableCellBboxes, ensureTableCellBboxCache, isSameNestedTablePath } from './table-bbox-cache';
-import type { CellBbox } from '@/core/types';
+import type { CellBbox, DocumentPosition } from '@/core/types';
+import type { SelectionUnitKind } from './cursor';
 import type { TableRef } from './table-bbox-cache';
 import { atTableCorner, pageCells, resizeWholeTable, startTableHandle, tableHandleFrame, tablePageFrame } from './table-object-resize';
 import { shouldStartPersistentTableResize } from './table-resize-updates';
@@ -317,9 +318,63 @@ function promoteCellSelectionDragCandidate(this: any, e: MouseEvent): boolean {
   return true;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-29 누른 횟수와 자리로 고를 단위 — 한/글 2022 실측: 글 위는 두 번 낱말·세 번 문단,
+ * 본문 왼쪽 여백은 한 번 줄·두 번 문단·세 번 문서 전체. 손가락 누르기와 조합 글쇠는 종전대로 캐럿만 옮긴다.
+ */
+export function clickSelectionUnit(
+  e: Pick<MouseEvent, 'button' | 'detail' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>, leftMargin: boolean,
+): SelectionUnitKind | null {
+  if (e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return null;
+  if ((e as any).sourceCapabilities?.firesTouchEvents) return null;
+  const clicks = Math.min(Math.max(1, e.detail || 1), 3);
+  return leftMargin
+    ? (['line', 'paragraph', 'document'] as const)[clicks - 1]
+    : ([null, 'word', 'paragraph'] as const)[clicks - 1];
+}
+
+/** 단위로 고르기 시작(누른 채 끌면 그 단위로 넓힌다). 고를 것이 없으면 false — 부른 쪽이 보통 누르기로 잇는다. */
+function startUnitSelection(this: any, e: MouseEvent, hit: DocumentPosition, kind: SelectionUnitKind): boolean {
+  this.cursor.clearSelection();
+  this.cursor.moveToHit(hit);
+  this.cursor.resetPreferredX();
+  const press = this.cursor.getPosition();
+  const unit = this.cursor.selectionUnitAt(kind);
+  if (!unit) return false;
+  this.cursor.selectBetween(unit.start, unit.end);
+  this.active = true;
+  this.cellSelectionDragCandidate = null;
+  this.startTextSelectionDrag(e);
+  this.unitSelection = { kind, press, ...unit };
+  // 긴 문단의 끝(캐럿)으로 화면이 튀지 않게 스크롤하지 않는다
+  this.updateCaret(true);
+  this.updateFieldMarkers?.();
+  document.addEventListener('mouseup', this.onMouseUpBound, { once: true });
+  this.textarea.focus();
+  return true;
+}
+
+/** 머리말/꼬리말·각주 안: 두 번 낱말, 세 번 문단. 골랐으면 true(끌기는 시작하지 않는다). */
+function selectUnitInSubEditor(this: any, e: MouseEvent): boolean {
+  const kind = clickSelectionUnit(e, false);
+  if ((kind !== 'word' && kind !== 'paragraph') || !this.cursor.selectUnitInSubEditor(kind)) return false;
+  this.active = true;
+  this.updateCaret(true);
+  this.textarea.focus();
+  return true;
+}
+
 export function onClick(this: any, e: MouseEvent): void {
   rememberHyperlinkClick(this, e);
   if ((this.wasm?.pageCount ?? 0) <= 0) {
+    return;
+  }
+  // [hwpx-cowork] 2026-12-29 가운데 단추는 브라우저의 자동 스크롤 몫이다. 종전에는 왼쪽 단추처럼 캐럿을 옮기고 preventDefault 해서
+  // 가운데 누르기 스크롤이 시작되지 않았다. 앞으로/뒤로 단추(3·4)도 캐럿을 옮기지 않는다. 누르면 포커스가 문서로 빠지므로 곧 돌려놓는다.
+  if (e.button !== 0 && e.button !== 2) {
+    if (this.active && document.activeElement === this.textarea) {
+      setTimeout(() => this.textarea?.focus({ preventScroll: true }), 0);
+    }
     return;
   }
 
@@ -997,6 +1052,7 @@ export function onClick(this: any, e: MouseEvent): void {
             if (e.shiftKey && sameTarget) this.cursor.setHfAnchor();
             else this.cursor.clearSelection();
             this.cursor.setHfCursorPosition(inHfHit.paraIndex, inHfHit.charOffset);
+            if (selectUnitInSubEditor.call(this, e)) return; // [hwpx-cowork] 2026-12-29
             if (!e.shiftKey || !sameTarget) this.cursor.setHfAnchor();
             this.active = true;
             this.startTextSelectionDrag(e);
@@ -1028,6 +1084,7 @@ export function onClick(this: any, e: MouseEvent): void {
           if (inFnHit.hit && inFnHit.fnParaIndex !== undefined && inFnHit.charOffset !== undefined) {
             this.cursor.clearSelection();
             this.cursor.setFnCursorPosition(inFnHit.fnParaIndex, inFnHit.charOffset);
+            if (selectUnitInSubEditor.call(this, e)) return; // [hwpx-cowork] 2026-12-29
             this.cursor.setFnAnchor();
             this.active = true;
             this.startTextSelectionDrag(e);
@@ -1089,6 +1146,7 @@ export function onClick(this: any, e: MouseEvent): void {
             if (inFnHit.fnParaIndex !== undefined && inFnHit.charOffset !== undefined) {
               this.cursor.clearSelection();
               this.cursor.setFnCursorPosition(inFnHit.fnParaIndex, inFnHit.charOffset);
+              if (selectUnitInSubEditor.call(this, e)) return; // [hwpx-cowork] 2026-12-29
               this.cursor.setFnAnchor();
               this.active = true;
               this.startTextSelectionDrag(e);
@@ -1289,6 +1347,8 @@ export function onClick(this: any, e: MouseEvent): void {
     // [Task #919] hit_test_native 가 글상자 안 빈 영역에서도 isTextBox=true 반환.
     if (hit.isTextBox) {
       this.exitPictureObjectSelectionIfNeeded();
+      const unit = hit.isCodeLabel ? null : clickSelectionUnit(e, false); // [hwpx-cowork] 2026-12-29
+      if (unit && startUnitSelection.call(this, e, hit, unit)) return;
       this.cursor.clearSelection();
       this.cursor.moveToHit(hit);
       this.cursor.resetPreferredX();
@@ -1401,6 +1461,20 @@ export function onClick(this: any, e: MouseEvent): void {
       }
     }
 
+    // [hwpx-cowork] 2026-12-29 두 번 = 낱말, 세 번 = 문단, 왼쪽 여백 = 줄·문단·문서(한/글 2022)
+    if (!hit.isCodeLabel) {
+      const inBody = hit.parentParaIndex === undefined;
+      const pageInfo = inBody ? this.wasm.getPageInfo(pageIdx) : null;
+      const leftMargin = !!pageInfo && pageX < (pageInfo.bodyLeft ?? pageInfo.marginLeft) - 2
+        && pageY >= pageInfo.marginTop && pageY <= pageInfo.height - pageInfo.marginBottom;
+      const unit = clickSelectionUnit(e, leftMargin);
+      // 머리말/꼬리말 자리의 두 번 누르기는 그 편집으로 들어간다(onDblClick)
+      const onHeaderFooter = unit !== null && (() => {
+        try { return !!this.wasm.hitTestHeaderFooter(pageIdx, pageX, pageY).hit; } catch { return false; }
+      })();
+      if (unit && !onHeaderFooter && startUnitSelection.call(this, e, hit, unit)) return;
+    }
+
     if (e.shiftKey) {
       // Shift+클릭: 현재 위치에서 클릭 위치까지 선택 확장
       this.cursor.setAnchor(); // anchor가 없으면 현재 커서 위치를 anchor로
@@ -1495,6 +1569,11 @@ export function onDblClick(this: any, e: MouseEvent): void {
               this.wasm.createHeaderFooter(sectionIdx, isHeader, applyTo);
             }
             this.cursor.enterHeaderFooterMode(isHeader, sectionIdx, applyTo, pageIdx);
+            // [hwpx-cowork] 2026-12-29 누른 글자 자리에서 시작한다 — 전에는 늘 머리말 맨 앞이었다
+            const at = this.wasm.hitTestInHeaderFooterTarget(pageIdx, sectionIdx, isHeader, applyTo, pageX, pageY);
+            if (at.hit && at.paraIndex !== undefined && at.charOffset !== undefined) {
+              this.cursor.setHfCursorPosition(at.paraIndex, at.charOffset);
+            }
             emitHeaderFooterModeChanged(this.eventBus, this.cursor);
             this.updateCaret();
             this.textarea.focus();
@@ -2213,6 +2292,8 @@ function finishMouseUp(this: any, _e: MouseEvent): void {
       && hfSel.start.charOffset === hfSel.end.charOffset;
     if (samePos) this.cursor.clearSelection();
   }
+  // [hwpx-cowork] 2026-12-29 각주도 — 누르기만 한 자리가 남으면 그 뒤에 친 글이 고른 글로 잡힌다
+  if (this.cursor.isInFootnote?.() && !this.getNonEmptyFootnoteSelection()) this.cursor.clearSelection();
 
   // 연속 형광펜 모드: 드래그로 잡은 블록에 바로 칠한다
   this.applyHighlightPenToSelection();

@@ -186,6 +186,12 @@ export function classify(paths, page) {
         }
       }
     }
+    // [hwpx-cowork] 2026-12-29 네모로만 된 글자 윤곽('므'·'미' — ㅁ 의 안쪽 네모는 반대로 감은 구멍): 낱낱의 상자로 보면 구멍까지 칠한 검은 네모가 된다 — 경로 그대로 그린다
+    if (p.fill && p.subs.length >= 2) {
+      const rs = p.subs.map(rectOf), turn = s => s.segs.reduce((t, g) => t + g.a[0] * g.b[1] - g.b[0] * g.a[1], 0);
+      const hole = rs.some((u, i) => u && rs.some((v, j) => v && j !== i && u.box.x0 > v.box.x0 + 5 && u.box.y0 > v.box.y0 + 5 && u.box.x1 < v.box.x1 - 5 && u.box.y1 < v.box.y1 - 5 && (p.even || turn(p.subs[i]) * turn(p.subs[j]) < 0)));
+      if (hole) { arts.push(p); continue; }
+    }
     for (const s of p.subs) {
       const r = rectOf(s);
       if (r) {
@@ -342,6 +348,20 @@ export function clusters(items, pad) {
   return [...out.values()];
 }
 
+/**
+ * [hwpx-cowork] 2026-12-29 덩이 가운데 그린 사진: 사진 뒤에 그려 사진 위에 놓인 것이 있으면 사진 앞뒤로 덩이를 나눈다 — 한 덩이는 맨 먼저 그린 차례에 놓여
+ * 사진 위의 판·글자가 사진 밑으로 들어갔다(소개 슬라이드 차례·장 표지의 흰 판, 4쪽 그림자가 화면을 덮음). zOf(i) = 조각의 그리기 차례
+ */
+export function splitByImages(grp, images, zOf = i => i.d.z ?? 0, gap = 250) {
+  const zs = grp.map(zOf), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  const cuts = images.filter(im => im.bin && im.z > z0 && im.z < z1 && grp.some((i, k) => {
+    const b = im.clip ? { x0: Math.max(im.box.x0, im.clip.x0), y0: Math.max(im.box.y0, im.clip.y0), x1: Math.min(im.box.x1, im.clip.x1), y1: Math.min(im.box.y1, im.clip.y1) } : im.box;
+    return zs[k] > im.z && Math.min(i.x1, b.x1) - Math.max(i.x0, b.x0) > 50 && Math.min(i.y1, b.y1) - Math.max(i.y0, b.y0) > 50; })).map(im => im.z);
+  if (!cuts.length) return [grp];
+  const at = i => cuts.filter(z => z < zOf(i)).length;
+  return [...Array(cuts.length + 1).keys()].map(k => grp.filter(i => at(i) === k)).filter(l => l.length).flatMap(l => clusters(l, gap));
+}
+
 // ---------- 그림 덩이 → SVG ----------
 const n = v => +(v / 100).toFixed(2);
 function pathData(p, ox, oy) {
@@ -395,7 +415,9 @@ export function artSvg(paths, box, extra = '') {
       defs += `<clipPath id="${id}"><rect x="${n(p.clip.x0 - box.x0)}" y="${n(p.clip.y0 - box.y0)}" width="${n(p.clip.x1 - p.clip.x0)}" height="${n(p.clip.y1 - p.clip.y0)}"/></clipPath>`;
       clip = ` clip-path="url(#${id})"`;
     }
-    body += wrap(`<path d="${pathData(p, box.x0, box.y0)}" fill="${fill}"${p.even ? ' fill-rule="evenodd"' : ''}${stroke}${op}${clip}/>`);
+    let veil = '';   // 투명 가림(그러데이션)을 가진 도형
+    if (p.grad?.mask) { const id = 'm' + (k++), f = gradDef(p.grad.mask); defs += `<mask id="${id}" maskUnits="userSpaceOnUse" ${rectAt(p.box)}><rect ${rectAt(p.box)} fill="${f}"/></mask>`; veil = ` mask="url(#${id})"`; }
+    body += wrap(`<path d="${pathData(p, box.x0, box.y0)}" fill="${fill}"${p.even ? ' fill-rule="evenodd"' : ''}${stroke}${op}${clip}${veil}/>`);
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${defs ? `<defs>${defs}</defs>` : ''}${body}${extra}</svg>`;
 }

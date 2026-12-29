@@ -38,7 +38,7 @@ pub enum DocumentEvent {
     HeaderFooterTextReplaced {
         section: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         start_para: usize,
         start_offset: usize,
         end_para: usize,

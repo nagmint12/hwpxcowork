@@ -16,7 +16,7 @@ import { noteSpotsFromControls, pickAdjacentNote } from '@/ui/note-nav-plan';
 import { showToast } from '@/ui/toast';
 import { columnDialogToEngine, columnPreset } from '@/ui/h2022-format-model';
 import { InsertFieldInHeaderFooterCommand } from '@/engine/command';
-import { emitHeaderFooterModeChanged } from '@/engine/header-footer-mode';
+import { emitHeaderFooterModeChanged, shownHeaderFooterTarget } from '@/engine/header-footer-mode';
 
 import { t } from '../../i18n/index.ts';
 function stub(id: string, label: string, icon?: string, shortcut?: string): CommandDef {
@@ -178,6 +178,7 @@ function applyHfTemplate(
   const ih = services.getInputHandler();
   if (!ih) return;
   const cursor = (ih as any).cursor;
+  const sourcePage = cursor?.rect?.pageIndex ?? 0;
   // 현재 편집 중이면 종료
   let sectionIdx: number;
   if (cursor?.isInHeaderFooter()) {
@@ -186,6 +187,7 @@ function applyHfTemplate(
   } else {
     sectionIdx = cursor?.getPosition()?.sectionIndex ?? 0;
   }
+  applyTo = shownHeaderFooterTarget(services.wasm, sourcePage, isHeader, sectionIdx, applyTo); // [hwpx-cowork] 2026-12-29 이 쪽에 보이는 것
 
   try {
     // [Task #3207] 마당 적용은 HF 내용을 통째로 교체하므로 snapshot 으로 기록한다.
@@ -211,7 +213,7 @@ function applyHfTemplate(
       // 템플릿 적용 후 편집 모드로 진입. 마당 적용은 기존 HF 를 지우고 다시 만들므로
       // (`apply_hf_template_native` 1~2단계) 적용 대상 좌표에 HF 가 있음이 보장된다 —
       // 존재 확인이 필요 없다 (Task #3206).
-      cursor.enterHeaderFooterMode(isHeader, sectionIdx, applyTo, cursor?.rect?.pageIndex ?? 0);
+      cursor.enterHeaderFooterMode(isHeader, sectionIdx, applyTo, sourcePage);
       emitHeaderFooterModeChanged(services.eventBus, cursor);
     }
   } catch (e) {
@@ -242,6 +244,7 @@ export function openHeaderFooterAt(
   if (!ih) return;
   const cursor = (ih as any).cursor;
   if (!cursor) return;
+  const currentPage = cursor.rect?.pageIndex ?? 0; // [hwpx-cowork] 2026-12-29 머리말 모드를 나오기 전의 쪽
   let sectionIndex: number;
   if (cursor.isInHeaderFooter()) {
     sectionIndex = cursor.hfSectionIdx;
@@ -249,7 +252,7 @@ export function openHeaderFooterAt(
   } else {
     sectionIndex = cursor.getPosition()?.sectionIndex ?? 0;
   }
-  const currentPage = cursor.rect?.pageIndex ?? 0;
+  applyTo = shownHeaderFooterTarget(services.wasm, currentPage, isHeader, sectionIndex, applyTo);
   const bodyPos = cursor.getPosition();
   ensureHeaderFooter(services, ih, bodyPos, { sectionIndex, applyTo }, isHeader);
   cursor.enterHeaderFooterMode(isHeader, sectionIndex, applyTo, currentPage);

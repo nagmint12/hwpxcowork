@@ -742,7 +742,19 @@ export const ChatTab = {
         if (!quiet) { histOpen.value = false; scrollEnd(); }
       } catch (e) { if (!quiet) toastError(e); if (e.status === 404) { lsSet(lsKey(d.id), null); if (thread.value?.id === tid) thread.value = null; } }
     }
-    function scrollEnd() { nextTick(() => { const el = bodyEl.value; if (el) el.scrollTop = el.scrollHeight; }); }
+    // [hwpx-cowork] 2026-12-29 대화 목록은 이 칸 안에서만 굴러간다(chat.css .chat-body). 맨 끝을 보고 있었으면(stick) 칸 크기가 바뀌어도 끝을 지키고,
+    // 앞쪽을 읽고 있었으면 그 자리를 지킨다 — 탭을 열거나(감춘 칸이 나타남) 작업 창 크기를 바꾸거나 CSS 가 늦게 실려도 첫 글로 돌아가지 않게
+    let stick = true; let lastTop = 0; let bodyWatch = null;
+    const onBodyScroll = () => { const el = bodyEl.value; if (!el?.clientHeight) return; lastTop = el.scrollTop; stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
+    const keepPlace = () => { const el = bodyEl.value; if (el?.clientHeight) el.scrollTop = stick ? el.scrollHeight : lastTop; };
+    watch(bodyEl, (el, old) => {
+      old?.removeEventListener('scroll', onBodyScroll); bodyWatch?.disconnect(); bodyWatch = null;
+      if (!el) return;
+      el.addEventListener('scroll', onBodyScroll, { passive: true });
+      if (typeof ResizeObserver === 'function') { bodyWatch = new ResizeObserver(keepPlace); bodyWatch.observe(el); }
+    }, { flush: 'post' });
+    onBeforeUnmount(() => bodyWatch?.disconnect());
+    function scrollEnd() { stick = true; nextTick(keepPlace); }
     function newThread() { thread.value = null; lsSet(lsKey(d.id), null); draft.replace = null; draft.mode = cfg.value?.me?.mode || 'edit'; histOpen.value = false; nextTick(() => inputEl.value?.focus()); }
 
     // ── 실시간: 대화 파일이 바뀌면 다시 읽는다(요청 상태는 문서 store 가 맞춘다) ──

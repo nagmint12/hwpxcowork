@@ -1377,6 +1377,7 @@ fn generated_para_float_push_bands(
     body_x_w: (f64, f64),
     dpi: f64,
     pushed_dy: impl Fn(usize) -> f64,
+    region_owns_blocks: bool,
 ) -> Vec<(f64, f64)> {
     use crate::model::shape::{TextFlow, VertAlign};
     let mut bands: Vec<(f64, f64)> = para
@@ -1434,6 +1435,13 @@ fn generated_para_float_push_bands(
             } else {
                 para_float_horz_intersects_column(common, width_hu, col_area, dpi)
             };
+            // 머리말·꼬리말은 그림·도형의 자리차지 띠를 스스로 준다(`region_push_bands`).
+            if region_owns_blocks
+                && matches!(ctrl, Control::Picture(_) | Control::Shape(_))
+                && matches!(common.text_wrap, TextWrap::TopAndBottom)
+            {
+                return None;
+            }
             if common.treat_as_char
                 || !matches!(common.vert_rel_to, VertRelTo::Para)
                 || !matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
@@ -6495,7 +6503,9 @@ impl LayoutEngine {
 
         // [hwpx-cowork] 제 자리차지 개체의 띠와 겹치는 줄을 띠 아래로 내린다
         // (`generated_para_float_push_bands`). 문단 위 = 이 문단의 시작 y(앞 간격 전).
-        let generated_push_bands: Vec<(f64, f64)> = if cell_ctx.is_none() && start_line == 0 {
+        let region_push_bands =
+            if cell_ctx.is_none() { self.region_push_bands.borrow().clone() } else { None };
+        let mut generated_push_bands: Vec<(f64, f64)> = if cell_ctx.is_none() && start_line == 0 {
             para.map(|p| {
                     generated_para_float_push_bands(
                         p,
@@ -6512,6 +6522,7 @@ impl LayoutEngine {
                                 .copied()
                                 .unwrap_or(0.0)
                         },
+                        region_push_bands.is_some(),
                     )
                     .into_iter()
                     .map(|(top, bottom)| (y_start + top, y_start + bottom))
@@ -6523,6 +6534,11 @@ impl LayoutEngine {
         } else {
             Vec::new()
         };
+        let in_header_footer = region_push_bands.is_some();
+        if let Some(bands) = region_push_bands {
+            generated_push_bands.extend(bands);
+            generated_push_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         let mut prev_line_reserved_tac_picture_height: Option<f64> = None;
         // [#5711] 마지막으로 그린 줄 상자의 아래 경계. 문단 테두리의 아래 변은 이 값을
         // 따라야 한다 — 줄간격이 음수인 문단에서는 전진값 `y` 가 줄 상자 아래보다 위로
@@ -9097,7 +9113,9 @@ impl LayoutEngine {
                                 })
                             })
                 });
+            // [hwpx-cowork] 2026-12-29 머리말·꼬리말의 어울림 개체 문단은 빈 줄도, 개체 오른쪽의 빈 조각도 제 줄 높이를 차지한다(한/글 2022 실측).
             let skip_advance_empty_wrap = has_picture_shape_square_wrap
+                && !in_header_footer
                 && !has_ole_shape_square_wrap
                 && runs_all_whitespace
                 && !completes_visible_stored_row

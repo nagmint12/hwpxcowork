@@ -45,6 +45,7 @@ const ENTRY_FILES = [
   'server/mcp2/pictures.js', 'server/mcp2/preview.js',            // new Worker(new URL(import.meta.url)) — 자기 자신을 작업자로 띄움
   'integrations/google-drive/desktop/electron.mjs',               // Electron 본체가 부름
   'engine/pdf2/index.js',                                          // server/pdf-convert.js pdf2Available() 이 있는지 본다
+  'engine/pdf2/pptx.js',                                           // server/pdf-pptx.js pdfPptxEngines() 가 있는지 본다(2026-12-29)
 ];
 const ENTRY_GLOBS = [
   (r) => /^server\/[^/]+-worker\.js$/.test(r),                    // new Worker(…-worker.js)

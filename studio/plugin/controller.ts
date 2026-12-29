@@ -29,6 +29,7 @@ import {
 } from './align';
 import { Geometry, type CurPoint } from './geometry';
 import { isNoteContainer, locateNote, focusNote } from './note';
+import { subEditSpot, restoreSubEdit, type SubEditSpot } from './sub-edit';
 import { Overlay, type OverlayItem } from './overlay';
 import { ReviewMenu, readOnlyEntries, type MenuContext, type MenuEntry } from './menu';
 import { MiniToolbar } from './toolbar';
@@ -758,8 +759,10 @@ export class CoworkController {
     const t0 = performance.now();
     const sel = ih.getSelection();
     const s = this.geo.fromPosition(sel ? sel.start : ih.getCursorPosition());
-    const e = sel ? this.geo.fromPosition(sel.end) : s;
+    let e = sel ? this.geo.fromPosition(sel.end) : s;
     if (!s || !e) return null;
+    // [hwpx-cowork] 2026-12-29 세 번 눌러 고른 문단은 한/글처럼 다음 문단의 맨 처음에서 끝난다 — AI 요청·메모 대상에는 그 다음 문단을 넣지 않는다
+    if (sel && s.offset === 0 && e.offset === 0 && isNextParagraph(s, e)) e = { ...s, offset: cpLen(this.align.curText(s)) };
     const out = this.selectionFrom(s, e);
     this.perf.lastSelectionMs = performance.now() - t0;
     return out;
@@ -873,6 +876,14 @@ export class CoworkController {
   private onKeyDown(e: KeyboardEvent): void {
     if (this.menu.onKeyDown(e)) return;
     if (this.toolbar.visible && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) this.toolbar.hide();
+    // [hwpx-cowork] 2026-12-29 Ctrl+Q·Ctrl+D = 'AI에게 맡기기…'(사용자 지시 — D 는 브라우저의 즐겨찾기 추가를 막고 쓴다). 고른 글, 없으면 캐럿 문단, 그림·표를 골랐으면 그 개체의 문단이 대상이다.
+    // 맥의 ⌘Q 는 앱 끝내기라 쓰지 않는다(맥도 Control+Q). 편집기로 넘기면 고른 그림이 풀리므로 여기서 끝낸다.
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'KeyQ' || e.code === 'KeyD' || /^[qdㅂㅇ]$/i.test(e.key))
+      && !internals.awaitingChord(this.ih())) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!e.repeat && !document.querySelector('.modal-overlay')) this.askAi();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     const esc = e.key === 'Escape' && !mod && !e.altKey;
     const submit = mod && e.key === 'Enter';
@@ -881,6 +892,19 @@ export class CoworkController {
     // Ctrl/⌘+Alt+M 은 studio 단축키가 없어 글자가 들어가지 않게 막는다. Esc·Ctrl+Enter 는 studio 동작도 그대로 둔다
     if (memo) e.preventDefault();
     this.emitter.emit('key', { key: memo ? 'M' : e.key, ctrl: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey, alt: e.altKey });
+  }
+
+  /** Ctrl+Q·Ctrl+D — 우클릭·미니 도구 막대의 'AI에게 맡기기'와 같은 요청 창. 본문 자리로 옮길 수 없으면 대상 없이 넘겨 호스트가 알린다 */
+  private askAi(): void {
+    const ih = this.ih();
+    if (!ih || !this.viewReady) return;
+    this.toolbar.hide();
+    const action: Action = { type: 'instruct' };
+    const object = ih.isInPictureObjectSelection() || ih.isInTableObjectSelection();
+    if (!object && !internals.inSubEditor(ih)) { this.menubarAction(action); return; }
+    const p = object ? this.geo.fromPosition(internals.selectedObjectPosition(ih)) : null;
+    const target = p ? this.paragraphTarget(p) : null;
+    this.emitMenuAction(action, target, target?.rect ?? { x: 0, y: 0, w: 0, h: 0 }, 'shortcut');
   }
 
   // ───────── 우클릭 구역·메뉴 동작 ─────────
@@ -909,6 +933,7 @@ export class CoworkController {
       target, hasSelection: inside, proposals: cov.proposals, drafts: cov.drafts, memos: cov.memos,
       presets: this.presets(), quickSend: this.options.quickSend ?? '',
     }) as unknown as MenuEntry[];
+    for (const e of model) if (e.id === 'instruct') e.hint = e.hint ? `${e.hint} · Ctrl+D` : 'Ctrl+D';
     // 읽기 전용(V4 §2.5): 반영·거절 항목은 숨긴다(메모·AI 요청·보기는 남김)
     const entries = this.options.readOnly ? readOnlyEntries(model) : model;
     const anchor = target?.rect ?? (clientX != null && clientY != null ? { x: clientX, y: clientY, w: 0, h: 0 } : { x: 0, y: 0, w: 0, h: 0 });
@@ -1696,6 +1721,9 @@ export class CoworkController {
       setAnnotations: (a: Partial<Annotations>) => run('setAnnotations', () => { self.setAnnotations(a); }),
       setActive: (p: { kind: string; id: string } | null) => run('setActive', () => { self.setActive(p); }),
       getSelection: () => run('getSelection', () => self.computeSelection()),
+      // [hwpx-cowork] 2026-12-29 머리말/꼬리말·각주 안에서 고치던 자리(본문이면 null)와, 문서를 다시 연 뒤 그 자리로 — 호스트 reopenKeep
+      getSubEdit: () => run('getSubEdit', () => toHost(subEditSpot(self.ih(), self.services?.wasm))),
+      restoreSubEdit: (p: SubEditSpot) => run('restoreSubEdit', () => restoreSubEdit(self.ih(), self.services?.wasm, self.services?.eventBus, jsonCopy(p))),
       focusRange: (p: import('./types').RangeLocation & { flash?: boolean; select?: boolean }) => run('focusRange', () => self.focusRange(p)),
       rangeRects: (p: import('./types').RangeLocation) => run('rangeRects', () => toHost(self.rangeRects(p))),
       applyText: (p: TextArgs) => run('applyText', () => self.applyText(p)),
@@ -1777,6 +1805,12 @@ function sameContainer(a: CurPara, b: CurPara): boolean {
 /** 같은 문단(본문 문단 또는 같은 칸 문단)인가 */
 function samePara(a: CurPara, b: CurPara): boolean {
   return sameContainer(a, b) && a.sec === b.sec && a.para === b.para && (a.cell?.cpara ?? -1) === (b.cell?.cpara ?? -1);
+}
+
+/** [hwpx-cowork] 2026-12-29 b 가 같은 글(본문의 같은 구역·같은 칸) 안에서 a 의 바로 다음 문단인가 */
+function isNextParagraph(a: CurPara, b: CurPara): boolean {
+  if (!sameContainer(a, b) || a.sec !== b.sec) return false;
+  return a.cell && b.cell ? a.para === b.para && b.cell.cpara === a.cell.cpara + 1 : !a.cell && !b.cell && b.para === a.para + 1;
 }
 
 function samePoint(a: CurPoint, b: CurPoint): boolean {

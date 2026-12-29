@@ -201,7 +201,8 @@ export class Overlay {
 
   /** 클릭할 수 있는 표식: mousedown 이 편집기로 가지 않게(캐럿이 움직이지 않게), 클릭 → annotation-click, hover → 미리보기 */
   private wire(el: ElWithSpec): void {
-    el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    // 가운데 단추는 브라우저 자동 스크롤에 둔다(표식 위에서도 스크롤이 시작되게, 2026-12-29)
+    el.addEventListener('mousedown', (e) => { if ((e as MouseEvent).button === 1) return; e.preventDefault(); e.stopPropagation(); });
     el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
     el.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();

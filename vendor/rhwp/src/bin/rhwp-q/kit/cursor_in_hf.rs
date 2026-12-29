@@ -60,7 +60,7 @@ struct Opts {
     path: String,
     section: usize,
     is_header: bool,
-    apply_to: u8,
+    apply_to: u32,
     para: usize,
     offset: usize,
     preview_page_hint: i32,
@@ -71,7 +71,7 @@ fn parse(args: &[String]) -> Result<Opts, i32> {
     let mut path: Option<String> = None;
     let mut section: Option<usize> = None;
     let mut is_header: Option<bool> = None;
-    let mut apply_to: Option<u8> = None;
+    let mut apply_to: Option<u32> = None;
     let mut para: Option<usize> = None;
     let mut offset: Option<usize> = None;
     let mut page: Option<u32> = None;
@@ -122,7 +122,7 @@ fn parse(args: &[String]) -> Result<Opts, i32> {
     })
 }
 
-fn take_apply_to(args: &[String], i: &mut usize) -> Result<u8, i32> {
+fn take_apply_to(args: &[String], i: &mut usize) -> Result<u32, i32> {
     let raw = take_val(args, *i, "--apply-to")?;
     *i += 2;
     let v = parse_u32("--apply-to", raw)?;
@@ -130,7 +130,7 @@ fn take_apply_to(args: &[String], i: &mut usize) -> Result<u8, i32> {
         eprintln!("오류: --apply-to 는 0(양쪽)·1(짝수)·2(홀수) 만 허용합니다 - {raw}");
         return Err(EXIT_USAGE);
     }
-    Ok(v as u8)
+    Ok(v as u32)
 }
 
 fn take_u32(args: &[String], i: &mut usize, flag: &str) -> Result<u32, i32> {

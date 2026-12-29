@@ -1967,18 +1967,20 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (destroyed || !cw) return;
     let hadFocus = false; let prevActive = null;
     try { hadFocus = document.activeElement === iframe; prevActive = hadFocus ? null : document.activeElement; } catch { hadFocus = false; }
-    let caret = null;
+    let caret = null; let sub = null;   // sub = 머리말/꼬리말·각주 안에서 고치던 자리(2026-12-29 — 기준 ref 가 없어 따로 되살린다)
     const release = lock('최신 문서로 맞추는 중…');
     try {
       if (push && mode === 'live' && lastSeq > savedSeq) await pushOnce();
       if (push && mode === 'live' && lastSeq > savedSeq) throw new Error('저장하지 못한 편집이 있어 최신 문서를 아직 열 수 없습니다.');
       const sel = await call('getSelection', undefined, null);
       if (sel && sel.ref) caret = { ref: sel.ref, start: Number(sel.start) || 0, end: Number(sel.end ?? sel.start) || 0, endRef: sel.endRef && sel.endRef !== sel.ref ? sel.endRef : null, pars: base.pars };
+      else sub = await call('getSubEdit', undefined, null);
       s.live.reopens++;
       // [motion] 다시 열기 시작·끝은 openBody 가 알린다(파일을 싣기 직전 ~ 스크롤을 되살린 뒤)
       await open({ keepScroll: true, auto: true, live: true });
     } finally { release(); }
     if (caret && h.ready && !destroyed) await restoreCaret(caret, hadFocus, prevActive);
+    else if (sub && h.ready && !destroyed) await restoreSubEdit(sub, hadFocus, prevActive);
   }
   /** 다시 연 뒤 캐럿·선택을 되살린다 — 옛 기준 자리를 새 기준 자리로 옮겨(기준 지도) 플러그인 선택으로. 스크롤은 그대로 */
   async function restoreCaret(caret, hadFocus, prevActive) {
@@ -1989,9 +1991,22 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       const sc = readScroll();
       cw.debug.select(rg.ref, rg.start ?? 0, rg.end ?? rg.start ?? 0, rg.endRef && rg.endRef !== rg.ref ? rg.endRef : undefined);
       if (sc) await restoreScroll(sc);
-      // 편집기 밖(메모 창 등)에 포커스가 있었으면 돌려준다(선택은 편집기로 포커스를 옮긴다)
-      if (foreground && !hadFocus && prevActive && typeof prevActive.focus === 'function' && prevActive !== document.body && prevActive.isConnected) prevActive.focus({ preventScroll: true });
+      giveFocusBack(hadFocus, prevActive);
     } catch (e) { console.warn('[editor] 캐럿 되살리기:', e); }
+  }
+  /** 편집기 밖(메모 창 등)에 포커스가 있었으면 돌려준다(선택은 편집기로 포커스를 옮긴다) */
+  function giveFocusBack(hadFocus, prevActive) {
+    if (foreground && !hadFocus && prevActive && typeof prevActive.focus === 'function' && prevActive !== document.body && prevActive.isConnected) prevActive.focus({ preventScroll: true });
+  }
+  /**
+   * [hwpx-cowork] 2026-12-29 다시 연 뒤 머리말/꼬리말·각주 안의 자리를 되살린다. 전에는 포커스가 편집기 밖에 남아 그 뒤에 친 글과 Shift+Esc 가
+   * 사라졌다. 그 머리말·각주가 없어졌거나 글이 달라졌으면 플러그인이 false 를 준다 — 엉뚱한 곳에 글이 들어가지 않게 그대로 둔다
+   */
+  async function restoreSubEdit(spot, hadFocus, prevActive) {
+    const sc = readScroll();
+    if (await call('restoreSubEdit', spot, false) !== true) return;
+    if (sc) await restoreScroll(sc);
+    giveFocusBack(hadFocus, prevActive);
   }
 
   // ───────── v0.4 문서 설정이 바뀜(§2.4-7) ─────────

@@ -31,7 +31,7 @@ export const READERS: readonly string[] = [
   'getFallbackFont', 'getFieldInfoAt', 'getFieldInfoAtByPath', 'getFieldInfoAtInCell', 'getFieldInfoAtInCellEx', 'getFieldList',
   'getFieldValue', 'getFieldValueByName', 'getFontDecisionTrace', 'getFontSymbolUnicodeRange', 'getFootnoteAtCursor',
   'getFootnoteInfo', 'getFootnoteShape', 'getFormActionContext', 'getFormObjectAt', 'getFormObjectInfo', 'getFormValue',
-  'getHeaderFooter', 'getHeaderFooterEditTarget', 'getHeaderFooterList', 'getHeaderFooterParaInfo',
+  'getHeaderFooter', 'getHeaderFooterEditPage', 'getHeaderFooterEditTarget', 'getHeaderFooterList', 'getHeaderFooterParaInfo',
   'getHeaderFooterPictureProperties', 'getHeaderFooterPreviewPage', 'getHmlOpenMetadata', 'getHmlSaveState',
   'getHyperlinkContext', 'getLayoutDecisions', 'getLayoutTrace', 'getLineInfo', 'getLineInfoByPath', 'getLineStarts',
   'getLogicalLength', 'getMarkpenRanges', 'getMemoList', 'getMetafileFontRequests', 'getNestedParagraphTexts', 'getNativeOtfFontRequests',

@@ -24,7 +24,7 @@ import { installLibraryRoutes } from '../../../server/routes/library.js';
 import { installCollabRoutes } from '../../../server/routes/collab.js';
 import { installDocumentRoutes } from '../../../server/routes/documents.js';
 import { KINDS, PRESETS } from '../../../server/memotext.js';
-import { seedExampleDocs, seedIds, retireExampleDocs, SEED_MARK } from '../../../server/example-docs.js';
+import { seedExampleDocs, seedIds, retireExampleDocs, exampleAvailable, EXAMPLES_DIR, SEED_MARK } from '../../../server/example-docs.js';
 
 const scope = new URL(self.registration.scope);
 const user = { name: '내 문서', role: 'admin', token: 'browser' };
@@ -120,7 +120,8 @@ async function create() {
     const retired = retireExampleDocs({ service, config });
     if (retired.errors.length) console.warn('[pages] 앞 판 예시 문서', retired.errors);
     const before = readMark();
-    if (seedIds(undefined, config).some(id => !before?.seeded?.[id])) {
+    // 2026-12-29 이 판에 없는 기능의 예시(PPTX — office 문서)는 세지 않는다: 세면 들어올 때마다 엔진을 미리 읽는다
+    if (seedIds(undefined, config).some(id => !before?.seeded?.[id] && exampleAvailable(EXAMPLES_DIR, id, service))) {
       await prepareEngine();
       const seeded = await seedExampleDocs({ service, config });
       if (seeded?.errors?.length) console.warn('[pages] 예시 문서', seeded.errors);

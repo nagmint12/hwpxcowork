@@ -12,7 +12,7 @@ import { state, api, toast, toastError } from './util.js';
 /** office 요청 → 대화 부품이 읽는 요청 꼴(HWPX 요청 칸 이름으로) */
 function asRequest(r) {
   return {
-    rid: r.rid, status: r.status, by: r.by, at: r.at, doneAt: r.doneAt || null, handledBy: r.handledBy || null,
+    rid: r.rid, status: r.status, tutorialStep: r.tutorialStep || null, by: r.by, at: r.at, doneAt: r.doneAt || null, handledBy: r.handledBy || null,
     aiSummary: r.aiSummary || '', error: r.error || null, chat: r.chat || null, agencySkill: r.agencySkill, kind: 'instruct',
     instruction: r.textHidden ? null : r.text, instructionHidden: !!r.textHidden,
     // 요청 대상(2026-12-03 — 편집기에서 고른 곳, server/office.js normalizeTarget 꼴을 office 에 그대로)
@@ -21,6 +21,8 @@ function asRequest(r) {
     model: r.model, office: { mode: r.mode, open: r.open || 0 },
   };
 }
+
+const TUTORIAL_FIELDS = ['tutorialSession', 'tutorialOwnAi', 'tutorialId', 'tutorialSourceId', 'tutorialModules', 'tutorialTitle', 'tutorialDescription', 'tutorialGuided', 'tutorialCompletedAt'];
 
 export function officeDocStore(id) {
   const listeners = new Map();
@@ -68,7 +70,8 @@ export function officeDocStore(id) {
     /** office 문서(GET /api/office/<id>)로 맞추고, 새 요청·상태 바뀜을 'ws' 알림으로 */
     sync(doc) {
       if (!doc) return;
-      s.info = { title: doc.title, office: true, kind: doc.kind };
+      // 튜토리얼 연습 문서(2026-12-29 — server/tutorial-office.js)면 그 칸도: 안내 실행기(tutorial.js runTour)가 HWPX 와 같은 이름으로 읽는다
+      s.info = { title: doc.title, office: true, kind: doc.kind, version: doc.version, ...Object.fromEntries(TUTORIAL_FIELDS.filter((k) => doc[k] !== undefined).map((k) => [k, doc[k]])) };
       s.attachOn = Array.isArray(doc.attachments);
       s.attachments = doc.attachments || [];
       s.proposals = doc.proposals || [];

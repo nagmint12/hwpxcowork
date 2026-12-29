@@ -238,11 +238,11 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   function exampleFilled(text) {
     const want = norm(text); if (!want) return false;
     if (norm(s.composer?.instruction) === want || norm(s.popover?.text) === want) return true;
-    for (const input of host.querySelectorAll('.memoedit textarea, .composer-win textarea')) if (norm(input.value) === want) return true;
+    for (const input of host.querySelectorAll('.memoedit textarea, .composer-win textarea, .gof-compose textarea')) if (norm(input.value) === want) return true;
     return false;
   }
   // 준비 동작이 예시를 한 글자씩 치는 동안에는 같은 글을 카드에 또 보이지 않는다
-  const exampleOf = step => { const act = actionOf(step); return act?.exampleText != null && entryReady && !s.composer?.tutorialTyping && !exampleFilled(act.exampleText) ? act : null; };
+  const exampleOf = step => { const act = actionOf(step); return act?.exampleText != null && entryReady && !s.composer?.tutorialTyping && !q('.gof-compose [data-tutorial-typing="true"]') && !exampleFilled(act.exampleText) ? act : null; };
   // 단계에 들어온 때의 문서 상태 — [다시 하기]에서 문서를 바꾸지 않았으면 창·대상만 다시 열고, 바꿨으면 저장 지점으로 되돌린다
   const docMark = () => JSON.stringify([s.info?.version ?? null, (s.memos || []).map(m => m.id), (s.requests || []).map(r => r.rid), (s.proposals || []).map(p => `${p.pid}:${p.status}`)]);
   const docChanged = () => entryMark == null || docMark() !== entryMark || !!(s.draft?.dirty || s.draft?.saving || d.editor?.dirty);

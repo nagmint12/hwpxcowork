@@ -329,7 +329,8 @@ export class PicturePropsDialog {
     this.populateImageEffects(); // [hwpx-cowork] 2026-12-02 그림 효과 탭
     this.switchTab(0);
     document.body.appendChild(this.overlay);
-    setTimeout(() => this.widthInput?.select(), 50);
+    // [hwpx-cowork] 2026-12-29 다른 탭으로 연 창(showTab)에서는 가려진 칸을 고르지 않는다 — 포커스가 창 밖으로 나갔다
+    setTimeout(() => { if (this.widthInput?.offsetParent) this.widthInput.select(); }, 50);
   }
 
   hide(): void {
@@ -414,7 +415,13 @@ export class PicturePropsDialog {
   /** [hwpx-cowork] 2026-12-03 열린 창에서 탭 하나를 바로 보인다(상단 '그림' 메뉴의 '그림 자르기' → 그림 탭). 없는 탭이면 그대로. */
   showTab(id: string): void {
     const idx = this.tabs.findIndex((t) => t.dataset.tab === id);
-    if (idx >= 0) this.switchTab(idx);
+    if (idx < 0) return;
+    this.switchTab(idx);
+    // 처음 포커스한 칸이 가려지면 포커스가 창 밖으로 나가 Esc 로 닫히지 않는다(2026-12-29)
+    const tab = this.tabs[idx];
+    tab.focus();
+    // 한글 상태의 글쇠(L·C)로 열면 뒤따르는 조합 처리가 포커스를 편집 칸으로 되가져간다 — 창이 뜬 뒤 한 번 더
+    setTimeout(() => { if (tab.isConnected && !this.overlay.contains(document.activeElement)) tab.focus(); }, 50);
   }
 
   private switchTab(idx: number): void {
@@ -459,7 +466,7 @@ export class PicturePropsDialog {
       textbox: () => this.buildTextboxPanel(),
       picture: () => this.buildPicturePanel(),
       // [hwpx-cowork] 2026-12-02 그림은 이 네 탭이 그림 효과(hp:effects)를 고친다 — 종전에는 그림자 탭이 도형 칸(그림 패치에 안 실림)이고
-      // 반사·네온·옅은 테두리 탭은 모든 칸이 꺼진 채 늘 '없음'이었다(감사 artifacts/menu-parity-20261202/audit/picture.md).
+      // 반사·네온·옅은 테두리 탭은 모든 칸이 꺼진 채 늘 '없음'이었다.
       shadow: () => this.objectType === 'image' ? this.buildImageEffectPanel('shadow') : this.buildShadowPanel(),
       reflection: () => this.objectType === 'image' ? this.buildImageEffectPanel('reflection') : this.buildReflectionPanel(),
       glow: () => this.objectType === 'image' ? this.buildImageEffectPanel('glow') : this.buildGlowPanel(),

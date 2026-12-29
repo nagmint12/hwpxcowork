@@ -11,6 +11,7 @@ import { buildReportFlow } from './report-flow.js';
 import { buildAiPlace, buildHangulExport, buildOwnAi } from './ai-work.js';
 import { buildExampleDoc } from './example-doc.js';
 import { buildAgencySkill } from './agency-skill.js';
+import { buildAgencyPptx } from './agency-pptx.js';
 import { stepHelpers } from './common.js';
 import { buildCustomAction } from './custom-actions.js';
 import { normalizeTutorialActionParams } from '../tutorial-action-definition.js';
@@ -24,7 +25,7 @@ const reportSlices = {
   'report-export': [15],
 };
 const builders = { 'motion-themes': buildMotionThemes, 'report-flow': buildReportFlow, 'editor-basics': buildEditorBasics, 'ai-review': buildAiReview, 'ai-connections': buildAiConnections,
-  'ai-place': buildAiPlace, 'hangul-export': buildHangulExport, 'own-ai': buildOwnAi, 'example-doc': buildExampleDoc, 'agency-skill': buildAgencySkill };
+  'ai-place': buildAiPlace, 'hangul-export': buildHangulExport, 'own-ai': buildOwnAi, 'example-doc': buildExampleDoc, 'agency-skill': buildAgencySkill, 'agency-pptx': buildAgencyPptx };
 const contentIndexes = steps => steps.map((_, i) => i).slice(1, -1);
 const displayTitle = title => String(title).replace(/^\d+\.\s*/, '');
 export const stepToken = title => { let hash = 2166136261; for (const ch of String(title)) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619); return (hash >>> 0).toString(36); };
@@ -241,7 +242,7 @@ export function buildComposedTutorialSteps(course, env) {
   const aiModes = new Set(groups.map(group => group.descriptor.ai));
   const apiOnly = !!env.docEnv?.()?.apiOnly;
   const note = apiOnly ? ''
-    : aiModes.has('example') ? ` AI 답변은 미리 준비한 예시로 보여 줍니다 — AI 연결이나 사용료가 필요 없습니다.${['ai-advanced', 'example-doc', 'agency-skill'].includes(course.sourceId) ? ' 문서의 수치는 모두 연습용 가상 자료입니다.' : ''}`
+    : aiModes.has('example') ? ` AI 답변은 미리 준비한 예시로 보여 줍니다 — AI 연결이나 사용료가 필요 없습니다.${['ai-advanced', 'example-doc', 'agency-skill', 'agency-pptx'].includes(course.sourceId) ? ' 문서의 수치는 모두 연습용 가상 자료입니다.' : ''}`
     : aiModes.has('prepared') ? ' 미리 준비한 요청과 결과로 연습하며, AI 요청은 보내지 않습니다.' : '';
   const intro = fallback.intro(course.title || defaults?.title || '튜토리얼', `${course.description ?? defaults?.description ?? '선택한 모듈을 따라 해 봅니다.'}\n${groups.length > 1 ? `순서: ${moduleNames}\n` : ''}임시 문서에서 연습하며 완료할 때 내 문서함에 저장합니다.${note}\n잘못 눌러도 괜찮아요 — [↻ 다시 하기]로 그 단계를 처음부터 다시 할 수 있습니다.`);
   const steps = [{ ...intro, id: 'course/intro', moduleKey: null, originalTitle: intro.title }];

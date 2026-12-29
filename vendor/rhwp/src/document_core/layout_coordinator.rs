@@ -416,9 +416,8 @@ impl DocumentCore {
     }
 
     /// 머리말·꼬리말을 품은 본문 문단부터 바뀌었다. 못 찾으면(방금 지움) 구역 전체.
-    pub(crate) fn header_footer_change(&self, section_idx: usize, is_header: bool, apply_to: u8) -> LayoutChange {
-        let apply = super::header_footer_apply_from_u8(apply_to);
-        self.find_header_footer_control(section_idx, is_header, apply)
+    pub(crate) fn header_footer_change(&self, section_idx: usize, is_header: bool, apply_to: u32) -> LayoutChange {
+        self.find_header_footer_control(section_idx, is_header, apply_to)
             .map_or(LayoutChange::Section, |(para, _)| LayoutChange::Paragraph(para))
     }
 }

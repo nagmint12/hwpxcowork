@@ -9,12 +9,14 @@ import { createOfficeRealtime, officeWsUrl, OFFICE_SAFETY_POLL_MS } from './offi
 import { state, api, toast, toastError, fmt, clip, STATUS_LABEL } from './util.js';
 import { officeConfig, uploadOfficeBytes } from './genoffice-lib.js';
 import { officeDocStore } from './genoffice-store.js';
+let officeFx = null; import('./motion-office.js').then((m) => { officeFx = m.officeFx; }).catch((e) => console.warn('[motion] office', e));   // [motion] 반영·거절 효과 — 읽지 못해도 문서 동작은 그대로
 import { AttachChips, DropZone } from './ui.js';
 import { FactsPick, FactsTag, factsOn } from './fill-places.js';   // [hwpx-cowork] 2026-12-22 자료 고르기(HWPX 요청 창과 같은 부품)
 import { RequestQuestion } from './request-question.js';
 import { useRequestModel } from './request-model.js';
 import { SkillMenu, SkillOptions, skillPickOn, useSkillPicker } from './skill-pick.js?v=20261218-docx';
 import { PANEL, readPanel, writePanel, clampPanelW, clampPanelH, panelHeightFrom } from './view.js';
+import { officeTutorial } from './office-tutorial.js';   // [hwpx-cowork] 2026-12-29 PPT 튜토리얼 안내
 
 // office 요청을 맡는 실행기 종류(server/office.js OFFICE_RUN_KINDS · server/worker.js officeCapable 과 일치)
 const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigravity', 'api'];
@@ -62,6 +64,9 @@ function changeLines(p) {
     else if (c.type === 'deletion') out.push({ kind: 'del', text: c.text });
     else if (c.type === 'element') { if (c.before != null) out.push({ kind: 'del', text: c.before }); if (c.after != null) out.push({ kind: 'ins', text: c.after }); }
     else if (c.type === 'formatting') out.push({ kind: 'fmt', text: c.text || '서식' });
+    // 도구 이름·주소 대신 하는 일로(2026-12-29 — 'insert_document s_1~s_23 · 슬라이드 12장 넣기(…)' → '슬라이드 12장 넣기(…)')
+    else if (c.type === 'insert_document' && c.text) out.push({ kind: 'note', text: String(c.text).replace(/^insert_document\s+\S+\s*·\s*/, '').replace(/\s*·\s*「insert_document[\s\S]*$/, '') });
+    else if (c.type === 'deleteSlide' && !c.text) out.push({ kind: 'note', text: '슬라이드 1장 지우기' });
     else out.push({ kind: 'note', text: c.text || [c.type, c.slide, (c.created || []).join(' ')].filter(Boolean).join(' ') });
   }
   return out.slice(0, 12);
@@ -137,6 +142,9 @@ export const GenofficeView = {
             <button v-for="it in fileItems" :key="it.cmd" type="button" role="menuitem" :data-cmd="it.cmd" :disabled="it.edit && !canEdit" @click="runFile(it.cmd)">{{ it.label }}<span v-if="it.key" class="office-item-value">{{ it.key }}</span></button>
           </div>
         </section>
+        <span v-if="doc.tutorialSession" class="tutorial-temp-label">임시 연습 문서</span>
+        <button v-if="tutorial.on.value && tutorial.paused.value" type="button" class="gof-tutorial-btn" data-testid="tour-open" title="튜토리얼 계속하기" @click="tutorial.open()"><span><span class="gof-wide">튜토리얼 </span>계속하기</span></button>
+        <button v-if="doc.tutorialSession" type="button" class="gof-tutorial-btn" data-testid="tutorial-complete" title="완료하고 문서함에 저장" :disabled="tutorial.saving.value" @click="tutorial.complete()"><span v-if="tutorial.saving.value">저장 중…</span><span v-else>완료<span class="gof-wide">하고 문서함에 저장</span></span></button>
         <button type="button" class="gof-export" data-testid="gof-download" :title="exportTip" @click="download">
           <span aria-hidden="true">↓</span><span class="office-work-label toolbar-label">{{ exportLabel }}</span>
         </button>
@@ -417,7 +425,7 @@ export const GenofficeView = {
     const removeAtt = (aid) => { atts.value = atts.value.filter((x) => x !== aid); };
     function pasteFiles(e) { if (!attachOn.value) return; const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } }
     // 모델: 요청마다 실행기·모델·추론 강도(서버 features.requestRunSettings — HWPX 와 같은 스위치). server/office.js OFFICE_RUN_KINDS 기준
-    const canChooseRun = computed(() => attachOn.value && !!state.config?.features?.requestRunSettings);
+    const canChooseRun = computed(() => attachOn.value && !!state.config?.features?.requestRunSettings && !doc.value?.tutorialOwnAi);   // 연습 문서(완료해 문서함에 둔 것도)의 요청은 늘 예시 답변이라 실행기를 고르지 않는다
     const requestModel = useRequestModel(canChooseRun, () => store.s.agentMe?.sessions || []);
     const officeRunKinds = computed(() => requestModel.runKinds.value.filter((k) => OFFICE_RUN_KINDS.includes(k.id)));
     watch(() => [requestModel.runDraft.kind, officeRunKinds.value.map((k) => k.id).join()], () => {
@@ -675,11 +683,12 @@ export const GenofficeView = {
         const tgt = attachOn.value ? await readSelection(1000) : null;
         const body = { text: t, mode: mode.value, ...(attachOn.value && atts.value.length ? { attachments: [...atts.value] } : {}), ...(attachOn.value && (run || (showFacts.value && facts.value)) ? { options: { ...(run ? { runSettings: run } : {}), ...(showFacts.value && facts.value ? { facts: facts.value } : {}) } } : {}),
           ...(skillOn.value && draftSkillIds.value.length ? { skills: [...draftSkillIds.value] } : {}),
+          ...(doc.value?.tutorialSession && tutorial.step.value ? { tutorialStep: tutorial.step.value } : {}),
           ...(tgt ? { target: { scope: 'selection', ref: tgt.ref, ...(tgt.text ? { text: tgt.text } : {}), office: tgt.office } } : {}) };
         await saveEditor();
         await api(`${base}/requests`, { method: 'POST', body });
         text.value = ''; facts.value = ''; atts.value = []; draftSkillIds.value = []; requestModel.resetRun();
-        toast(run ? `${runName} 실행기에 맡겼습니다` : 'AI 에게 맡겼습니다'); await refresh();
+        toast(doc.value?.tutorialOwnAi ? '준비한 예시 답변을 부릅니다' : run ? `${runName} 실행기에 맡겼습니다` : 'AI 에게 맡겼습니다'); await refresh();
       }
       catch (e) { toastError(e); }
       finally { sending.value = false; }
@@ -699,6 +708,7 @@ export const GenofficeView = {
       if (!p || busy.value || !canEdit.value) return;
       busy.value = true;
       selectedPid.value = p.pid;
+      const fx = officeFx?.(store, () => frame.value, action, p);   // [motion] 시작·다시 열기·결과만 알린다(기다리지 않고, 오류를 내지 않는다)
       try {
         const b = bridge();
         await saveEditor();
@@ -706,13 +716,18 @@ export const GenofficeView = {
         const updated = await api(`${base}/proposals/${p.pid}/${action}`, { method: 'POST', body: { expectedStatus: p.status, expectedDecision: p.log.length } });
         await refresh();
         if (updated.version !== priorVersion) {
+          fx?.reopening();
           if (b && typeof b.reopen === 'function') await b.reopen();
           else frameKey.value++;
         }
+        fx?.ok();
         toast(action === 'apply' ? '반영했습니다' : action === 'reject' ? '거절했습니다' : '되돌렸습니다');
-      } catch (e) { toastError(e); await refresh(); }
+      } catch (e) { fx?.fail(e); toastError(e); await refresh(); }
       finally { busy.value = false; }
     }
+    // ── 튜토리얼 안내(2026-12-29 — office-tutorial.js): 연습 문서일 때만 HWPX 와 같은 안내 실행기를 이 탭에 붙인다 ──
+    const tutorial = officeTutorial({ props, store, doc, frame, frameKey, bridge, refresh, saveEditor, text, atts, tab, pickTab, busy, sending });
+
     /** 카드 → 편집기 안의 그 제안 자리(작성자 = 제안 번호) */
     function reveal(p) {
       if (!p.author) return;
@@ -751,7 +766,7 @@ export const GenofficeView = {
     return { stacked, panel, panelVars, resizing, splitTip, startResize, resetPanel, keyResize, aiOn, refresh, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, facts, showFacts, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
       selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act, pptxSelection, docxSelection, agencyTab, prepareAgency, agencyApplied, agencyChat, agencySaved,
       // 고른 곳·자리 옮기기(2026-12-03)
-      target, clearTarget, gotoTarget, gotoStored,
+      target, clearTarget, gotoTarget, gotoStored, tutorial,
       // 첨부·모델 설정(2026-12-01)
       ...requestModel, toggleRun, officeRunKinds, runLine, canSend, attachOn, atts, uploading, dz, pickable, addFiles, pickExisting, removeAtt, pasteFiles, canChooseRun,
       // skill 고르기(2026-12-15)

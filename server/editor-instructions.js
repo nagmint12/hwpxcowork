@@ -98,7 +98,7 @@ export const V3_BRIEF_INTRO = 'request_brief의 instruction과 clarifications의
  * Claude API 에는 도구 설명의 안내만 가고 이 줄이 없었는데, 실험 네 단계의 edit 31번에서 texts 를 한 번도 쓰지 않아 생성 한 번에 대화가 출력보다 6만 토큰 넘게 더 불었다
  * (이 줄을 받은 Claude Code 는 59번 가운데 34번 썼다 — artifacts/agency-4path-20261229/tools/texts-use.mjs·growth-api.mjs)
  */
-export const CLAUDE_TEXTS_NOTE = "글은 길이와 상관없이 edit 의 texts 에 '=== 번호' 로 적어 ops·patch 의 글 자리(find·with·paragraphs 와 runs 의 text·표 rows 와 고치는 행(탭으로 나눈 글)·reason·메모 text)에 {t:번호} 로 둡니다(배열에 바로 적은 한글은 다음 호출부터 글자마다 약 4토큰이 더 듭니다).";
+export const CLAUDE_TEXTS_NOTE = "글은 길이와 상관없이 edit 의 texts 에 '=== 번호' 로 적어 ops·patch 의 글 자리(find·with·paragraphs 와 runs 의 text·표 rows 와 고치는 행(탭으로 나눈 글)·reason·메모 text)에 {t:번호} 로 둡니다(배열에 바로 적은 한글은 다음 호출부터 글자마다 약 4토큰이 더 듭니다). 본문에 '=== 3' 처럼 글을 나누는 줄로 읽힐 줄이 있거나 끝의 빈 줄까지 넣을 글이면 그 글만 그 자리에 바로 적습니다.";
 
 /**
  * API 실행기의 첫 입력 글: 요청 내용(brief — task 응답·REST …/brief 와 같다)을 싣는다(Codex·Claude Code 실행기의 첫 입력과 같은 뜻).

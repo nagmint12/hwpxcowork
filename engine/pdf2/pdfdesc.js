@@ -62,3 +62,45 @@ export function weightOf(desc) {
   if (desc.stemV >= 110) return 700;
   return null;
 }
+
+// [hwpx-cowork] 2026-12-29 이름을 지운 글꼴의 진짜 이름: Microsoft Print To PDF 는 글꼴 이름을 'CIDFont+F1' 로 적지만 안에 실은 글꼴 파일의 이름표(name 표)는 그대로 둔다(Times New Roman·맑은 고딕·나눔고딕·KoPubWorld돋움).
+//   이름만 보고 고르면 영문 논문이 모두 함초롬바탕이 됐다. 돌려줌 Map(PDF 의 글꼴 이름 → 'ANONAA+PostScript 이름') — 앞머리는 부분집합 표시와 같은 꼴이라 다른 곳에서 저절로 떨어진다
+export const NAMELESS = /^(?:[A-Z]{6}\+)?(?:CIDFont\+)?(?:F|T|TT|Font|CID)_?\d+$/i;
+function sfntName(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), tag = o => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+  let at = 0; if (tag(0) === 'ttcf') at = dv.getUint32(12);
+  for (let i = 0, n = dv.getUint16(at + 4); i < n; i++) {
+    const r = at + 12 + 16 * i; if (tag(r) !== 'name') continue;
+    const o = dv.getUint32(r + 8), base = o + dv.getUint16(o + 4), got = {};
+    for (let k = 0, c = dv.getUint16(o + 2); k < c; k++) {
+      const q = o + 6 + 12 * k, plat = dv.getUint16(q), id = dv.getUint16(q + 6), len = dv.getUint16(q + 8), p = base + dv.getUint16(q + 10);
+      if (id !== 6 && id !== 4) continue;
+      const raw = Buffer.from(b.subarray(p, p + len)), t = plat === 1 ? raw.toString('latin1') : Buffer.from(raw).swap16().toString('utf16le');
+      if (/^[\x21-\x7e][\x20-\x7e]{2,60}$/.test(t)) got[id] ??= t;
+    }
+    return (got[6] || got[4] || '').replace(/\s+/g, '') || null;
+  }
+  return null;
+}
+export function embeddedNames(bytes) {
+  const out = new Map(), seen = new Set(), text = latin1(bytes), dicts = [text], until = Date.now() + 3000;   // 일부러 만든 파일에서 제곱으로 느려지지 않게 3초까지만(남은 글꼴은 예전대로 갈래로 고른다)
+  if (!/CIDFont\+F\d|\/FontName\s*\/(?:[A-Z]{6}\+)?(?:F|T|TT|Font|CID)_?\d+\b/i.test(text) && !/\/ObjStm/.test(text)) return out;
+  const os = /\/Type\s*\/ObjStm[\s\S]{0,400}?stream\r?\n/g; let m;
+  while (Date.now() < until && (m = os.exec(text))) { const s = m.index + m[0].length, e = text.indexOf('endstream', s); if (e < 0) break; try { dicts.push(latin1(zlib.inflateSync(bytes.subarray(s, e), { finishFlush: zlib.constants.Z_SYNC_FLUSH }))); } catch { /* 무시 */ } }
+  for (const t of dicts) {
+    const re = /\/FontName\s*\/([^\s/<>\[\]()]+)/g; let k;
+    while (Date.now() < until && (k = re.exec(t))) {
+      const name = k[1].replace(/#([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))); if (!NAMELESS.test(name)) continue;
+      const w = Math.max(0, k.index - 4000), a = w + t.slice(w, k.index).lastIndexOf('<<'), z = k.index + t.slice(k.index, k.index + 4000).indexOf('>>'); if (a < w || z < k.index) continue; const ref = /\/FontFile[23]?\s+(\d+)\s+(\d+)\s+R/.exec(t.slice(a, z)); if (!ref || seen.has(ref[1])) continue; seen.add(ref[1]);
+      const h = new RegExp('(?:^|[\\r\\n\\s])' + ref[1] + '\\s+' + ref[2] + '\\s+obj\\b').exec(text); if (!h) continue;
+      const st = /stream\r?\n/g; st.lastIndex = h.index; const q = st.exec(text); if (!q || q.index - h.index > 2000) continue;
+      const head = text.slice(h.index, q.index), from = q.index + q[0].length, len = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(head), end = len ? from + Number(len[1]) : text.indexOf('endstream', from);
+      try {
+        let raw = bytes.subarray(from, end); if (/FlateDecode/.test(head)) raw = zlib.inflateSync(raw, { finishFlush: zlib.constants.Z_SYNC_FLUSH }); else if (/\/Filter/.test(head)) continue;
+        const real = sfntName(raw); if (real && !NAMELESS.test(real)) { const had = out.get(name); if (had !== undefined) { if (had?.slice(7) !== real) out.set(name, null); continue; } const i = out.size; out.set(name, 'ANON' + String.fromCharCode(65 + Math.floor(i / 26) % 26, 65 + i % 26) + '+' + real); }   // 같은 이름으로 다른 글꼴이 둘이면(합친 PDF) 가를 수 없다
+      } catch { /* 이름표가 없거나 깨진 글꼴 — 예전대로 갈래로 고른다 */ }
+    }
+  }
+  for (const [k, v] of out) if (v === null) out.delete(k);
+  return out;
+}

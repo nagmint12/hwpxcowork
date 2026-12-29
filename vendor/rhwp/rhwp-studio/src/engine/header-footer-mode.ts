@@ -13,7 +13,25 @@ export interface HeaderFooterModeState {
 
 export type HeaderFooterModeChangedPayload = 'none' | HeaderFooterModeState;
 
-export function headerFooterApplyToLabel(applyTo: number): string {
+/** [hwpx-cowork] 2026-12-29 편집 대상 값(applyTo)의 적용 쪽 — 위 비트는 같은 종류 가운데 몇 번째인지다(엔진 `header_footer_target_value`). */
+export const headerFooterPlace = (applyTo: number): number => applyTo & 3;
+
+/**
+ * [hwpx-cowork] 2026-12-29 사용자가 고른 종류·위치(0 양쪽·1 짝수·2 홀수)의 머리말/꼬리말. 그 쪽에 그 종류가 보이면 바로 그것이다 —
+ * 한 구역에 양 쪽 머리말이 둘 이상이면 고른 위치만으로는 늘 첫째(앞쪽 쪽의 것)를 가리킨다.
+ */
+export function shownHeaderFooterTarget(
+  wasm: { getHeaderFooterEditTarget(page: number, isHeader: boolean): { sectionIndex: number; applyTo: number } },
+  page: number, isHeader: boolean, sectionIndex: number, place: number,
+): number {
+  try {
+    const shown = wasm.getHeaderFooterEditTarget(page, isHeader);
+    return shown.sectionIndex === sectionIndex && headerFooterPlace(shown.applyTo) === place ? shown.applyTo : place;
+  } catch { return place; }
+}
+
+export function headerFooterApplyToLabel(target: number): string {
+  const applyTo = headerFooterPlace(target);
   if (applyTo === 1) return t('ui.hfApplyTo.even');
   if (applyTo === 2) return t('ui.hfApplyTo.odd');
   return t('ui.hfApplyTo.both');

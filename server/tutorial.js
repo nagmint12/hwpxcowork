@@ -5,12 +5,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ServiceError } from './service.js';
-import { manualCatalog, advancedCatalog, exampleDocCatalog, agencySkillCatalog, tutorialBytes, withTrackChangeOn } from './tutorial-catalog.js';
+import { manualCatalog, advancedCatalog, exampleDocCatalog, agencySkillCatalog, agencyPptxCatalog, tutorialBytes, withTrackChangeOn } from './tutorial-catalog.js';
 import { seedTutorialExamples } from './tutorial-examples.js';
 import { writeFileAtomic } from './store.js';
 import { tutorialOwnerKey, ownsTutorial } from './tutorial-identity.js';
 import { createTutorialDefinitionStore } from './tutorial-definition-store.js';
 import { createTutorialRecovery, tutorialProgress } from './tutorial-recovery.js';
+import { createOfficeTutorials, isOfficeId } from './tutorial-office.js';   // 2026-12-29 PPTX(office) 연습 문서 — 문서 id 로 갈라진다
 import { defaultTutorialDefinition, TUTORIAL_SOURCES } from '../web/tutorial-definition.js';
 
 const list = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
@@ -95,8 +96,9 @@ export function tutorialConfig(cfg) {
  */
 // [hwpx-cowork] 2026-12-15 사용자 지시('운영 및 pc windows, pages 에 기본 셋팅을 1.결과보고서 2.AI로 보고서만들기 3.기관서식기능 4.AI연결 5.관리자 참고'):
 // 켜진 다섯의 차례가 메뉴 번호다. 「예시 문서 작성」 과정은 끔(그 연습 문서는 '[튜토리얼] 예시 문서 작성' 예시로 문서함에 들어간다 — server/examples/seed.json).
+// 2026-12-29 사용자 지시로 기관 서식 기능 바로 뒤에 PPT 기관 서식 기능(office 문서가 켜진 앱에서만 메뉴에 나온다 — server/tutorial-catalog.js agencyPptxCatalog).
 // Pages 도 이 구성을 쓴다(deploy/github-pages/browser/service.js tutorial.preset 'app'). 꺼 둔 과정은 [튜토리얼 구성]에서 다시 켤 수 있게 목록에 남긴다
-export const APP_TUTORIAL_COURSES = Object.freeze([['report', true], ['ai-work', true], ['agency-skill', true], ['ai-connect', true], ['example-doc', false], ['ai-requests', false], ['clipboard', false], ['ai-advanced', false], ['admin', true]]);
+export const APP_TUTORIAL_COURSES = Object.freeze([['report', true], ['ai-work', true], ['agency-skill', true], ['agency-pptx', true], ['ai-connect', true], ['example-doc', false], ['ai-requests', false], ['clipboard', false], ['ai-advanced', false], ['admin', true]]);
 export function appTutorialDefinition() {
   const base = defaultTutorialDefinition();
   const courses = [];
@@ -112,6 +114,7 @@ export function appTutorialDefinition() {
 
 export function createTutorial({ service, config }) {
   const recovery = createTutorialRecovery({ service });
+  const office = createOfficeTutorials({ service });   // service.office 는 이 뒤에 붙는다(server/index.js) — 부를 때마다 본다
   const conf = () => tutorialConfig(config);
   /** 공유 계정(config.tutorial.users — 모든 문서에서 공유 AI) */
   const isUser = (name) => conf().on && conf().users.has(String(name ?? ''));
@@ -134,6 +137,7 @@ export function createTutorial({ service, config }) {
     ...advancedCatalog(root),
     ...exampleDocCatalog(root),
     ...agencySkillCatalog(root),
+    ...agencyPptxCatalog(root, { office: office.enabled() }),
     ...manualCatalog(root).filter((x) => x.id === 'admin'),
   ];
   const publicSource = ({ file, attachments, ...item }) => item;
@@ -181,14 +185,15 @@ export function createTutorial({ service, config }) {
     catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
   }
   /** 진행 중인 연습 문서의 meta(읽기 전용 — 고치지 않는다) */
-  const sessionMetas = () => (typeof service._metaViews === 'function' ? service._metaViews({ list: false, sessions: true }) : service.store.listSessions());
+  const sessionMetas = () => [...(typeof service._metaViews === 'function' ? service._metaViews({ list: false, sessions: true }) : service.store.listSessions()), ...office.sessions()];
   function completion(user, course = 'report') {
     const saved = readState()[tutorialOwnerKey(user)]?.completed?.[course];
     if (saved) return saved;
     // 완료 문서는 이미 저장됐지만 기록 파일 쓰기가 실패한 경우를 복구한다(같은 토큰의 완료본만).
     // 찾기만 한다 — 읽기 전용 meta(service._metaViews): 튜토리얼을 마치지 않은 사용자는 /api/me 마다 이 길을 지나 모든 meta.json 을 다시 해석했다
     const metas = typeof service._metaViews === 'function' ? service._metaViews() : service.store.list();
-    const meta = metas.find(m => !m.tutorialSession && m.tutorialId === course && m.tutorialCompletedAt && ownsTutorial(user, m));
+    const done = m => !m.tutorialSession && m.tutorialId === course && m.tutorialCompletedAt && ownsTutorial(user, m);
+    const meta = metas.find(done) || office.completed().find(done);
     return meta ? { at: meta.tutorialCompletedAt, docId: meta.id } : null;
   }
   // 토큰별 기록 이전에 만든 연습·완료 문서는 서버를 켤 때 지금 그 이름의 토큰 하나에 한 번만 묶는다.
@@ -212,7 +217,7 @@ export function createTutorial({ service, config }) {
     if (Object.keys(readState()[tutorialOwnerKey(user)]?.completed || {}).length) return true;
     if (sessionMetas().some(m => ownsTutorial(user, m))) return true;
     const metas = typeof service._metaViews === 'function' ? service._metaViews() : service.store.list();
-    return metas.some(m => m.tutorialCompletedAt && ownsTutorial(user, m));
+    return [...metas, ...office.completed()].some(m => m.tutorialCompletedAt && ownsTutorial(user, m));
   }
   const askFor = user => conf().askOnLogin && canUse(user?.name) && !!entryCourse() && !tried(user);
   function recordCompletion(user, meta) {
@@ -246,7 +251,7 @@ export function createTutorial({ service, config }) {
     return { enabled: true, apiOnly: true, api: service.tutorialAiStatus(user.name), autoStart: autoFor(user.name), introRequired: introFor(user),
       teaser: fs.existsSync(path.join(root, 'web', 'teaser', 'index.html')),
       items: catalog().map(({ file, attachments, ...item }, i) => ({ ...item, number: i + 1 })),
-      sessions: sessionMetas().filter(m => ownsTutorial(user, m)).map(m => ({ docId: m.id, tutorialId: m.tutorialId, title: m.title, updatedAt: m.updatedAt, guided: !!m.tutorialGuided })) };
+      sessions: sessionMetas().filter(m => ownsTutorial(user, m)).map(m => ({ docId: m.id, tutorialId: m.tutorialId, title: m.title, updatedAt: m.updatedAt, guided: !!m.tutorialGuided, ...(isOfficeId(m.id) ? { kind: m.kind } : {}) })) };
   }
 
   // 로그인 직후에만 호출한다. 목록·문서함을 그리기 전에 결과보고서 연습을 준비한다.
@@ -257,18 +262,20 @@ export function createTutorial({ service, config }) {
       const item = entryCourse();
       const existing = sessionMetas().filter(m => m.tutorialId === item.id && ownsTutorial(user, m))
         .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
-      if (existing) return { docId: existing.id, temporary: true, guided: !!existing.tutorialGuided, reused: true };
+      if (existing) return { docId: existing.id, temporary: true, guided: !!existing.tutorialGuided, reused: true, ...(isOfficeId(existing.id) ? { kind: existing.kind } : {}) };
       return startSession(user, { tutorialId: item.id });
     });
   }
 
   function progress(user, id) {
+    if (isOfficeId(id)) return office.progress(user, id);
     const meta = ownSession(user, id);
     return tutorialProgress(meta);
   }
   async function saveProgress(user, id, value) {
     if (!Number.isInteger(value?.i) || value.i < 0 || value.i > 10000 || !value.ctx || typeof value.ctx !== 'object' || Array.isArray(value.ctx) || JSON.stringify(value).length > 32768)
       throw new ServiceError('BAD_TUTORIAL_PROGRESS', '안내 진행 정보가 올바르지 않습니다', 400);
+    if (isOfficeId(id)) return office.saveProgress(user, id, value);
     return service.store.withDoc(id, () => {
       const meta = ownSession(user, id);
       if (!meta.tutorialSession) throw new ServiceError('TUTORIAL_SAVED', '이미 완료한 튜토리얼입니다', 409);
@@ -278,6 +285,7 @@ export function createTutorial({ service, config }) {
   }
 
   async function restore(user, id, value) {
+    if (isOfficeId(id)) return office.restore(user, id, value);
     return service._tx(id, async () => {
       const meta = ownSession(user, id);
       if (!meta.tutorialSession || meta.tutorialCompletedAt) throw new ServiceError('TUTORIAL_SAVED', '문서함에 저장한 완료본은 단계 복구 대상이 아닙니다', 409);
@@ -309,6 +317,14 @@ export function createTutorial({ service, config }) {
       if (!selectedModules.length) throw new ServiceError('BAD_TUTORIAL_MODULES', '실행할 튜토리얼 모듈을 하나 이상 선택해 주세요', 400);
     }
     const guided = selectedModules.some(module => module.moduleId !== 'admin-reference');
+    const practice = { ...(item.ownAi ? { tutorialOwnAi: true } : { tutorial: true }), tutorialSession: true, tutorialId: item.id,
+      tutorialSourceId: item.sourceId, tutorialModules: structuredClone(selectedModules), tutorialDefinitionRevision: snapshot.revision,
+      tutorialTitle: item.title, tutorialDescription: item.description, tutorialGuided: guided, tutorialOwnerKey: tutorialOwnerKey(user) };
+    if (item.kind === 'pptx') {   // office 저장소의 연습 문서(2026-12-29 — server/tutorial-office.js)
+      const docId = await office.start(user, item, practice);
+      markSeen(user.name, auto ? 'auto' : 'start');
+      return { docId, created: true, temporary: true, tutorialId: item.id, guided, kind: item.kind };
+    }
     const tracking = conf().trackChanges || conf().trackChangesUsers.has(user.name);
     let bytes;
     try { bytes = await tutorialBytes(item); if (tracking) bytes = await withTrackChangeOn(bytes); } catch (e) { throw new ServiceError('NO_TUTORIAL_DOC', `튜토리얼 원본을 읽지 못했습니다: ${e.message}`, 500); }
@@ -317,10 +333,7 @@ export function createTutorial({ service, config }) {
     // 튜토리얼 6(ownAi)은 관리자 공유 API 가 아니라 본인 연결로 처리한다 — tutorial 표시 대신 tutorialOwnAi
     const made = await service.createDocument({ fileName: `${item.title}.hwpx`, title: `${item.title} — ${user.name}`, bytes, user,
       location: { space: 'private', owner: user.name }, note: '튜토리얼 시작',
-      extra: { ...(item.ownAi ? { tutorialOwnAi: true } : { tutorial: true }), tutorialSession: true, tutorialId: item.id,
-        tutorialSourceId: item.sourceId, tutorialModules: structuredClone(selectedModules), tutorialDefinitionRevision: snapshot.revision,
-        tutorialTitle: item.title, tutorialDescription: item.description,
-        tutorialGuided: guided, tutorialOwnerKey: tutorialOwnerKey(user), settings: { ...service._normSettings(null), editMode: 'realtime', aiApply: 'manual', ...(tracking ? { track: 'tracked', exportKind: 'tracked' } : {}) } } });
+      extra: { ...practice, settings: { ...service._normSettings(null), editMode: 'realtime', aiApply: 'manual', ...(tracking ? { track: 'tracked', exportKind: 'tracked' } : {}) } } });
     try {
       if (item.sourceId === 'ai-requests') await seedTutorialExamples(service, user, made.id);
       for (const a of item.attachments || []) await service.addAttachment(made.id, { name: a.name, bytes: fs.readFileSync(a.file) }, user);
@@ -330,6 +343,11 @@ export function createTutorial({ service, config }) {
   }
 
   async function complete(user, id) {
+    if (isOfficeId(id)) {
+      const m = await office.complete(user, id);
+      recordCompletion(user, m);
+      return { docId: id, saved: true, completedAt: m.tutorialCompletedAt };
+    }
     return service.store.withDoc(id, async () => {
       const m = ownSession(user, id);
       if (m.tutorialSession) {
@@ -350,6 +368,7 @@ export function createTutorial({ service, config }) {
   }
 
   async function discard(user, id) {
+    if (isOfficeId(id)) return office.discard(user, id);
     return service.store.withDoc(id, async () => {
       const m = ownSession(user, id);
       if (!m.tutorialSession) throw new ServiceError('TUTORIAL_SAVED', '완료한 튜토리얼은 문서함에서 관리해 주세요', 409);

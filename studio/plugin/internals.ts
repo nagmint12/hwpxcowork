@@ -19,6 +19,13 @@ export interface CursorLike {
   getSelection(): { anchor: DocumentPosition; focus: DocumentPosition } | null;
   isInHeaderFooter(): boolean;
   isInFootnote(): boolean;
+  readonly headerFooterMode: 'none' | 'header' | 'footer';
+  readonly hfSectionIdx: number; readonly hfApplyTo: number; readonly hfParaIdx: number; readonly hfCharOffset: number;
+  readonly fnSectionIdx: number; readonly fnParaIdx: number; readonly fnControlIdx: number; readonly fnFootnoteIndex: number;
+  readonly fnInnerParaIdx: number; readonly fnCharOffset: number; readonly fnPageNum: number;
+  readonly rect: { pageIndex: number } | null;
+  enterHeaderFooterMode(isHeader: boolean, sec: number, applyTo: number, page?: number): void;
+  setHfCursorPosition(para: number, offset: number): void;
   exitHeaderFooterMode(): void;
   exitFootnoteMode(): void;
   enterFootnoteMode(sec: number, para: number, ctrl: number, index: number, page: number): void;
@@ -58,6 +65,43 @@ export function refreshCaret(ih: InputHandler | null): void {
 /** InputHandler.active — 문서가 떠 있고 편집기가 키를 받는 중인가(우클릭 메뉴는 active 일 때만 뜬다) */
 export function isActive(ih: InputHandler | null): boolean {
   return typeof ih?.isActive === 'function' ? ih.isActive() : false;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-29 겹글쇠(Ctrl+G·K·M, Alt+V)의 둘째 글쇠를 기다리는 중인가 — Ctrl 을 누른 채 G,Q(배율 100%)·K,D(날짜 글)를 잇는 손을
+ * Ctrl+Q·Ctrl+D 가 가로채지 않게
+ */
+export function awaitingChord(ih: InputHandler | null): boolean {
+  const x = loose(ih);
+  return !!x && [x._pendingChordG, x._pendingChordK, x._pendingChordM, x._pendingChordV].some((v) => v === true);
+}
+
+/**
+ * [hwpx-cowork] 2026-12-29 고른 그림·도형·표가 매인 문단의 처음 자리(칸 안 개체면 그 칸의 문단). 고른 개체가 없거나
+ * 머리말/꼬리말·각주 안 개체면 null — 본문 ref 로 옮길 수 없다.
+ */
+export function selectedObjectPosition(ih: InputHandler | null): DocumentPosition | null {
+  if (!ih) return null;
+  const table = ih.isInTableObjectSelection();
+  const ref = (table ? ih.getSelectedTableRef() : ih.isInPictureObjectSelection() ? ih.getSelectedPictureRef() : null) as unknown as {
+    sec: number; ppi: number; headerFooter?: unknown; noteRef?: unknown; cellPath?: Array<Record<string, number>>;
+    outerTableControlIdx?: number; cellIdx?: number; cellParaIdx?: number;
+  } | null;
+  if (!ref || ref.headerFooter || ref.noteRef) return null;
+  let path = (ref.cellPath ?? []).map((x) => ({
+    controlIndex: x.controlIndex ?? x.controlIdx, cellIndex: x.cellIndex ?? x.cellIdx, cellParaIndex: x.cellParaIndex ?? x.cellParaIdx,
+  }));
+  // 표의 경로 끝은 그 표 자신의 칸이다 — 표가 놓인 자리는 한 단계 위
+  if (table) path = path.slice(0, -1);
+  else if (!path.length && ref.outerTableControlIdx !== undefined && ref.cellIdx !== undefined) {
+    path = [{ controlIndex: ref.outerTableControlIdx, cellIndex: ref.cellIdx, cellParaIndex: ref.cellParaIdx ?? 0 }];
+  }
+  if (!path.length) return { sectionIndex: ref.sec, paragraphIndex: ref.ppi, charOffset: 0 };
+  const last = path[path.length - 1];
+  return {
+    sectionIndex: ref.sec, paragraphIndex: last.cellParaIndex, charOffset: 0, parentParaIndex: ref.ppi,
+    controlIndex: path[0].controlIndex, cellIndex: path[0].cellIndex, cellParaIndex: path[0].cellParaIndex, cellPath: path,
+  };
 }
 
 /** 머리말/꼬리말·각주 편집 중인가 — 이때는 '검토' 구역을 넣지 않는다(본문 ref 로 옮길 수 없음) */

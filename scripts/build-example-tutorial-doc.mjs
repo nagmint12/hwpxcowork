@@ -2,7 +2,9 @@
 //   '[튜토리얼] 예시 문서 작성'  → server/examples/tutorial-example-doc/
 //   '[튜토리얼] 기관서식기능'    → server/examples/tutorial-agency-skill/ (기관 서식 학습 요청 + 그 서식으로 쓴 요청 — 지시는 원래 요청 그대로, 사용자 허락)
 //   '[예시] HWPX Cowork 소개 논문' → server/examples/example-cowork-paper/ (2026-12-21 — 운영 문서의 실제 AI 답, 튜토리얼 과정 없음 · 아래 BUNDLES 의 replay)
-//   node scripts/build-example-tutorial-doc.mjs [tutorial-example-doc|tutorial-agency-skill|example-cowork-paper]   (없으면 모두)
+//   '[튜토리얼] PPT 기관서식기능' → server/examples/tutorial-agency-pptx/ (2026-12-29 — PowerPoint 문서. 운영 서버에서 실제 AI 가 낸 학습·작성의 기록
+//     scripts/example-sources/agency-pptx.json·.skill 을 임시 office 저장소에 다시 내어 만든다 · 아래 buildPptx)
+//   node scripts/build-example-tutorial-doc.mjs [tutorial-example-doc|tutorial-agency-skill|example-cowork-paper|tutorial-agency-pptx]   (없으면 모두)
 // 튜토리얼과 같은 길로 만든다: 임시 data 폴더에서 연습 문서를 열고 지시를 보내 예시 답변(tutorial/*-answers.json)이 낸 제안·요청·첨부를
 // 그대로 묶음에 옮긴다 — 실제 AI·웹을 부르지 않는다. 사람 이름은 '관리자'(사용자 지시 — 원래 요청자 이름 대신)로 만들고, 묶음에는 그 이름 칸을
 // '{{OWNER}}'(넣을 때 앱 주인 이름 — server/example-docs.js personalize)로 적는다(2026-12-18 — 고정 이름이면 방문자·앱 주인에게 '남의 AI 작업'이라
@@ -16,6 +18,7 @@ import { Service } from '../server/service.js';
 import { TutorialStore as Store } from '../server/tutorial-store.js';
 import { createTutorial } from '../server/tutorial.js';
 import { createChat } from '../server/chat.js';
+import { OfficeService } from '../server/office.js';
 import { loadSourceAnswers, EXAMPLE_AGENT } from '../server/tutorial-advanced.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,6 +48,8 @@ const BUNDLES = {
   // 만든 길 artifacts/example-090-20261223/ — 12-23 사용자가 새로 만든 문서로 바꿈, 앞 것은 배포한 적 없음)으로 다시 낸다. 튜토리얼 과정이 없는 예시라 튜토리얼 대신 '예시 답변' 서버 AI 자리로 낸다(replay)
   // 표 여섯이 표 꼴(look)을 쓴다 → 기관 서식을 끈 서버에서는 반영되지 않으니 넣지 않는다(requires). 설치 앱·Pages 는 켜져 있다
   'example-cowork-paper': { title: '[예시] HWPX Cowork 소개 논문', rev: 1, requires: ['agencySkill'], replay: 'scripts/example-sources/cowork-paper.json', base: 'server/templates/blank.hwpx' },
+  // [hwpx-cowork] 2026-12-29 사용자 지시('pptx 의 실제 기관서식기능도 예시로 … 데모(반영버튼) 또는 예시 문서도 작성해줘, 튜토리얼에 들어갈거야')
+  'tutorial-agency-pptx': { title: '[튜토리얼] PPT 기관서식기능', rev: 1, requires: ['agencySkill', 'office'], pptx: 'scripts/example-sources/agency-pptx.json' },
 };
 const CONNECTION_NAMES = /ChatGPT|Codex|build-token/;
 
@@ -145,8 +150,57 @@ async function build(exampleId) {
   }
 }
 
+/** PPTX 예시 묶음: 빈 PPTX 에 .skill 을 붙이고 기록한 ops 를 제안으로 다시 낸다(반영하지 않는다). AI·웹을 부르지 않는다. GenOffice 묶음(vendor/genoffice-cli)이 있어야 한다 */
+async function buildPptx(exampleId) {
+  const spec = BUNDLES[exampleId];
+  const OUT = path.join(ROOT, 'server', 'examples', exampleId);
+  const src = JSON.parse(fs.readFileSync(path.join(ROOT, spec.pptx), 'utf8'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-example-pptx-'));
+  let office = null;
+  try {
+    const user = { name: OWNER, role: 'admin', token: 'build-token' };
+    const config = { root: ROOT, configFile: path.join(tmp, 'config.json'), dataDir: path.join(tmp, 'data'), ai: {}, agents: {}, users: [user], office: { enabled: true }, attachments: {}, allowAgentApply: true, experiments: { agencySkill: true } };
+    fs.mkdirSync(config.dataDir, { recursive: true });
+    const hub = { broadcast() {}, broadcastAll() {} };
+    const service = new Service({ store: new Store(path.join(tmp, 'store')), config, hub, ai: { enabled: false } });
+    office = service.office = new OfficeService(service, hub, config);
+    if (!office.enabled) throw new Error('GenOffice 묶음이 없어 PPTX 예시를 만들 수 없습니다(scripts/prepare-genoffice.mjs)');
+    const { id } = await office.createBlank(user, { kind: 'pptx', title: spec.title });
+    const base = fs.readFileSync(await office.store.filePath(id));
+    // 붙이는 차례가 곧 a1·a2…: 기록한 op 가 그 번호로 파일을 부른다. role: skill = 배운 서식(학습 요청의 결과), result = AI 가 만든 작업 파일(작성 요청의 결과), sample = 배운 예시 원본(학습 요청의 첨부)
+    const placed = {};
+    for (const a of src.attachments) placed[a.role] = await office.addAttachment(user, id, { name: a.name, bytes: fs.readFileSync(path.join(ROOT, path.dirname(spec.pptx), a.file)) });
+    const ref = (a) => ({ aid: a.aid, name: a.name, kind: a.kind });
+    const t0 = Date.now(); const at = (min) => new Date(t0 + min * 60000).toISOString();
+    const by = `${OWNER}(${EXAMPLE_AGENT})`;
+    const p = await office.store.propose(id, { tool: src.write.tool, ops: src.write.ops, reason: src.write.reason, by, rid: 2 });
+    const meta = office.store.peekMeta(id);
+    const skills = [{ id: 'b:agency-learn', name: '기관 서식 skill 만들기', scope: 'builtin', command: '서식학습' }];
+    const done = (rid, part, from, extra) => ({ rid, by: OWNER, text: part.instruction, mode: 'edit', status: 'done', at: at(from), attempt: 1, proposals: [], handledBy: EXAMPLE_AGENT, claimedAt: at(from), doneAt: at(from + 1), aiSummary: part.summary, open: 0, ...extra });
+    const requests = [done(1, src.learn, 0, { skills, attachments: [ref(placed.sample)] }),
+      done(2, src.write, 2, { proposals: [p.pid], attachments: [ref(placed.skill)], open: 1 })];
+    const proposal = { ...meta.proposals[0], at: at(3), log: [{ at: at(3), by, action: 'propose' }] };
+    const bundle = ownerNames({ format: 1, kind: 'pptx', rev: spec.rev, exampleId, requires: spec.requires, title: spec.title, fileName: `${spec.title}.pptx`, source: src.source,
+      createdAt: at(-1), baseTime: at(3), nextPid: meta.nextPid, nextRid: 3, nextAid: meta.nextAid, attachments: meta.attachments.map((a) => (a.aid === placed.sample.aid ? { ...a, by: OWNER, at: at(0) } : { ...a, by, at: at(a.aid === placed.skill.aid ? 1 : 3), result: true, rid: a.aid === placed.skill.aid ? 1 : 2 })), requests, proposals: [proposal] });
+    const text = `${JSON.stringify(bundle, null, 1)}\n`;
+    if (/공유자|arinshwith|build-token|nagmint/i.test(text) || CONNECTION_NAMES.test(text)) throw new Error('묶음에 사람·연결 이름이 남았습니다');
+    if (text.includes(tmp) || text.includes(JSON.stringify(tmp).slice(1, -1))) throw new Error('묶음에 임시 폴더 경로가 남았습니다');
+    fs.rmSync(OUT, { recursive: true, force: true });
+    for (const d of ['attachments', 'preview']) fs.mkdirSync(path.join(OUT, d), { recursive: true });
+    fs.writeFileSync(path.join(OUT, 'base.pptx'), base);
+    const home = office.store._docDir(id);
+    for (const f of fs.readdirSync(path.join(home, 'attachments'))) fs.copyFileSync(path.join(home, 'attachments', f), path.join(OUT, 'attachments', f));
+    fs.copyFileSync(path.join(home, 'preview', p.preview), path.join(OUT, 'preview', p.preview));
+    fs.writeFileSync(path.join(OUT, 'example.json'), text);
+    console.log(`묶음: ${path.relative(ROOT, OUT)} — PPTX 제안 ${bundle.proposals.length}건 대기(op ${src.write.ops.length}개) · 첨부 ${bundle.attachments.length}개 · ${Buffer.byteLength(text)}바이트`);
+  } finally {
+    await office?.close();
+    if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); else console.log(tmp);
+  }
+}
+
 const want = process.argv.slice(2);
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) for (const id of want.length ? want : Object.keys(BUNDLES)) {
   if (!BUNDLES[id]) throw new Error(`모르는 묶음: ${id} — ${Object.keys(BUNDLES).join(' | ')}`);
-  await build(id);
+  await (BUNDLES[id].pptx ? buildPptx(id) : build(id));
 }

@@ -4,7 +4,7 @@ use super::super::helpers::{
     find_char_at_x, find_logical_control_positions, is_treat_as_char_object_control,
     navigable_text_len, LineInfoResult,
 };
-use crate::document_core::{header_footer_apply_to_u8, DocumentCore};
+use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
@@ -3788,7 +3788,7 @@ impl DocumentCore {
         };
         fn search_root(
             tree: &crate::renderer::render_tree::PageRenderTree,
-            header_footer: Option<(bool, u8)>,
+            header_footer: Option<(bool, u32)>,
         ) -> Option<&RenderNode> {
             match header_footer {
                 Some((is_header, _)) => header_footer_node(&tree.root, is_header),
@@ -4650,7 +4650,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         hf_para_idx: usize,
         char_offset: usize,
         preview_page_hint: i32,
@@ -4759,17 +4759,16 @@ impl DocumentCore {
             } else {
                 (0..total_pages).collect()
             };
+        let control = self.find_header_footer_control(section_idx, is_header, apply_to);
         for page_num in page_order {
-            let actual_target = self.resolve_header_footer_target(page_num, is_header);
+            let actual = self.page_shows_header_footer(page_num, section_idx, is_header, apply_to, control);
             let is_preview_page = preview_page_hint >= 0
                 && page_num == preview_page_hint as u32
-                && self
-                    .header_footer_preview_page_for_section(section_idx)
-                    .is_ok_and(|preview| preview == page_num);
-            if actual_target != (section_idx, apply_to) && !is_preview_page {
+                && self.is_header_footer_edit_surface(page_num, section_idx, is_header, apply_to);
+            if !actual && !is_preview_page {
                 continue;
             }
-            let tree = if actual_target == (section_idx, apply_to) {
+            let tree = if actual {
                 self.build_page_tree_cached(page_num)?
             } else {
                 self.build_header_footer_edit_preview_tree(
@@ -4896,9 +4895,21 @@ impl DocumentCore {
         &self,
         page_num: u32,
         is_header: bool,
-    ) -> (usize, u8) {
+    ) -> (usize, u32) {
         self.get_active_hf_info(page_num, is_header)
             .unwrap_or_else(|| (self.find_section_for_page(page_num).0, 0))
+    }
+
+    /// [hwpx-cowork] 2026-12-29 이 쪽에 실제로 그려지는 머리말/꼬리말이 그 정의(`control`)인가. 쪽마다 부르므로 몇 번째인지 세지 않고 자리로 견준다.
+    pub(crate) fn page_shows_header_footer(&self, page_num: u32, section_idx: usize, is_header: bool, apply_to: u32, control: Option<(usize, usize)>) -> bool {
+        let active = self.find_page(page_num).ok().and_then(|(page, _, _)| {
+            let active = if is_header { &page.active_header } else { &page.active_footer };
+            active.as_ref().map(|r| (r.source_section_index, r.para_index, r.control_index))
+        });
+        match active {
+            Some((section, para, ctrl)) => section == section_idx && control == Some((para, ctrl)),
+            None => apply_to == 0 && self.find_section_for_page(page_num).0 == section_idx,
+        }
     }
 
     /// 셀 경로의 첫 마디가 머리말·꼬리말이고 그 안의 표를 가리키면 (머리말 여부, 적용 쪽).
@@ -4907,23 +4918,11 @@ impl DocumentCore {
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
-    ) -> Option<(bool, u8)> {
+    ) -> Option<(bool, u32)> {
         if path.len() < 2 {
             return None;
         }
-        match self
-            .document
-            .sections
-            .get(section_idx)?
-            .paragraphs
-            .get(parent_para_idx)?
-            .controls
-            .get(path[0].0)?
-        {
-            Control::Header(h) => Some((true, header_footer_apply_to_u8(h.apply_to))),
-            Control::Footer(f) => Some((false, header_footer_apply_to_u8(f.apply_to))),
-            _ => None,
-        }
+        self.header_footer_target_at(section_idx, parent_para_idx, path[0].0)
     }
 
     /// 머리말·꼬리말 문단에 든 표의 칸 안을 누르면 그 칸의 글자 자리를 돌려준다. 칸 경로의
@@ -4936,7 +4935,7 @@ impl DocumentCore {
         page_num: u32,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         x: f64,
         y: f64,
     ) -> Option<String> {
@@ -5042,7 +5041,7 @@ impl DocumentCore {
         let (host, hf_control) = self.find_header_footer_control(
             section_idx,
             is_header,
-            crate::document_core::header_footer_apply_from_u8(apply_to),
+            apply_to,
         )?;
         let (hf_para, table_control, cell_index, cell) = find_cell(hf_node, x, y)?;
         let mut found = Vec::new();
@@ -5117,7 +5116,7 @@ impl DocumentCore {
         page_num: u32,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
     ) -> Option<crate::renderer::render_tree::PageRenderTree> {
         if self.resolve_header_footer_target(page_num, is_header) == (section_idx, apply_to) {
             return self.build_page_tree_cached(page_num).ok();
@@ -5156,7 +5155,7 @@ impl DocumentCore {
     }
 
     /// 해당 페이지에서 활성화된 머리말/꼬리말의 (source_section_index, apply_to)를 반환한다.
-    fn get_active_hf_info(&self, page_num: u32, is_header: bool) -> Option<(usize, u8)> {
+    fn get_active_hf_info(&self, page_num: u32, is_header: bool) -> Option<(usize, u32)> {
         let mut offset = 0u32;
         for (_si, pr) in self.pagination.iter().enumerate() {
             let count = pr.pages.len() as u32;
@@ -5169,19 +5168,9 @@ impl DocumentCore {
                     &page.active_footer
                 };
                 if let Some(ref r) = hf_ref {
-                    let source_sec = r.source_section_index;
-                    if let Some(section) = self.document.sections.get(source_sec) {
-                        if let Some(para) = section.paragraphs.get(r.para_index) {
-                            if let Some(ctrl) = para.controls.get(r.control_index) {
-                                let apply_to = match ctrl {
-                                    Control::Header(h) => header_footer_apply_to_u8(h.apply_to),
-                                    Control::Footer(f) => header_footer_apply_to_u8(f.apply_to),
-                                    _ => 0,
-                                };
-                                return Some((source_sec, apply_to));
-                            }
-                        }
-                    }
+                    // [hwpx-cowork] 2026-12-29 이 쪽에 그려지는 바로 그 정의(같은 종류가 여럿이면 몇 번째인지까지)
+                    return self.header_footer_target_at(r.source_section_index, r.para_index, r.control_index)
+                        .map(|(_, target)| (r.source_section_index, target));
                 }
                 return None;
             }
@@ -5222,16 +5211,14 @@ impl DocumentCore {
         page_num: u32,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         x: f64,
         y: f64,
     ) -> Result<String, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         let actual_target = self.resolve_header_footer_target(page_num, is_header);
-        let is_preview_page = self
-            .header_footer_preview_page_for_section(section_idx)
-            .is_ok_and(|preview| preview == page_num);
+        let is_preview_page = self.is_header_footer_edit_surface(page_num, section_idx, is_header, apply_to);
         if actual_target != (section_idx, apply_to) && !is_preview_page {
             return Ok("{\"hit\":false}".to_string());
         }
@@ -5374,7 +5361,7 @@ impl DocumentCore {
             char_offset: usize,
             page_num: u32,
             section_idx: usize,
-            apply_to: u8,
+            apply_to: u32,
         ) -> String {
             let cursor_x = if char_offset <= run.char_start {
                 run.bbox_x
@@ -5512,7 +5499,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         is_header: bool,
-        apply_to: u8,
+        apply_to: u32,
         page_num: u32,
         start_hf_para_idx: usize,
         start_char_offset: usize,
@@ -5522,9 +5509,7 @@ impl DocumentCore {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         let actual_target = self.resolve_header_footer_target(page_num, is_header);
-        let is_preview_page = self
-            .header_footer_preview_page_for_section(section_idx)
-            .is_ok_and(|preview| preview == page_num);
+        let is_preview_page = self.is_header_footer_edit_surface(page_num, section_idx, is_header, apply_to);
         if actual_target != (section_idx, apply_to) && !is_preview_page {
             return Ok("[]".to_string());
         }

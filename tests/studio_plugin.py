@@ -469,7 +469,7 @@ def main():
             pg.mouse.click(far['x'], far['y'], button='right')
             frame.wait_for_selector('.context-menu [data-cowork-action="instruct"]', timeout=5000)
             hint = frame.evaluate("() => document.querySelector('.context-menu [data-cowork-action=\"instruct\"] .md-shortcut')?.textContent")
-            ok(hint == '문단 전체', f"AI에게 맡기기 → 범위 힌트 '문단 전체'({hint})")
+            ok(hint == '문단 전체 · Ctrl+D', f"AI에게 맡기기 → 범위 힌트 '문단 전체'와 단축키({hint})")   # 2026-12-29 Ctrl+D 를 함께 적는다
             psubs = frame.evaluate("() => [...document.querySelectorAll('.context-menu > [data-cowork-sub]')].map((x) => x.dataset.coworkSub)")
             ok(any(x.startswith('rv-proposal:') for x in psubs), f'덮는 제안 하위 메뉴 {psubs}')
             since = now_ms(pg)

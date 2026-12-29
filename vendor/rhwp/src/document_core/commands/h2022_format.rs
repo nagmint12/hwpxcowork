@@ -700,7 +700,7 @@ impl DocumentCore {
             }
             "hf" => {
                 let is_header = t.get("isHeader").and_then(|v| v.as_bool()).unwrap_or(true);
-                let apply_to = n("applyTo").unwrap_or(0) as u8;
+                let apply_to = n("applyTo").unwrap_or(0) as u32;
                 let pi = n("para").unwrap_or(0);
                 change = self.header_footer_change(sec, is_header, apply_to);
                 let para = self.get_hf_paragraph_mut(sec, is_header, apply_to, pi)?;

@@ -47,6 +47,11 @@ type PictureSelectionRef = {
   pageIndex?: number;
 };
 
+/** [hwpx-cowork] 2026-12-29 두 번·세 번 누르기와 왼쪽 여백 누르기가 고르는 단위 */
+export type SelectionUnitKind = 'word' | 'line' | 'paragraph' | 'document';
+/** 단위로 고르기를 시작한 자리(끌기에 쓴다) */
+export interface UnitSelection { kind: SelectionUnitKind; press: DocumentPosition; start: DocumentPosition; end: DocumentPosition }
+
 /** 커서 상태를 관리한다 */
 export class CursorState {
   private position: DocumentPosition = { sectionIndex: 0, paragraphIndex: 0, charOffset: 0 };
@@ -408,7 +413,9 @@ export class CursorState {
     this._hfCharOffset = end.charOffset;
     if (previewPage >= 0) {
       this._hfPreviewPage = this.resolveHeaderFooterPreviewPage(
+        this._headerFooterMode === 'header',
         this._hfSectionIdx,
+        this._hfApplyTo,
         previewPage,
       );
     }
@@ -724,6 +731,124 @@ export class CursorState {
     this.setCodeGap(gap);
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-29 마우스로 두 번·세 번 누르기, 왼쪽 여백 누르기가 고르는 범위 — 한/글 2022 실측
+   * : 낱말 = 띄어쓰기 사이의 글 + 뒤 빈칸(문장 부호는 낱말의 일부),
+   * 문단 = 문단 처음 → 다음 문단 처음(문단 끝 부호까지; 칸·문서의 마지막 문단은 글 끝), 줄 = 그 줄, 문서 = 처음 → 끝.
+   * 지금 캐럿 자리의 범위를 돌려주고 캐럿은 옮기지 않는다. 고를 것이 없으면(빈 문단의 낱말) null.
+   */
+  selectionUnitAt(kind: SelectionUnitKind): { start: DocumentPosition; end: DocumentPosition } | null {
+    if (this._headerFooterMode !== 'none' || this._footnoteMode) return null;
+    const { codeGap: _gap, cursorRect: _rect, ...pos } = this.getPosition();
+    const sec = pos.sectionIndex;
+    const inner = pos.parentParaIndex !== undefined;
+    const path = inner && (pos.cellPath?.length ?? 0) > 0 ? pos.cellPath! : null;
+    const lead = (at: DocumentPosition, all: boolean): DocumentPosition => {
+      const gap = this.leadingCodeGap(at, all);
+      return gap === null ? at : { ...at, codeGap: gap };
+    };
+    try {
+      if (kind === 'line') {
+        const before = this.getPosition(); const atEnd = this.atLineEnd; const x = this.preferredX;
+        this.moveToLineStart(); const start = this.getPosition();
+        this.moveToLineEnd(); const end = this.getPosition();
+        this.moveTo(before); this.atLineEnd = atEnd; this.preferredX = x;
+        return { start, end };
+      }
+      if (kind === 'document') {
+        const lastSec = this.wasm.getSectionCount() - 1;
+        const last = this.wasm.getParagraphCount(lastSec) - 1;
+        return {
+          start: lead({ sectionIndex: 0, paragraphIndex: 0, charOffset: 0 }, false),
+          end: { sectionIndex: lastSec, paragraphIndex: last, charOffset: this.bodyCaretLength(lastSec, last) },
+        };
+      }
+      const para = path ? path[path.length - 1].cellParaIndex : inner ? pos.cellParaIndex! : pos.paragraphIndex;
+      const textLength = !inner ? this.wasm.getParagraphLength(sec, para)
+        : path ? this.wasm.getCellParagraphLengthByPath(sec, pos.parentParaIndex!, JSON.stringify(path))
+          : this.wasm.getCellParagraphLength(sec, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, para);
+      if (kind === 'word') {
+        const text = textLength <= 0 ? '' : !inner ? this.wasm.getTextRange(sec, para, 0, textLength)
+          : path ? this.wasm.getTextInCellByPath(sec, pos.parentParaIndex!, JSON.stringify(path), 0, textLength)
+            : this.wasm.getTextInCell(sec, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, para, 0, textLength);
+        const word = findSpacedWordAt(text, inner ? pos.charOffset : this.bodyTextOffset(sec, para, pos.charOffset));
+        if (word.start === word.end) return null;
+        const at = (offset: number): DocumentPosition =>
+          ({ ...pos, charOffset: inner ? offset : this.bodyLogicalOffset(sec, para, offset) });
+        return { start: at(word.start), end: at(word.end) };
+      }
+      const start = lead({ ...pos, charOffset: 0 }, false);
+      if (!inner) {
+        if (para + 1 < this.wasm.getParagraphCount(sec)) return { start, end: lead({ ...pos, paragraphIndex: para + 1, charOffset: 0 }, true) };
+        if (sec + 1 < this.wasm.getSectionCount()) return { start, end: lead({ sectionIndex: sec + 1, paragraphIndex: 0, charOffset: 0 }, true) };
+        return { start, end: { ...pos, charOffset: this.bodyCaretLength(sec, para) } };
+      }
+      const count = path ? this.wasm.getCellParagraphCountByPath(sec, pos.parentParaIndex!, JSON.stringify(path))
+        : this.wasm.getCellParagraphCount(sec, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!);
+      if (para + 1 < count) {
+        return { start, end: lead({
+          ...pos, paragraphIndex: para + 1, cellParaIndex: para + 1, charOffset: 0,
+          ...(path ? { cellPath: path.map((e, i) => i < path.length - 1 ? e : { ...e, cellParaIndex: para + 1 }) } : {}),
+        }, true) };
+      }
+      return { start, end: { ...pos, charOffset: this.cellCaretLength(pos, () => textLength) } };
+    } catch (e) {
+      console.warn('[CursorState] selectionUnitAt 실패:', e);
+      return null;
+    }
+  }
+
+  /** [hwpx-cowork] 2026-12-29 anchor → focus 를 그대로 고른다(두 번·세 번 누르기). */
+  selectBetween(anchor: DocumentPosition, focus: DocumentPosition): void {
+    this.clearSelection();
+    this.position = { ...anchor };
+    this.adoptCodeGap(anchor);
+    this.anchor = this.getPosition();
+    this.moveTo(focus);
+    this.preferredX = null;
+  }
+
+  /** [hwpx-cowork] 2026-12-29 두 번·세 번 누른 채 끌기 — 지금 캐럿 자리의 단위까지 넓힌다. 처음 고른 단위는 늘 남는다(한/글 2022 실측). */
+  extendUnitSelection(origin: UnitSelection): void {
+    const here = this.getPosition();
+    const unit = this.selectionUnitAt(origin.kind) ?? { start: here, end: here };
+    if (CursorState.comparePositions(here, origin.press) < 0) this.selectBetween(origin.end, unit.start);
+    else this.selectBetween(origin.start, unit.end);
+  }
+
+  /** [hwpx-cowork] 2026-12-29 머리말/꼬리말·각주 안에서 두 번(낱말)·세 번(문단) 누르기. 고른 것이 있으면 true. */
+  selectUnitInSubEditor(kind: 'word' | 'paragraph'): boolean {
+    try {
+      let text: string; let next: boolean;
+      const hf = this._headerFooterMode !== 'none';
+      if (hf) {
+        const info = JSON.parse(this.wasm.getHeaderFooterParaInfo(
+          this._hfSectionIdx, this._headerFooterMode === 'header', this._hfApplyTo, this._hfParaIdx,
+        ));
+        text = typeof info.text === 'string' ? info.text : '';
+        next = this._hfParaIdx + 1 < Number(info.paraCount);
+      } else if (this._footnoteMode) {
+        const info = this.wasm.getFootnoteInfo(this._fnSectionIdx, this._fnParaIdx, this._fnControlIdx);
+        text = info.texts[this._fnInnerParaIdx] ?? '';
+        next = this._fnInnerParaIdx + 1 < info.paraCount;
+      } else return false;
+      const para = hf ? this._hfParaIdx : this._fnInnerParaIdx;
+      const length = Array.from(text).length;
+      const range = kind === 'word' ? findSpacedWordAt(text, hf ? this._hfCharOffset : this._fnCharOffset) : { start: 0, end: length };
+      const toNext = kind === 'paragraph' && next;
+      if (range.start === range.end && !toNext) return false;
+      const move = (p: number, o: number) => { if (hf) this.setHfCursorPosition(p, o); else this.setFnCursorPosition(p, o); };
+      this.clearSelection();
+      move(para, range.start);
+      if (hf) this.setHfAnchor(); else this.setFnAnchor();
+      if (toNext) move(para + 1, 0); else move(para, range.end);
+      return true;
+    } catch (e) {
+      console.warn('[CursorState] selectUnitInSubEditor 실패:', e);
+      return false;
+    }
+  }
+
   /** 현재 커서의 픽셀 좌표를 반환한다 */
   getRect(): CursorRect | null {
     return this.rect ? { ...this.rect } : null;
@@ -884,7 +1009,7 @@ export class CursorState {
 
   /**
    * [hwpx-cowork] 2026-12-15 화살표(Shift 포함)가 상호 참조·개인 정보 필드 안에 섰으면 필드째 건너뛴다 — 한/글 2022 실측
-   * (`artifacts/caret-codes-20261215/save-cmp/out/h-atomic.json` codes_hangul_fields p27·p45, 숨은 한/글): [시작] 앞에서 → 는 [끝] 뒤로,
+   * (한/글 2022 실측): [시작] 앞에서 → 는 [끝] 뒤로,
    * 필드 안(누르기로는 설 수 있다)에서 → 는 [끝] 뒤, ← 는 [시작] 앞. 누르기·moveTo 는 그대로 둔다(한/글도 SetPos 로는 안에 선다).
    */
   private skipAtomicField(delta: number): void {
@@ -2590,16 +2715,20 @@ export class CursorState {
   /** 머리말/꼬리말 편집 모드인지 반환 */
   isInHeaderFooter(): boolean { return this._headerFooterMode !== 'none'; }
 
-  private resolveHeaderFooterPreviewPage(sectionIdx: number, fallback: number): number {
+  /**
+   * 머리말/꼬리말을 고칠 쪽. [hwpx-cowork] 2026-12-29 지금 쪽(sourcePage)에 그 정의가 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽
+   * (한/글 2022 실측) — 전에는 늘 구역 첫 쪽이라 뒤쪽 머리말을 두 번 누르면 1쪽으로 옮겨 갔다.
+   */
+  private resolveHeaderFooterPreviewPage(isHeader: boolean, sectionIdx: number, applyTo: number, sourcePage: number): number {
     const wasm = this.wasm as unknown as {
+      getHeaderFooterEditPage?: (sectionIdx: number, isHeader: boolean, applyTo: number, sourcePage: number) => number;
       getHeaderFooterPreviewPage?: (sectionIdx: number) => number;
     };
-    if (typeof wasm.getHeaderFooterPreviewPage === 'function') {
-      try {
-        return wasm.getHeaderFooterPreviewPage(sectionIdx);
-      } catch { /* 구버전/부분 mock은 호출자가 준 페이지를 유지 */ }
-    }
-    return fallback;
+    try {
+      if (typeof wasm.getHeaderFooterEditPage === 'function') return wasm.getHeaderFooterEditPage(sectionIdx, isHeader, applyTo, sourcePage);
+      if (typeof wasm.getHeaderFooterPreviewPage === 'function') return wasm.getHeaderFooterPreviewPage(sectionIdx);
+    } catch { /* 구버전/부분 mock은 호출자가 준 페이지를 유지 */ }
+    return sourcePage;
   }
 
   /** 머리말/꼬리말 편집 모드에 진입한다. */
@@ -2613,7 +2742,9 @@ export class CursorState {
     this._hfParaIdx = 0;
     this._hfCharOffset = 0;
     this._hfPreviewPage = this.resolveHeaderFooterPreviewPage(
+      isHeader,
       sectionIdx,
+      applyTo,
       sourcePage >= 0 ? sourcePage : (this.rect?.pageIndex ?? 0),
     );
 
@@ -2654,7 +2785,9 @@ export class CursorState {
     this._hfParaIdx = 0;
     this._hfCharOffset = 0;
     this._hfPreviewPage = this.resolveHeaderFooterPreviewPage(
+      isHeader,
       sectionIdx,
+      applyTo,
       sourcePage >= 0 ? sourcePage : (this.rect?.pageIndex ?? this._hfPreviewPage),
     );
     this.clearSelection();
@@ -3075,6 +3208,21 @@ function isWordChar(c: string): boolean {
   if (code >= 0xAC00 && code <= 0xD7AF) return true; // Hangul
   if (code >= 0x3131 && code <= 0x318E) return true; // Hangul Jamo
   return false;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-29 한/글 2022 의 두 번 누르기 낱말 — 빈칸·탭·줄 바꿈 사이의 글에 뒤따르는 빈칸을 더한 범위.
+ * 낱말 바로 뒤 빈칸을 누르면 그 낱말, 잇단 빈칸의 둘째부터는 남은 빈칸만(실측 '라마바   사아자' 20~26 · 24~26). 자리는 글자(코드 포인트) 수다.
+ */
+export function findSpacedWordAt(text: string, offset: number): { start: number; end: number } {
+  const chars = Array.from(text);
+  const gap = (c: string | undefined) => c === undefined || /\s/.test(c);
+  let start = Math.max(0, Math.min(offset, chars.length));
+  let end = start;
+  while (start > 0 && !gap(chars[start - 1])) start--;
+  while (end < chars.length && !gap(chars[end])) end++;
+  while (chars[end] === ' ') end++;
+  return { start, end };
 }
 
 function findWordAt(text: string, offset: number): { start: number; end: number } {

@@ -19,6 +19,7 @@ export type CellBlockLetterCommandId =
   | 'table:border-one'
   | 'table:cell-height-equal' // [hwpx-cowork] 셀 블록 H/W — 엔진 equalizeTableCellSizes 연결(h2022 표)
   | 'table:cell-width-equal'
+  | 'table:auto-fill' // [hwpx-cowork] 2026-12-29 셀 블록 A = 자동 채우기(한/글 2022 UserAutoFill)
   | 'table:swap'; // [hwpx-cowork] 셀 블록 T = 표 뒤집기(한/글 단축키 TableSwapDlg 'T')
 
 export type CellBlockLetterShortcutResolution =
@@ -131,7 +132,7 @@ export function resolveCellBlockLetterShortcut(
   // 자모는 Shift 로 쌍자음·복모음이 될 수 있어 둘 다 받는다(ㅔ/ㅖ, ㅈ/ㅉ).
   const letter = physicalLetter(event.key, code);
   // 보호 칸 블록(보호 칸 클릭으로 들어온 블록)에서는 대화상자를 열지 않고 글자만 막는다.
-  if (context.protectedCellSelection && letter && 'plcbfhwt'.includes(letter)) return { kind: 'consume' };
+  if (context.protectedCellSelection && letter && 'plcbfhwta'.includes(letter)) return { kind: 'consume' };
   switch (letter) {
     case 'p': // 표/셀 속성
       return { kind: 'dispatch', commandId: 'table:cell-props' };
@@ -147,6 +148,8 @@ export function resolveCellBlockLetterShortcut(
       return { kind: 'dispatch', commandId: 'table:cell-height-equal' };
     case 'w': // 셀 너비를 같게
       return { kind: 'dispatch', commandId: 'table:cell-width-equal' };
+    case 'a': // [hwpx-cowork] 2026-12-29 자동 채우기(한/글 UserAutoFill 단축키 A)
+      return { kind: 'dispatch', commandId: 'table:auto-fill' };
     case 't': // [hwpx-cowork] 표 뒤집기(한/글 TableSwapDlg 단축키 T)
       return { kind: 'dispatch', commandId: 'table:swap' };
     default:
@@ -157,8 +160,39 @@ export function resolveCellBlockLetterShortcut(
 /** [hwpx-cowork] 물리 키(code 우선) → 영문 소문자. 한글 자모는 두벌식 자리로 되돌린다. */
 const JAMO_TO_LETTER: Record<string, string> = {
   'ㅔ': 'p', 'ㅖ': 'p', 'ㅣ': 'l', 'ㅊ': 'c', 'ㅠ': 'b', 'ㄹ': 'f', 'ㅗ': 'h', 'ㅈ': 'w', 'ㅉ': 'w',
-  'ㄷ': 'e', 'ㄸ': 'e', 'ㅁ': 'a', 'ㅛ': 'y', 'ㄴ': 's', 'ㅡ': 'm', 'ㅅ': 't', 'ㅆ': 't',
+  'ㅎ': 'g', 'ㅕ': 'u', 'ㄷ': 'e', 'ㄸ': 'e', 'ㅁ': 'a', 'ㅛ': 'y', 'ㄴ': 's', 'ㅡ': 'm', 'ㅅ': 't', 'ㅆ': 't',
 };
+
+/**
+ * [hwpx-cowork] 2026-12-29 그림·도형 등 개체를 고른 상태의 글자 단축키(한/글 2022 ObjectPropertyDlg P · LineStyleOptionDlg L ·
+ * ShapeShadingDlg C · Group G · Ungroup U). 한글 입력 상태에서는 keydown 의 key 가 'Process'(keyCode 229)라 단축키 표로는 찾지 못해
+ * P 가 입력기로 새고 개체 선택만 남았다 — 물리 글쇠로 먼저 푼다. Ctrl 은 묶기·풀기에만 쓴다.
+ */
+export function resolveObjectLetterShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>,
+): { commandId: string; params?: { tab: string } } | null {
+  if (event.altKey || event.shiftKey) return null;
+  const letter = physicalLetter(event.key, (event.code ?? '').toLowerCase());
+  if (letter === 'g') return { commandId: 'insert:group-shapes' };
+  if (letter === 'u') return { commandId: 'insert:ungroup-shapes' };
+  if (event.ctrlKey || event.metaKey) return null;
+  if (letter === 'p') return { commandId: 'format:object-properties' };
+  if (letter === 'l') return { commandId: 'insert:picture-props', params: { tab: 'line' } };
+  if (letter === 'c') return { commandId: 'insert:picture-props', params: { tab: 'fill' } };
+  return null;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-29 한/글 2022(와 Windows 공통) Shift+Delete = 오려 두기, Shift+Insert = 붙이기. 맥에는 없는 글쇠다.
+ * 종전에는 Shift+Insert 가 삽입/수정 전환으로, Shift+Delete 가 클립보드 없는 지우기로 처리됐다.
+ */
+export function resolveLegacyClipboardKey(
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>,
+  platform: 'mac' | 'other',
+): 'cut' | 'paste' | null {
+  if (platform === 'mac' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
+  return event.key === 'Delete' ? 'cut' : event.key === 'Insert' ? 'paste' : null;
+}
 
 function physicalLetter(key: string, lowerCode: string): string | null {
   const m = /^key([a-z])$/.exec(lowerCode);

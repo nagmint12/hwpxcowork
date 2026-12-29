@@ -142,7 +142,7 @@ pub(super) fn edit_apply_hf_template(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut template: Option<u8> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
     let mut json_mode = false;
@@ -192,7 +192,7 @@ pub(super) fn edit_apply_hf_template(args: &[String]) -> i32 {
                         }
                     }
                 } else {
-                    match v.parse::<u8>() {
+                    match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(
@@ -394,7 +394,7 @@ pub(super) fn edit_apply_para_format_in_hf(args: &[String]) -> i32 {
     let mut is_header: Option<bool> = None;
     let mut props: Option<&str> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut para: usize = 0;
     let mut out_path: Option<String> = None;
     let mut dry_run = false;
@@ -440,7 +440,7 @@ pub(super) fn edit_apply_para_format_in_hf(args: &[String]) -> i32 {
                             return EXIT_USAGE;
                         }
                     },
-                    "--apply-to" => match v.parse::<u8>() {
+                    "--apply-to" => match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(

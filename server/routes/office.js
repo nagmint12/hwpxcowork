@@ -3,6 +3,7 @@
 //   GET    /api/office/config                    켜짐·받는 확장자
 //   GET    /api/office                           내가 볼 수 있는 문서(문서함 권한)
 //   POST   /api/office?space=&folderId=          올리기(본문 = 파일 바이트, 머리글 x-file-name)
+//          + x-convert: pptx  PDF 를 PPTX 로 바꿔 올린다 → 응답에 converted { engine, pages, ms } (features.pdfPptx)
 //   POST   /api/office/new {kind,title,space,owner,folderId}  새 문서(빈 DOCX·PPTX·XLSX·MD·HTML — config 의 create)
 //   GET    /api/office/:id                       문서·제안·요청
 //   GET    /api/office/:id/file  PUT …/file      작업 파일 받기 · 편집기 저장
@@ -25,6 +26,7 @@ import { attachmentBody, streamFile } from '../upload-limits.js';   // [2026-12-
 import { learnPptxSkill, pptxDoc } from '../pptx-agency.js';
 import { learnDocxSkill, docxDoc } from '../docx-agency.js';   // [hwpx-cowork 2026-12-18] Word 기관 서식(PPT 와 같은 길)
 import { ServiceError } from '../service.js';
+import { pdfToPptx } from '../pdf-pptx.js';   // [hwpx-cowork] 2026-12-29 PDF → PPTX 로 바꿔 올리기(머리글 x-convert: pptx)
 
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MIME = {
@@ -92,6 +94,16 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     if (bytes.length > MAX_UPLOAD) return res.status(413).json({ error: 'TOO_LARGE', message: '100MB 까지 올릴 수 있습니다' });
     const name = safeDecode(req.headers['x-file-name'] || 'document.docx', 'document.docx');
     const target = req.query.folderId ? { folderId: String(req.query.folderId) } : { space: req.query.space === 'public' ? 'public' : 'private' };
+    // [hwpx-cowork] 2026-12-29 PDF 를 PPTX 로 바꿔 올린다(server/pdf-pptx.js — 우리 엔진 하나. 머리글 x-pdf-pptx-engine 은 앞 판 화면이 보내던 것: pdf2 만 받는다)
+    if (String(req.headers['x-convert'] || '').toLowerCase() === 'pptx' && /\.pdf$/i.test(name)) {
+      // 바꾸기는 무거우니 올릴 자리의 권한을 먼저 본다(HWPX 변환과 같음 — office.upload 가 다시 본다)
+      service.library.assertAt(req.user, service.library.resolveTarget(req.user, target), 'write', '이 폴더에 문서를 올릴 권한이 없습니다');
+      let out;
+      try { out = await pdfToPptx(bytes, { engine: String(req.headers['x-pdf-pptx-engine'] || '').toLowerCase() || null }); }
+      catch (e) { if (e.detail) console.error(`[pdf-pptx] ${e.code}: ${e.detail}`); throw new ServiceError(e.code || 'CONVERT_FAILED', e.message, e.status || 500); }
+      const doc = await office.upload(req.user, { name: name.replace(/\.pdf$/i, '.pptx'), bytes: out.bytes, target });
+      return nostore(res).status(201).json({ ...doc, converted: { engine: out.engine, pages: out.pages, ms: out.ms } });
+    }
     nostore(res).status(201).json(await office.upload(req.user, { name, bytes, target }));
   }));
   // 새 문서(빈 DOCX·PPTX·XLSX·MD·HTML — 문서함 [새 문서로 시작], 2026-12-01). 자리 꼴은 HWPX POST /api/library/docs 와 같다
@@ -152,6 +164,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     text: req.body?.text, mode: req.body?.mode, attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [], runSettings: req.body?.options?.runSettings || null, facts: req.body?.options?.facts ?? null,
     // target = 요청할 때 편집기에서 고른 곳(2026-12-03 — server/office.js normalizeTarget 이 종류별로 검사)
     target: req.body?.target && typeof req.body.target === 'object' ? req.body.target : null,
+    tutorialStep: req.body?.tutorialStep ?? null,   // 튜토리얼 연습 문서의 단계(2026-12-29 — server/tutorial-office.js, 보통 문서에서는 버린다)
     // skills = 요청 창에서 고른 skill id(2026-12-15 — HWPX POST /api/docs/:id/requests 의 skills 와 같은 이름)
     skills: Array.isArray(req.body?.skills) ? req.body.skills.filter((x) => typeof x === 'string') : null }))));
   // 답의 인용 링크로 편집기를 옮길 때 쓰는 얼개(PPTX 슬라이드 id ↔ 차례 — 2026-12-03)

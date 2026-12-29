@@ -1019,6 +1019,13 @@ function setupModalFocusRestore(): void {
   document.addEventListener(MODAL_DIALOG_CLOSED_EVENT, () => {
     if (inputHandler?.isActive()) inputHandler.focus();
   });
+  // [hwpx-cowork] 2026-12-29 개체 속성·글자 모양처럼 공용 Dialog 를 쓰지 않는 창은 위 알림 없이 덮개만 떼어, 닫은 뒤 포커스가 body 에 남고
+  // P·Ctrl+B 같은 문서 단축키가 다시 누를 때까지 모두 듣지 않았다. 마지막 덮개가 사라졌는데 포커스가 갈 곳을 잃었으면 문서로 돌려준다.
+  new MutationObserver((records) => {
+    const closed = records.some((r) => [...r.removedNodes].some((n) => n instanceof HTMLElement && n.classList.contains('modal-overlay')));
+    if (!closed || document.querySelector('.modal-overlay')) return;
+    if ((!document.activeElement || document.activeElement === document.body) && document.hasFocus() && inputHandler?.isActive()) inputHandler.focus();
+  }).observe(document.body, { childList: true });
 }
 
 /**
@@ -1109,7 +1116,7 @@ function setupGlobalShortcuts(): void {
     // [hwpx-cowork] Ctrl+1~9·0 스타일 키는 편집 칸(textarea) 몫이다. 그 밖의 포커스에서 Ctrl+1~9 는
     // 브라우저 탭 전환에 두고, Ctrl+0 만 종전처럼 100% 배율로 쓴다.
     const matchedShortcutId = matchShortcut(e, defaultShortcuts);
-    const globalShortcutId = matchedShortcutId === styleShortcutCommandId(STYLE_SHORTCUT_COUNT)
+    const globalShortcutId = matchedShortcutId === styleShortcutCommandId(STYLE_SHORTCUT_COUNT) && !e.altKey
       ? 'view:zoom-100'
       : matchedShortcutId;
     if (globalShortcutId && GLOBAL_VIEW_SHORTCUTS.has(globalShortcutId)) {

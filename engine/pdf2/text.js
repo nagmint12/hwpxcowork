@@ -46,12 +46,14 @@ export function angleOf(dir) {
 }
 
 // 글자 모양 열쇠(같은 열쇠 = 같은 run)
-const lookKey = c => `${c.font}|${sizeOf(c)}|${c.szc && c.lookSize == null ? c.szc.join('/') : ''}|${c.color}|${c.bold}|${Math.round(c.hscale)}|${c.script || 0}`;
+const lookKey = c => `${c.font}|${sizeOf(c)}|${c.szc && c.lookSize == null ? c.szc.join('/') : ''}|${c.color}|${c.bold}|${Math.round(c.hscale)}|${c.script || 0}${c.italic ? '|i' : ''}${c.ul || c.sh || c.shd ? `|${c.ul || ''}|${c.sh || ''}|${c.shd || ''}` : ''}`;
 
 /**
  * 가로 글자들 → 줄 목록. 줄: { x0, x1, y(기준선), size(가장 큰 본문 글자 크기), chars[], segs[] }
  * seg: { x0, x1, text, runs:[{text, font, size, color, bold, hscale, script, x0, x1}], gap(앞 조각과의 틈) }
  */
+/** 두 글자 사이에 빈칸 글자가 있었나(굵게 겹쳐 찍은 글자는 둘 중 어느 쪽이 남아도 같게) */
+const after = (c, p) => !!c?.spcPrev && !!p && (c.spcPrev === p || c.spcPrev.twin === p || c.spcPrev === p.twin);
 export function buildLines(chars, { splitGap = 0.8 } = {}) {
   const items = chars.filter(c => c.size >= 150).sort((a, b) => a.y - b.y || a.x - b.x);
   // 1) 기준선 묶음
@@ -106,6 +108,13 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
     used.add(small);
   }
   const lines = [];
+  // 빈칸으로 벌어진 줄이 글이 아니라 표의 열인가(위 evenGap)
+  const wordsOf = row => row.words ??= (() => { const w = []; let p = null; for (const c of row.chars) { if (c.space) { p = null; continue; } if (!p || c.x - p.x1 > 0.4 * c.size) w.push(p = { x0: c.x, x1: c.x + c.w, t: c.c }); else { p.x1 = Math.max(p.x1, c.x + c.w); p.t += c.c; } } return w; })();
+  const columnar = (row, gap) => {
+    const w = wordsOf(row), e = 0.2 * row.size; if (gap > 1.5 * row.size || w.filter(q => /^[\d.,()%+\-–−~:/]+$/.test(q.t)).length * 2 >= w.length) return true;
+    return rows.some(o => o !== row && !used.has(o) && o.chars.length && Math.abs(o.y - row.y) > 0.5 * row.size && Math.abs(o.y - row.y) < 5 * row.size && (() => {
+      const u = wordsOf(o), hit = f => w.filter(q => u.some(z => Math.abs(f(z) - f(q)) < e)).length; return u.length >= 3 && Math.max(hit(q => q.x0), hit(q => q.x1), hit(q => (q.x0 + q.x1) / 2)) >= Math.max(3, 0.5 * w.length); })());
+  };
   // 3) 자간(낱말 안 글자 사이의 흔한 간격): 줄마다, 표본이 적으면 같은 글꼴·크기의 쪽 전체 값
   const intra = cs => {
     const gaps = [];
@@ -142,21 +151,36 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       while (j < cs.length && !cs[j].space && cs[j].c === c.c && Math.abs(cs[j].x - c.x) < c.size * 0.08) j++;   // 겹쳐 찍은 굵게
       const n = cs[j];
       if (!n || n.x <= c.x) continue;
-      if (n.spcPrev === c) continue;   // [hwpx-cowork] 2026-12-18 고침 AF-빈칸: 다시 짓는 칸 줄 — 사이에 빈칸 글자가 있던 자리는 자간 표본이 아니다
+      if (after(n, c) && !n.space) { if (c.spAt != null) c.sp = c.spAt; continue; }   // [hwpx-cowork] 2026-12-18 고침 AF-빈칸: 다시 짓는 칸 줄 — 사이에 빈칸 글자가 있던 자리는 자간 표본이 아니다
       const r = (n.x - c.x) / cw - 1;
-      if (r > -0.5 && r < 0.5) c.sp = r;
+      if (r > -0.5 && r < 0.5) { c.sp = r; if (n.space) c.spAt = r; }   // spAt: 빈칸 글자까지 잰 값 — 빈칸 없이 다시 짓는 칸 줄이 쓴다
     }
     // 줄의 흔한 자간: 글꼴마다(표본 셋 넘게) — 차례의 채움 점(·)은 빼고(점이 많아 줄 값을 끌고 간다: 시험 문서 4쪽 -25% → 글자마다 가짜 빈칸)
     const spPool = new Map(), allSp = [];
-    cs.forEach((c, i) => { if (c.sp === undefined || cs[i + 1]?.space || LEADER.test(c.c)) return; allSp.push(c.sp); if (!spPool.has(c.font)) spPool.set(c.font, []); spPool.get(c.font).push(c.sp); });
-    const rowSp = allSp.length >= 3 ? median2(allSp) : 0;
-    const fontSp = new Map([...spPool].filter(([, v]) => v.length >= 3).map(([k, v]) => [k, median2(v)]));
+    cs.forEach((c, i) => { if (c.sp === undefined || cs[i + 1]?.space || after(cs[i + 1], c) || LEADER.test(c.c)) return; allSp.push(c.sp); if (!spPool.has(c.font)) spPool.set(c.font, []); spPool.get(c.font).push(c.sp); });
+    // [hwpx-cowork] 2026-12-30 빈칸 글자가 없는 줄에서 낱말이 한두 자씩이면('1기 패널 2차 연도') 낱말 사이 틈이 표본의 절반이라 가운데값이 틈 쪽으로 쏠려 빈칸이 모두 사라졌다 — 한글 줄의 자간이 두 무리로 뚜렷이
+    //   갈리면(가장 큰 빈 데가 0.12 넘고 좁은 무리가 셋·35% 이상) 좁은 무리를 자간으로 본다
+    const bare = !cs.some(c => c.space || c.spcPrev) && cs.filter(c => /[가-힣]/.test(c.c)).length >= 0.5 * cs.length;
+    const usual = v => { if (!bare || v.length < 5) return median2(v); const s = [...v].sort((a, b) => a - b); let at = -1, big = 0.12; for (let i = 0; i + 1 < s.length; i++) if (s[i + 1] - s[i] > big) { big = s[i + 1] - s[i]; at = i; } return at + 1 >= Math.max(3, 0.35 * s.length) ? median2(s.slice(0, at + 1)) : median2(v); };
+    const rowSp = allSp.length >= 3 ? usual(allSp) : 0;
+    const fontSp = new Map([...spPool].filter(([, v]) => v.length >= 3).map(([k, v]) => [k, usual(v)]));
     const usualSp = c => fontSp.get(c.font) ?? rowSp;
+    // [hwpx-cowork] 2026-12-30 글자끼리 실제로 떨어져 있지 않으면(앞 글자의 원래 폭 안에서 다음 글자가 시작) 자간이 덜 좁은 것일 뿐 빈칸이 아니다 — 자간이 −5%·−16% 로 갈린 줄에서 '선발인원' 이 '선 발인원' 이 됐다
     // 빈칸 글자가 없는 PDF 에서 낱말 사이(흔한 자간보다 0.12em 넘게 벌어짐)로 본 자리의 앞 글자는 자간 표본이 아니다
     for (let i = 0; i + 1 < cs.length; i++) {
       const c = cs[i], n = cs[i + 1];
       const cw = c.lw ?? c.w;
-      if (c.sp !== undefined && !n.space && n.x - (c.x + cw) - usualSp(c) * cw > 0.12 * Math.max(c.size, n.size)) c.sp = undefined;
+      if (c.sp !== undefined && !n.space && !after(n, c) && n.x - (c.x + cw) - usualSp(c) * cw > 0.12 * Math.max(c.size, n.size) && n.x > c.x + cw) c.sp = undefined;
+    }
+    // [hwpx-cowork] 2026-12-29 자리를 거친 칸으로 반올림한 PDF(브라우저 인쇄 — 같은 줄의 글자가 1.000·0.909em 으로 번갈아 찍힘)는 가운데값이 한쪽으로 쏠려 줄이 5% 길어지고 낱말마다 자간이 갈렸다.
+    //   폭이 같은 이웃 글자끼리 넷에 하나 넘게 5% 이상 튀면 그 줄·글꼴의 자간은 잰 폭의 합으로 하나만 둔다(한/글 PDF 의 아는 글꼴 — lw 가 있는 글자 — 는 자리가 정확해 빼 둔다). 낱말 사이 틈을 뺀 뒤에 센다. 폭이 다른 글자끼리는 보지 않는다 —
+    //   PowerPoint 의 자간은 pt 로 고정이라 좁은 글자에서 비가 크다. 크기도 이 PDF 는 반올림돼 있으므로(13 → 12.8pt) 우리가 쓸 크기(0.5pt 칸)로 환산한다
+    for (const f of new Set(cs.map(c => c.font))) {
+      const q = cs.filter(c => c.font === f && c.sp !== undefined && c.lw == null && !LEADER.test(c.c) && Math.abs(c.sp) < 0.25); if (q.length < 10) continue;
+      let near = 0, jump = 0; for (let i = 1; i < q.length; i++) if (cs.indexOf(q[i]) - cs.indexOf(q[i - 1]) === 1 && Math.abs(q[i].w - q[i - 1].w) < 0.01 * q[i].size) { near++; if (Math.abs(q[i].sp - q[i - 1].sp) > 0.05) jump++; }
+      if (near < 8 || jump < 0.25 * near) continue;
+      const B = q.reduce((a, c) => a + c.w, 0), t = q.reduce((a, c) => a + c.w * c.sp, 0) / B, z = q[0].size; for (const c of q) c.sp = (1 + t) * z / snapSize(z) - 1;
+      fontSp.set(f, (1 + t) * z / snapSize(z) - 1);
     }
     // 빈칸 폭 표(useFontSpace): 빈칸 글자의 진행을 '글자 크기 절반'(한/글 기본 빈칸)과 '글꼴 빈칸 폭' 두 꼴과 견준다(두 꼴이 0.06em 넘게 다를 때만,
     // 양쪽 맞춤으로 늘어난 빈칸은 빼고)
@@ -230,10 +254,13 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
     // 4) 조각·빈칸
     let seg = null;
     const segs = [];
-    let prev = null, pendingSpace = false, leaderNext = false;
+    // [hwpx-cowork] 2026-12-30 양쪽 맞춤으로 빈칸이 모두 넓게 늘어난 줄은 탭으로 벌린 줄이 아니다: 빈칸이 넷 넘고 고르면(가장 좁은 것이 가운데값의 0.75 배 넘음) 가운데값의 1.3 배까지는 가르지 않는다.
+    //   숫자표의 열도 고르게 벌어져 있다(만족도 표 열다섯 칸이 한 칸이 됐다) — 틈이 1.5em 넘거나, 낱말 절반이 숫자이거나, 낱말의 시작·끝이 위아래 줄과 절반 넘게 맞으면(열) 예전대로 가른다
+    let evenGap = 0; { const v = []; for (let i = 1; i + 1 < cs.length; i++) if (cs[i].space && !cs[i - 1].space && !cs[i + 1].space) v.push(cs[i + 1].x - cs[i - 1].x - cs[i - 1].w); if (v.length >= 4) { const m = median(v); if (m > 0 && Math.min(...v) > 0.75 * m && !(m > splitGap * row.size && columnar(row, m))) evenGap = 1.3 * m; } }
+    let prev = null, pendingSpace = false, leaderNext = false, pendN = 0, pendX = 0, pendW = 0;
     for (let ci = 0; ci < cs.length; ci++) {
       const c = cs[ci];
-      if (c.space) { if (prev) pendingSpace = true; continue; }
+      if (c.space) { if (prev) { if (!pendingSpace) { pendN = 0; pendX = c.x; pendW = 0; } pendingSpace = true; pendN++; pendW += c.w || 0; } continue; }
       // 채움선: 같은 점 글자가 6개 넘게 이어지면 글이 아니라 탭의 채움 모양이다(차례의 '제목 ······ 12') — 점은 버리고 뒤 조각에 표시한다
       if (LEADER.test(c.c)) {
         let j = ci, n = 0;
@@ -241,14 +268,19 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
         // 뒤에 글(쪽 번호)이 없는 채움점은 탭 채움으로 나타낼 끝이 없다 — 점 글자 그대로 둔다(시험 문서 4쪽 '[별첨 1] … ·····')
         if (n >= 6 && j < cs.length) { leaderNext = true; ci = j - 1; pendingSpace = false; continue; }
       }
-      if (prev && c.x < prev.x + prev.w * 0.3 && c.c === prev.c && Math.abs(c.x - prev.x) < prev.size * 0.08) continue;   // 겹쳐 찍은 굵게(같은 글자 두 번)
+      if (prev && c.x < prev.x + prev.w * 0.3 && c.c === prev.c && Math.abs(c.x - prev.x) < prev.size * 0.08) { c.twin = prev; if (prev.spcPrev && !c.spcPrev) c.spcPrev = prev.spcPrev; continue; }   // 겹쳐 찍은 굵게(같은 글자 두 번)
       const gap = prev ? c.x - (prev.x + prev.w) : 0;
       const em = prev ? Math.max(prev.size, c.size) : c.size;
-      if (!seg || gap > splitGap * em || leaderNext) {
+      // [hwpx-cowork] 2026-12-29 빈칸 글자의 수와 폭: 이어 친 빈칸 둘·셋이 틈을 그대로 설명하면 조각을 가르지 않고 그 수만큼 둔다(예전: 하나로 줄거나 탭이 되어 줄이 짧아졌다). 빈칸이 '글자 크기 절반'인 줄에서
+      //   0.25em 쯤인 빈칸 하나는 한/글의 고정폭 빈칸이다(U+2007 로 적어 두고 hwpx.js 가 <hp:fwSpace/> 로 쓴다 — '’25.3 → ’24.12' 의 화살표 옆). 보통 빈칸으로 두면 줄이 길어져 넘친다
+      const adv = pendingSpace ? c.x - pendX : 0, hs = (c.hscale || 100) / 100, multi = pendingSpace && pendN >= 2 && pendN <= 3 && (Math.abs(adv - pendN * 0.5 * em * hs) < 0.2 * em || Math.abs(adv - pendW) < 0.2 * em);
+      const gapText = multi ? ' '.repeat(pendN) : pendingSpace && pendN === 1 && spaceVotes[0] >= 2 && spaceVotes[0] > spaceVotes[1] && adv > 0.17 * em * hs && adv < 0.3 * em * hs ? '\u2007' : ' ';
+      if (!seg || (gap > Math.max(splitGap * em, pendingSpace && pendN === 1 ? evenGap : 0) && !multi) || leaderNext) {
         seg = { x0: c.x, x1: c.x + c.w, parts: [], gap: seg ? gap : 0, ...(leaderNext && seg ? { leader: 'DASH' } : {}) };   // 채움 = DASH: 한/글 2022 실측(probe/mk-L.mjs) DASH 는 '·' 글자 줄, DOT 은 2.4pt 줄표로 인쇄
         segs.push(seg);
         leaderNext = false;
-      } else if (pendingSpace || c.spcPrev === prev || gap - usualSp(prev) * prev.w > 0.12 * em) seg.parts.push({ space: true });   // 흔한 자간은 글자 폭 비례(라틴 가짜 빈칸 막기)
+      } else if (pendingSpace || after(c, prev) || (!(c.told && prev.told && c.tob === prev.tob) && gap - usualSp(prev) * prev.w > (c.told && prev.told && /^[.,)\]}!?:;%]$/.test(c.c) ? 0.45 : 0.12) * em && gap > 0)) seg.parts.push({ space: true, t: gapText });   // 흔한 자간은 글자 폭 비례(라틴 가짜 빈칸 막기)
+      // told: 글 층에서 낱말째 되살린 조각(tagtext.js) — 글을 정확히 알므로 그 안의 틈은 빈칸이 아니다('3.3.' 이 '3 . 3 .' 이 됐다)
       // [hwpx-cowork] 2026-12-18 고침 AF-빈칸: 빈칸 글자가 있던 자리를 글자에 적어 둔다(c.spcPrev = 앞 글자). 표 칸 안 줄은 빈칸 글자 없이 글자만으로 다시 짓는데
       //   (page.js — 칸마다 줄 다시 짓기), 그때 틈만으로 빈칸을 다시 가리면 자간이 고르지 않은 줄('(2쪽 중 2쪽)' — 자간 −9%·+45%)에서 빈칸이 빠졌다.
       if (pendingSpace && prev) c.spcPrev = prev;
@@ -262,23 +294,32 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       // 원본이 한 구절만 더 좁힌 문서(정답지: -10% 문단 안의 -22% 구절)를 그대로 옮긴다.
       const words = [[]];
       for (const p of s.parts) { if (p.space) { if (words.at(-1).length) words.push([]); } else words.at(-1).push(p); }
-      let gid = 0, gsp = null;
+      let gid = 0, gsp = null; const spaced = cs.some(c => c.space || c.spcPrev), longSp = (ws, w) => { for (const q of ws.slice(ws.indexOf(w) + 1)) { const v = q.map(c => c.sp).filter(x => x !== undefined); if (v.length >= 3) return median2(v); } return null; };
+      for (const c of s.parts) if (c.spOwn != null) delete c.spOwn;
       for (const w of words) {
         const v = w.map(c => c.sp).filter(x => x !== undefined);
         if (v.length >= 3) {
-          const m = median2(v);
-          if (gsp != null && Math.abs(m - gsp) > 0.03) gid++;
-          if (gsp == null || Math.abs(m - gsp) > 0.03) gsp = m;
+          // [hwpx-cowork] 2026-12-30 영문 낱말은 글자가 좁아 자리 반올림(0.1pt)만으로 비가 3% 넘게 흔들린다('are' +8%) — 자리가 정확한 한/글 PDF(lw)가 아니면 잰 폭의 합으로 재고 6% 넘게 다를 때만 가른다
+          const loose = w.every(c => c.lw == null && /[\x21-\x7e]/.test(c.c)), q = loose ? w.filter(c => c.sp !== undefined) : null, B = q?.reduce((a, c) => a + c.w, 0), thr = loose ? 0.06 : 0.03;
+          const m = loose && B > 0 ? q.reduce((a, c) => a + c.w * c.sp, 0) / B : median2(v);
+          if (gsp != null && Math.abs(m - gsp) > thr) gid++;
+          if (gsp == null || Math.abs(m - gsp) > thr) gsp = m;
+        }
+        // [hwpx-cowork] 2026-12-29 잰 글자가 한둘인 낱말(줄 머리 기호 '◦ '·'⇒ ', '및')도 넓은 글자에서 뚜렷이(6% 넘게) 다르면 제 자간을 갖는다 — 본문 −18% 를 물려받은 기호 탓에 뒤 글이 통째로 8pt 왼쪽에 찍혔다.
+        //   첫 낱말은 뒤 첫 긴 낱말과 견준다. 빈칸 앞 글자의 표본도 쓴다(빈칸 글자가 있는 PDF 는 자리가 정확하다)
+        else if (v.length && spaced && w.every(c => (c.lw ?? c.w) > 0.4 * c.size)) {
+          const m = median2(v), ref = gsp ?? longSp(words, w);
+          if (ref != null && Math.max(...v) - Math.min(...v) < 0.03 && Math.abs(m - ref) > 0.06 && Math.abs(m) <= 0.25) { for (const c of w) { c.spg = gid + 0.5; c.spOwn = m; } continue; }
         }
         for (const c of w) c.spg = gid;
       }
       s.runs = [];
       let run = null;
       for (const p of s.parts) {
-        if (p.space) { if (run) run.text += ' '; continue; }
+        if (p.space) { if (run) run.text += p.t || ' '; continue; }
         const key = lookKey(p) + '|' + p.spg;
         if (!run || run.key !== key) {
-          run = { key, text: '', font: p.font, fontId: p.fontId, size: sizeOf(p), ...(p.szc && p.lookSize == null ? { szc: p.szc } : {}), ...(p.relKey ? { relKey: p.relKey, relMap: relDoc.cur, relK: p.relK, relO: p.relO } : {}), color: p.color, bold: p.bold, hscale: Math.round(p.hscale), script: p.script || 0, x0: p.x, x1: p.x + p.w };
+          run = { key, text: '', font: p.font, fontId: p.fontId, size: sizeOf(p), ...(p.szc && p.lookSize == null ? { szc: p.szc } : {}), ...(p.relKey ? { relKey: p.relKey, relMap: relDoc.cur, relK: p.relK, relO: p.relO } : {}), color: p.color, bold: p.bold, ...(p.italic ? { italic: 1 } : {}), ...(p.ul ? { underline: p.ul } : {}), ...(p.sh ? { shade: p.sh } : {}), ...(p.shd ? { shadow: p.shd } : {}), hscale: Math.round(p.hscale), script: p.script || 0, x0: p.x, x1: p.x + p.w };
           s.runs.push(run);
         }
         (run.ci ||= []).push(run.text.length); (run.uc ||= []).push(p);   // [hwpx-cowork] 2026-12-18 고침 AF-밑줄: 글자와 run 글 안 자리(page.js 가 밑줄 끝에서 run 을 나눈다)
@@ -289,14 +330,16 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       }
       for (const r of s.runs) {
         const v = (r.sps || []).filter(x => x !== undefined);
-        r.sp = v.length >= 3 ? Math.round(median2(v) * 100) / 100 : null;   // 표본 셋 아래면 아래 줄 값으로
+        r.sp = v.length >= 3 ? Math.round(median2(v) * 100) / 100 : r.cs?.[0]?.spOwn != null ? (r.own = 1, Math.round(r.cs[0].spOwn * 100) / 100) : null;   // 표본 셋 아래면 아래 줄 값으로
         delete r.sps;
       }
       // 잰 글자가 없는 run(한두 글자)은 같은 줄의 같은 모양 run 의 자간을 따른다
       // [hwpx-cowork] 2026-12-18 고침 W-indent: 채움 점(·)만 든 run 의 자간은 빌려 주지 않는다 — 차례 4쪽 '[별첨 1]'의 '['·'1] '이 점 run 의 −25% 를 받아
       //   글자가 0.75 배로 좁아지고 줄 시작이 2pt 밀렸다(점은 제 폭보다 촘촘히 찍혀 −25% 로 재인다)
       const leaderOnly = q => [...q.text].every(ch => LEADER.test(ch) || ch === ' ');
-      for (const r of s.runs) if (r.sp == null) r.sp = s.runs.find(q => q.sp != null && q.font === r.font && q.size === r.size && !leaderOnly(q))?.sp ?? (Math.abs(rowSp) >= 0.01 ? Math.round(rowSp * 100) / 100 : 0);
+      for (const r of s.runs) if (r.sp == null) r.sp = s.runs.find(q => q.sp != null && q.font === r.font && q.size === r.size && !leaderOnly(q) && !q.own)?.sp ?? (Math.abs(rowSp) >= 0.01 ? Math.round(rowSp * 100) / 100 : 0);
+      // [hwpx-cowork] 2026-12-30 굵은 영문: 한/글은 보통 폭과 굵은 폭의 가운데쯤으로 놓는다(Times New Roman 실측 n 500·556 → 519, r 333·444 → 377, h 500·556 → 520). 한/글이 아닌 PDF 는 굵은 폭 그대로라 제목이 5% 좁아졌다 — bw = 한/글 폭 ÷ 원본 폭(index.js)만큼 자간으로 되돌린다
+      for (const r of s.runs) { const q = (r.uc || []).filter(c => c.w > 0), B = q.reduce((a, c) => a + c.w, 0), t = B ? q.reduce((a, c) => a + c.w * (c.bw || 1), 0) / B : 1; if (Math.abs(t - 1) > 0.012) r.sp = Math.round(((1 + r.sp) / t - 1) * 100) / 100; }
       s.text = s.runs.map(r => r.text).join('');
       s.chars = s.parts.filter(p => !p.space);
       delete s.parts;
@@ -311,11 +354,18 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       const s = cs[i - 1].sp ?? rowSp, adv = cs[i + 1].x - cs[i].x;
       const half = 0.5 * cs[i].size * (cs[i].hscale || 100) / 100 * (1 + s), own = cs[i].w * (1 + s);
       advs.push(adv / Math.max(1, Math.max(half, own)));
+      cs[i + 1].spcFit = [adv, half, own];
       spaceFit.push([adv, half, own]);   // 최소 공백(condense) 판정용 — 빈칸 폭 꼴(절반·글꼴)은 문서 전체로 정해진 뒤 고른다(index.js)
     }
+    // [hwpx-cowork] 2026-12-29 빈칸 글자 없이 다시 짓는 칸 줄: 첫 읽기에서 글자에 적어 둔 빈칸 폭·줄 끝 빈칸을 되살린다(칸 안 문단도 자연 흐름으로 낼 수 있는지 셈하려고)
+    let cellSpaces = 0; if (!cs.some(c => c.space)) for (let i = 1; i < cs.length; i++) if (after(cs[i], cs[i - 1])) { cellSpaces++; if (cs[i].spcFit) spaceFit.push(cs[i].spcFit); }
+    for (let i = 0; i + 1 < cs.length; i++) if (!cs[i].space && cs[i + 1].space) { cs[i].spcNext = true; if (cs[i].twin) cs[i].twin.spcNext = true; }
+    for (const c of cs) if (c.twin?.spcFit && !c.spcFit) c.spcFit = c.twin.spcFit;
+    // 칸 줄도 되살린 빈칸 폭으로 '늘어난 줄'인지 안다
+    if (cellSpaces) for (const [adv, half, own] of spaceFit) advs.push(adv / Math.max(1, Math.max(half, own)));
     const stretched = advs.length >= 2 && median(advs) > 1.15;
     fitChains(cs, segs, stretched);
-    lines.push({ x0: segs[0].x0, x1: segs.at(-1).x1, y: row.y, size: lsize, track, sp: rowSp, segs, endSpace: pendingSpace, spaces: cs.filter(c => c.space).length, spaceVotes, stretched, spaceFit });
+    lines.push({ x0: segs[0].x0, x1: segs.at(-1).x1, y: row.y, size: lsize, track, sp: rowSp, segs, ...(evenGap / 1.3 > splitGap * lsize && segs.length === 1 ? { wide: 1 } : {}), ...(cellSpaces ? { cellSpaces } : {}), endSpace: pendingSpace || (!!cellSpaces && !!cs.at(-1).spcNext), spaces: cs.filter(c => c.space).length, spaceVotes, stretched, spaceFit });
     // [hwpx-cowork] 2026-12-18 고침 X-para: 줄 앞 빈칸 글자(한/글 PDF 는 빈칸도 글자로 찍는다 — 위 4) 에서 버림)를 기억한다. 영역 왼쪽 끝에서 시작하면
     //   원본은 빈칸을 친 문단(왼쪽 여백 0) — page.js paragraphs() 가 빈칸을 글로 되살린다(시험 문서 2쪽 '  ▸…' 다섯 문단)
     { let n = 0; while (n < cs.length && cs[n].space) n++; if (n && n < cs.length) lines.at(-1).lead = { n, x: cs[0].x, next: cs[n].x, font: cs[0].font, fontId: cs[0].fontId, size: cs[0].hsz ?? snapSize(cs[0].size), color: cs[0].color, bold: !!cs[0].bold, hscale: Math.round(cs[0].hscale || 100) }; }
@@ -387,8 +437,9 @@ function fitChains(cs, segs, stretched = false) {
       if (c.sp === undefined || c.space) continue;
       let j = idx.get(c) + 1;
       while (j < cs.length && !cs[j].space && cs[j].c === c.c && Math.abs(cs[j].x - c.x) < c.size * 0.08) j++;
-      const n = cs[j];
-      if (!n || (n.space && !cs.slice(j + 1).some(q => !q.space))) continue;
+      let n = cs[j];
+      if (n && !n.space && after(n, c)) { if (c.spAt == null) continue; n = { space: true, tob: null, x: c.x + (c.lw ?? c.w) * (1 + c.spAt) }; }   // 빈칸 없이 다시 지은 칸 줄: 다음 글자가 아니라 빈칸 자리까지
+      else if (!n || (n.space && !cs.slice(j + 1).some(q => !q.space))) continue;
       const b = c.lw / ((c.hscale || 100) / 100) * kOf(c);
       pairs.push({ c, n, b, d: dOf(c, n) * devK(c) });
     }

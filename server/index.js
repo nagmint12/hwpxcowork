@@ -63,6 +63,7 @@ import { installLocalRoutes } from './routes/local.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug, createAiDebug, debugServiceState } from './ai-debug.js';
 import { createTelemetry } from './telemetry.js';
 import { pdfConvertAvailable, pdfOcrAvailable } from './pdf-convert.js';
+import { pdfPptxEngines } from './pdf-pptx.js';   // [hwpx-cowork] 2026-12-29 PDF → PPTX
 import { attachmentBody, UPLOAD_TIMEOUT_MS, attachMaxBytes } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정] — 재시작 없이)·받기 예산
 import { startHangulProbe } from './format-check-hangul.js';   // [hwpx-cowork] 2026-12-10 서식 점검의 한/글 대조 — 한/글이 있는지 시작 때 뒤에서 잰다
 
@@ -283,7 +284,7 @@ app.get('/api/config', (req, res) => {
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
-    features: { toolProgress: 1 /* 2026-12-28 오래 걸리는 MCP 도구의 진행 알림 — server/tool-progress.js. 받는 쪽이 고정 시간 대신 알림을 보고 기다린다 */, motionThemes: true, aiSessions: 1 /* 2026-12-23 이어지는 AI 대화·작업 폴더 — server/ai-sessions.js */, requestFacts: 1 /* 2026-12-22 요청의 자료 고르기·채울 곳 — server/fill-places.js */, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */, formatBundle: 1 /* [hwpx-cowork] 2026-12-20 '서식묶음'(기관 서식) 이름·표준서식 지정·서식묶음으로 새 문서 — 웹이 새 UI 를 켤지 고른다 */, ...(service.agencyEval?.available ? { skillEval: true /* 2026-12-19 L6 엔진 평가 — /api/skills/:id/evaluation */ } : {}) } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), ...(pdfOcrAvailable() ? { pdfOcr: 'paddle' /* 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기'(머리글 x-pdf-ocr: 1) — server/pdf-convert.js */ } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true, adminHealth: true /* 2026-12-21 관리자 [상태] 탭 — GET /api/admin/health */ },
+    features: { toolProgress: 1 /* 2026-12-28 오래 걸리는 MCP 도구의 진행 알림 — server/tool-progress.js. 받는 쪽이 고정 시간 대신 알림을 보고 기다린다 */, motionThemes: true, aiSessions: 1 /* 2026-12-23 이어지는 AI 대화·작업 폴더 — server/ai-sessions.js */, requestFacts: 1 /* 2026-12-22 요청의 자료 고르기·채울 곳 — server/fill-places.js */, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */, formatBundle: 1 /* [hwpx-cowork] 2026-12-20 '서식묶음'(기관 서식) 이름·표준서식 지정·서식묶음으로 새 문서 — 웹이 새 UI 를 켤지 고른다 */, ...(service.agencyEval?.available ? { skillEval: true /* 2026-12-19 L6 엔진 평가 — /api/skills/:id/evaluation */ } : {}) } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), ...(pdfOcrAvailable() ? { pdfOcr: 'paddle' /* 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기'(머리글 x-pdf-ocr: 1) — server/pdf-convert.js */ } : {}), ...(service.office?.enabled && pdfPptxEngines().length ? { pdfPptx: pdfPptxEngines() /* 2026-12-29 PDF → PPTX 로 바꿔 열기(쓸 수 있는 길 genoffice·pdf2) — POST /api/office x-convert: pptx, server/pdf-pptx.js */ } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true, adminHealth: true /* 2026-12-21 관리자 [상태] 탭 — GET /api/admin/health */ },
     // 브라우저 로그인 세션 만료 설정(2026-12-06): 공용·함께 쓰기 서버만 활성화(혼자 쓰기 제외), 최대 120분(2시간)
     browserSession: { enabled: browserSessionEnabled(cfg), ttlMinutes: cfg.accounts?.browserSession?.ttlMinutes ?? BROWSER_SESSION_TTL_RANGE[1], maxTtlMinutes: BROWSER_SESSION_TTL_RANGE[1] },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
@@ -656,7 +657,7 @@ server.on('error', (e) => {
 // 예시 문서(2026-12-02 — server/example-docs.js, config.examples.seed: 개인용 앱의 첫 설정): 문서함이 처음 열리기 전에 한 번만 넣는다.
 // 알림 글은 listen 뒤에 찍는다 — 빈 포트로 띄운 서버의 stdout 첫 줄은 'LISTENING <port>' 여야 한다(시험 받침·실행기)
 let exampleSeed = null;
-try { exampleSeed = await seedExampleDocs({ service, config: cfg }); }
+try { exampleSeed = await seedExampleDocs({ service, config: cfg, kinds: 'hwpx' }); }
 catch (e) { exampleSeed = { seeded: [], errors: [e.message] }; }
 // [hwpx-cowork] 2026-12-22 문서 정보(meta.json)를 접속 받기 전에 한 번 읽어 둔다 — 첫 목록·첫 AI 훑기가 메인을 멈추지 않게(문서 715건 0.4~0.7초)
 try { store.peekList(); } catch (e) { console.error('[저장소] 미리 읽기:', e.message); }
@@ -703,6 +704,11 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
   if (exampleSeed?.seeded?.length) console.log(`  예시 문서: ${exampleSeed.seeded.map((x) => x.exampleId).join(', ')} 을(를) 개인 문서함에 넣었습니다`);
   if (exampleSeed?.retired?.length) console.log(`  앞 판 예시 문서: ${exampleSeed.retired.map((x) => x.exampleId).join(', ')} 을(를) 문서함에서 빼 ${exampleSeed.retired[0].to.split('/')[0]}/ 로 옮겼습니다(지우지 않음)`);
   for (const message of exampleSeed?.errors || []) console.error(`  예시 문서를 넣지 못했습니다: ${message}`);
+  // [hwpx-cowork] 2026-12-29 PPTX 예시(server/examples/<id> 의 kind:'pptx')는 GenOffice 를 띄워야 해서 접속을 받은 뒤에 넣는다 — 첫 화면을 기다리게 하지 않는다
+  if (exampleSeed) seedExampleDocs({ service, config: cfg, kinds: 'office' }).then((r) => {
+    if (r?.seeded?.length) console.log(`  예시 문서: ${r.seeded.map((x) => x.exampleId).join(', ')} 을(를) 개인 문서함에 넣었습니다`);
+    for (const message of r?.errors || []) console.error(`  예시 문서를 넣지 못했습니다: ${message}`);
+  }).catch((e) => console.error('  예시 문서를 넣지 못했습니다:', e.message));
   // 이전 manuals.seed 설정과의 호환. 설명서는 이제 튜토리얼 메뉴에서 시작하므로 미리 배포하지 않는다.
   seedManualsOnce({ cfg, root, port: cfg.port, log: (m) => console.log(`  사용 설명서: ${m}`) })
     .catch((e) => console.error(`  사용 설명서를 넣지 못했습니다: ${e.message}`));

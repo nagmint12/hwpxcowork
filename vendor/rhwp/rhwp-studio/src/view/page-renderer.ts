@@ -1148,7 +1148,7 @@ export class PageRenderer {
       const wrapper = JSON.parse(json);
       const root = wrapper?.root;
       if (root) {
-        collectLayerPlaneSummary(root, summary, null, { opaqueFlowFills: [] });
+        collectLayerPlaneSummary(root, summary, null, { opaqueFlowFills: [], drawn: [] });
         summary.flowStaticCount = summary.flowImageCount + summary.flowRawSvgCount;
         summary.signature = `tree:${summary.hasBehind ? 1 : 0}:${summary.hasFront ? 1 : 0}:${summary.imageCount}:${summary.rawSvgCount}:${summary.flowImageCount}:${summary.flowRawSvgCount}:${summary.flowStaticOccluded ? 1 : 0}:${summary.pageBackgroundCss ?? ''}:${summary.pageBackgroundComplex ? 1 : 0}:${summary.flowImageClipped ?? 0}`;
       }
@@ -1561,6 +1561,8 @@ function finiteCount(value: unknown): number {
  */
 interface FlowOcclusionScan {
   opaqueFlowFills: Array<{ x: number; y: number; width: number; height: number }>;
+  // [hwpx-cowork] 2026-12-29 앞서 그린 흐름 층의 글·선·도형 — 머리말의 떠 있는 그림이 그 위에 놓이면 나누지 않는다(Rust drawn 과 같은 규칙)
+  drawn: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
 function opaqueFlowFillBbox(op: any): FlowOcclusionScan['opaqueFlowFills'][number] | null {
@@ -1618,12 +1620,15 @@ function collectLayerPlaneSummary(
       }
       if (plane === 'flow') {
         if (op.type === 'image' || op.type === 'rawSvg') {
-          if (scan.opaqueFlowFills.some((fill) => bboxIntersects(fill, op.bbox))) {
+          const floatsInRegion = op.type === 'image' && (op.wrap === 'behindText' || op.wrap === 'inFrontOfText');
+          if (scan.opaqueFlowFills.some((fill) => bboxIntersects(fill, op.bbox)) ||
+            (floatsInRegion && scan.drawn.some((prior) => bboxIntersects(prior, op.bbox)))) {
             summary.flowStaticOccluded = true;
           }
         } else {
           const fill = opaqueFlowFillBbox(op);
           if (fill) scan.opaqueFlowFills.push(fill);
+          if (op.bbox && typeof op.bbox.x === 'number' && typeof op.bbox.width === 'number') scan.drawn.push(op.bbox);
         }
       }
       if (plane === 'behindText') {

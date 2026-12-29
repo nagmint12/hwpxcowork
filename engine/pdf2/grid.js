@@ -113,10 +113,13 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
   const cellOf = Array.from({ length: R }, () => new Array(C).fill(-1));
   const cells = [];
   const same = (r, c, r2, c2) => owner[r][c] === owner[r2][c2];
+  // [hwpx-cowork] 2026-12-29 위·아래 선이 같은 자리에서 함께 끊기면(한쪽은 둘 다 있고 한쪽은 둘 다 없다) 그곳이 칸 경계다 — 배지와 제목 사이 틈('참고2 | 틈 | 제목')을 제목 칸에 합치면
+  //   '변 전체에 선이 있을 때만 테두리' 조건에 걸려 제목의 위·아래 선이 사라졌다(시험 문서 25~30쪽). 글이 그 자리를 가로지르면 나누지 않는다
+  const brk = (r, x) => { const on = c => [!!hEdge[r][c], !!hEdge[r + 1][c]], [a, b] = on(x - 1), [p, q] = on(x); return a === b && p === q && a !== p && !texts.some(t => t.x0 < xs[x] - 60 && t.x1 > xs[x] + 60 && t.y > ys[r] && t.y - 0.7 * t.size < ys[r + 1]); };
   for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
     if (cellOf[r][c] >= 0) continue;
     let c1 = c + 1;
-    while (c1 < C && cellOf[r][c1] < 0 && same(r, c, r, c1) && !vEdge[r][c1] && !softV[r][c1]) c1++;
+    while (c1 < C && cellOf[r][c1] < 0 && same(r, c, r, c1) && !vEdge[r][c1] && !softV[r][c1] && !brk(r, c1)) c1++;
     let r1 = r + 1;
     grow: while (r1 < R) {
       for (let k = c; k < c1; k++) {

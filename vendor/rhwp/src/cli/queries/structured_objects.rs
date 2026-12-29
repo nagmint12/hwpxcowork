@@ -123,7 +123,7 @@ pub(crate) fn header_footer(args: &[String]) -> i32 {
     let mut file_path: Option<&str> = None;
     let mut is_header: Option<bool> = None;
     let mut section: usize = 0;
-    let mut apply_to: u8 = 0;
+    let mut apply_to: u32 = 0;
     let mut json_mode = false;
     let mut i = 0;
     while i < args.len() {
@@ -156,7 +156,7 @@ pub(crate) fn header_footer(args: &[String]) -> i32 {
                         }
                     }
                 } else {
-                    match v.parse::<u8>() {
+                    match v.parse::<u32>() {
                         Ok(n) if n <= 2 => apply_to = n,
                         _ => {
                             eprintln!(

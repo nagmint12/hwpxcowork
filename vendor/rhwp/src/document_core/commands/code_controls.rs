@@ -569,7 +569,8 @@ impl DocumentCore {
 // 조판 부호 보기를 켜면 캐럿이 틈 안 모든 자리에 서고, 끄면 숨은 부호 앞에는 서지 않는다(n 이거나 뒤 부호가 늘 보이는 부호인 자리).
 
 /// 틈 부호 하나의 JSON
-fn gap_code_json(para: &Paragraph, g: &crate::model::code_gaps::GapCode) -> String {
+/// `target` = 그 control 의 머리말/꼬리말 편집 대상(`header_footer_target_at`) — 같은 종류가 여럿이면 첫째가 아니라 바로 그것
+fn gap_code_json(para: &Paragraph, g: &crate::model::code_gaps::GapCode, target: impl Fn(usize) -> Option<(bool, u32)>) -> String {
     use crate::document_core::helpers::json_escape;
     use crate::model::code_gaps::GapCodeItem;
     let ci = g.item.control_idx();
@@ -587,24 +588,14 @@ fn gap_code_json(para: &Paragraph, g: &crate::model::code_gaps::GapCode) -> Stri
         if let Some(t) = object_type(ctrl) {
             out.push_str(&format!(",\"objectType\":\"{}\",\"inline\":false", t));
         }
-        if let Control::Header(h) = ctrl {
-            out.push_str(&format!(",\"isHeader\":true,\"applyTo\":{}", apply_code(h.apply_to)));
-        }
-        if let Control::Footer(f) = ctrl {
-            out.push_str(&format!(",\"isHeader\":false,\"applyTo\":{}", apply_code(f.apply_to)));
+        if let Control::Header(_) | Control::Footer(_) = ctrl {
+            if let Some((is_header, apply_to)) = target(ci) {
+                out.push_str(&format!(",\"isHeader\":{is_header},\"applyTo\":{apply_to}"));
+            }
         }
     }
     out.push('}');
     out
-}
-
-fn apply_code(a: crate::model::header_footer::HeaderFooterApply) -> u8 {
-    use crate::model::header_footer::HeaderFooterApply;
-    match a {
-        HeaderFooterApply::Both => 0,
-        HeaderFooterApply::Even => 1,
-        HeaderFooterApply::Odd => 2,
-    }
 }
 
 impl DocumentCore {
@@ -626,7 +617,7 @@ impl DocumentCore {
         let t = CodeTarget::from_json(json)?;
         let logical = json_usize(json, "charOffset")?;
         let para = self.code_target_para(&t)?;
-        let codes: Vec<String> = para.gap_codes_at(logical).iter().map(|g| gap_code_json(para, g)).collect();
+        let codes: Vec<String> = para.gap_codes_at(logical).iter().map(|g| gap_code_json(para, g, |ci| self.header_footer_target_at(t.sec, t.para, ci).filter(|_| t.path.is_empty()))).collect();
         Ok(format!(
             "{{\"logical\":{},\"len\":{},\"codes\":[{}],\"numbered\":{},\"codesView\":{}}}",
             logical,
@@ -639,7 +630,7 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 2026-12-15 읽기 전용 필드(`FieldType::hangul_read_only` — 문서 정보·날짜 코드·문서 날짜·파일 경로) 안·옆 편집, 그리고 표지 옆
     /// 지우기로 풀리는 다른 필드(`hangul_unwraps_at_marker` — 하이퍼링크·상호 참조·계산식·책갈피·사용자 정보·메일 머지·개인 정보) — 한/글 2022
-    /// 실측(숨은 한/글 HAction, 조판 부호 보기 켬·끔 같음, `artifacts/caret-codes-20261215/save-cmp/out/h-all.json` p12, `out/h-fields.json` p33~p41): 필드 안에서 글자 넣기·Tab·Enter·글자 지우기는 아무 일도 하지 않고,
+    /// 실측(숨은 한/글 HAction, 조판 부호 보기 켬·끔 같음): 필드 안에서 글자 넣기·Tab·Enter·글자 지우기는 아무 일도 하지 않고,
     /// 시작 표지 바로 뒤 Backspace·바로 앞 Delete, 끝 표지 바로 뒤 Backspace·바로 앞 Delete 는 필드를 풀어 글만 남긴다.
     /// 입력 `{sec,para,cellPath?,charOffset(논리),gap?(틈 자리, 없으면 틈 끝),direction: insert|backward|forward}`
     /// → `{"act":"none"}` | `{"act":"block"}` | `{"act":"unwrap","codeIndex":n,"label":"…","caret":{"charOffset","gap"}}`
@@ -696,7 +687,7 @@ impl DocumentCore {
     }
 
     /// [hwpx-cowork] 2026-12-15 캐럿이 설 수 없는 필드(상호 참조·개인 정보) 안인가 — 한/글 2022 실측(숨은 한/글, 조판 부호 보기 켬·끔 같음,
-    /// `artifacts/caret-codes-20261215/save-cmp/out/h-sel2.json` codes_hangul_fields p27·p45): 두 필드는 캐럿 멈출 자리가 [시작] 앞과 [끝] 뒤뿐이다
+    /// 한/글 2022): 두 필드는 캐럿 멈출 자리가 [시작] 앞과 [끝] 뒤뿐이다
     /// (가나[상호 참조 시작]마바[상호 참조 끝]다라 → 0·1·2·끝 뒤·…, 하이퍼링크·계산식 등 다른 필드는 안 글 사이에도 선다).
     /// 입력 `{"sec","para","cellPath"?,"charOffset","gap"?}` → `{"inside":false}` | `{"inside":true,"before":{"charOffset","gap"},
     /// "after":{"charOffset","gap"}}` — before = [시작] 바로 앞, after = [끝] 바로 뒤(gap -1 = 틈 끝).
@@ -823,7 +814,7 @@ impl DocumentCore {
                 h, logical, caret_gap
             );
             out.push(',');
-            let body = gap_code_json(para, g);
+            let body = gap_code_json(para, g, |ci| self.header_footer_target_at(t.sec, t.para, ci).filter(|_| t.path.is_empty()));
             out.push_str(&body[1..body.len() - 1]);
             if g.kind == "memo" {
                 out.push_str(&format!(
@@ -924,7 +915,7 @@ impl DocumentCore {
         }
         // [hwpx-cowork] 2026-12-15 빈 누름틀 안(시작·끝 표지 사이)은 [끝] 앞이 아니라 [시작] 바로 뒤 — 두 표지 사이에 안내문이
         // 그려지고, 친 글은 안내문 자리(누름틀 머리)에 놓인다. 한/글 2022 조판 부호 보기 캐럿 자리 실측(누름틀 안 첫 자리 = [누름틀
-        // 시작] 표지 바로 뒤, `artifacts/codes-audit-20261202/3-hangul-reference.md`)과 같다.
+        // 시작] 표지 바로 뒤)과 같다.
         let inside_empty = para.is_some_and(|p| p.gap_is_inside_empty_field(logical, gap));
         let page = crate::document_core::helpers::json_u32(&base, "pageIndex").unwrap_or(0);
         fn find(node: &RenderNode, sec: usize, para: usize, logical: usize, gap: usize, right: bool) -> Option<(f64, f64, f64)> {

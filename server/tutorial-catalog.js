@@ -106,6 +106,17 @@ export function agencySkillCatalog(root) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-29 튜토리얼 「PPT 기관 서식 기능」의 연습 문서(사용자 지시): 빈 PowerPoint 문서 = 앱에 실리는 예시 묶음 server/examples/tutorial-agency-pptx 의
+ * base.pptx. 연습 문서는 office 저장소에 생기고(kind 'pptx' — server/tutorial-office.js) 요청은 늘 그 묶음의 예시 답변으로 끝난다(P1 학습, P2 작성).
+ * 기관 서식이나 office 문서가 꺼진 서버(웹판 등)는 항목을 내지 않는다(메뉴에서 빠진다)
+ */
+export function agencyPptxCatalog(root, { office = false } = {}) {
+  const file = path.join(root, 'server', 'examples', 'tutorial-agency-pptx', 'base.pptx');
+  if (!office || !agencySkillOn() || !fs.existsSync(file)) return [];
+  return [{ id: 'agency-pptx', kind: 'pptx', title: 'PPT 기관 서식 기능', description: '발표자료 하나를 기관 서식 skill 로 배우고, 그 서식으로 새 발표자료를 만들어 반영하는 흐름을 봅니다.', file, guided: true, source: 'agency-pptx', ownAi: true }];
+}
+
+/**
  * 튜토리얼 「예시 문서 작성」의 연습 문서(2026-12-15 사용자 지시): 빈 표준서식 문서(tutorial/예시 문서 작성.hwpx — 예시 답변을 만든 때의
  * server/templates/blank.hwpx 사본, 답의 첫 문단 서식 지문이 이 틀에 맞는다). 요청은 늘 예시 답변(tutorial/example-doc-answers.json)으로 — ownAi
  */

@@ -4904,6 +4904,16 @@ export class WasmBridge {
     return JSON.parse((this.doc as any).getHeaderFooterEditTarget(pageNum, isHeader));
   }
 
+  /** [hwpx-cowork] 2026-12-29 HF 정의를 고칠 쪽 — sourcePage 에 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽. */
+  getHeaderFooterEditPage(sectionIdx: number, isHeader: boolean, applyTo: number, sourcePage: number): number {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    const doc = this.doc as unknown as {
+      getHeaderFooterEditPage?: (sectionIdx: number, isHeader: boolean, applyTo: number, sourcePage: number) => string;
+    };
+    if (typeof doc.getHeaderFooterEditPage !== 'function') return this.getHeaderFooterPreviewPage(sectionIdx);
+    return JSON.parse(doc.getHeaderFooterEditPage(sectionIdx, isHeader, applyTo, sourcePage)).pageIndex;
+  }
+
   /** HF 정의의 대표 편집 페이지. 구버전 WASM은 PageInfo를 훑어 같은 답으로 폴백한다. */
   getHeaderFooterPreviewPage(sectionIdx: number): number {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');

@@ -30,6 +30,8 @@ const styleShortcuts: [ShortcutDef, string][] = Array.from({ length: STYLE_SHORT
   const digit = String((i + 1) % 10);
   return [{ key: digit, code: `Digit${digit}`, ctrl: true }, styleShortcutCommandId(i + 1)];
 });
+/** [hwpx-cowork] 2026-12-29 한/글 2022 의 둘째 글쇠 Ctrl+Alt+1~0(StyleShortcut1~10) — 브라우저가 Ctrl+숫자를 탭 전환에 쓰는 자리의 대안 */
+const styleAltShortcuts: [ShortcutDef, string][] = styleShortcuts.map(([def, id]) => [{ ...def, alt: true }, id]);
 
 /** 기본 단축키 → 커맨드 ID 매핑 */
 export const defaultShortcuts: [ShortcutDef, string][] = [
@@ -98,6 +100,7 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   // [hwpx-cowork] 편집 칸 안에서는 브라우저 탭 전환(Ctrl+1~9)보다 먼저 먹는다. 편집 칸 밖은 브라우저 몫.
   // Ctrl+0 은 편집 칸 밖에서만 종전 100% 배율(main.ts 전역 경로). 편집 칸 안의 100% 는 Ctrl+G,Q.
   ...styleShortcuts,
+  ...styleAltShortcuts,
 
   // 쪽
   [{ key: 'f7' }, 'file:page-setup'],
@@ -105,6 +108,9 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   // [hwpx-cowork] 한/글 2022: Ctrl+Num - = 한 수준 증가, Ctrl+Num + = 한 수준 감소 — 숫자판 키(code)로만, 줌(Ctrl+-/=)보다 먼저
   [{ key: 'numpadsubtract', code: 'NumpadSubtract', ctrl: true }, 'format:level-increase'],
   [{ key: 'numpadadd', code: 'NumpadAdd', ctrl: true }, 'format:level-decrease'],
+  // [hwpx-cowork] 2026-12-29 한/글 2022 ToggleParaNumber(Ctrl+Shift+Insert)·ToggleBullet(Ctrl+Shift+Delete) — 명령은 있었으나 글쇠가 없었다
+  [{ key: 'insert', code: 'Insert', ctrl: true, shift: true }, 'format:toggle-numbering'],
+  [{ key: 'delete', code: 'Delete', ctrl: true, shift: true }, 'format:toggle-bullet'],
   // [hwpx-cowork] 한/글 2022: Ctrl+Insert = 개요 적용/해제(ToggleOutlineNumber)
   [{ key: 'insert', code: 'Insert', ctrl: true }, 'format:outline-toggle'],
 
@@ -134,12 +140,14 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   // 입력
   // [hwpx-cowork] IME 조합 중에는 key 가 'Process' 라 물리 F10 코드로도 찾는다(문자표 전역 키 — symbols-shortcut.ts).
   [{ key: 'f10', code: 'F10', alt: true }, 'insert:symbols'],
+  [{ key: 'f10', code: 'F10', ctrl: true }, 'insert:symbols'], // [hwpx-cowork] 2026-12-29 한/글 2022 InsertSymbolDlg = Ctrl+F10
   // [hwpx-cowork] 한/글 2022 글자 바꾸기: F9 한자로 바꾸기 · Alt+F9 한글로 바꾸기
   [{ key: 'f9' }, 'edit:convert-hanja'],
   [{ key: 'f9', alt: true }, 'edit:convert-to-hangul'],
 
   // 쪽
   [{ key: 'enter', ctrl: true }, 'page:break'],
+  [{ key: 'j', code: 'KeyJ', ctrl: true }, 'page:break'], // [hwpx-cowork] 2026-12-29 한/글 2022 InsertBreakPage 의 둘째 글쇠 Ctrl+J
   [{ key: 'enter', ctrl: true, shift: true }, 'page:column-break'],
   // [hwpx-cowork] 한/글 2022: Ctrl+Alt+Enter = 다단 설정 나누기(InsertColDefBreak), Alt+Shift+Enter = 구역 나누기(BreakSection)
   [{ key: 'enter', ctrl: true, alt: true }, 'page:coldef-break'],

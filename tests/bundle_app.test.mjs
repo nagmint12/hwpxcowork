@@ -183,3 +183,12 @@ test('섞기가 정의보다 앞서는 묶음은 멈춘다', { skip }, () => {
     assert.deepEqual(tree(top), before);
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
 });
+
+test('서버·엔진이 node_modules 의 꾸러미가 있는지 보는 자리는 묶은 앱에도 남는 꾸러미만 본다', () => {
+  // 2026-12-30: server/pdf-pptx.js 가 묶여서 지워지는 jszip 을 보고 있어, 묶은 Windows 앱에서만 PDF → PPTX 가 '준비되지 않음'이 됐다
+  const kept = [...fs.readFileSync(script, 'utf8').match(/KEEP_PACKAGES = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const files = ['server', 'server/routes', 'server/mcp2', 'engine', 'engine/pdf2'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`));
+  const seen = files.flatMap((f) => [...fs.readFileSync(path.join(root, f), 'utf8').matchAll(/(?:existsSync\(path\.join\([^()]*|\bhas\()'node_modules', '([^']+)'/g)].map((m) => [f, m[1]]));
+  assert.ok(seen.some(([f]) => f === 'server/pdf-pptx.js') && seen.some(([f]) => f === 'server/pdf-convert.js'), '보는 자리를 찾지 못함 — 정규식을 고친다');
+  assert.deepEqual(seen.filter(([, p]) => !kept.includes(p)), []);
+});

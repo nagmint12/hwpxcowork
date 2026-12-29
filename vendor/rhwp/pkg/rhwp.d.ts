@@ -1341,6 +1341,10 @@ export class HwpDocument {
      */
     getHeaderFooter(section_idx: number, is_header: boolean, apply_to: number): string;
     /**
+     * [hwpx-cowork] 2026-12-29 머리말/꼬리말 정의를 고칠 쪽 — 지금 쪽에 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽.
+     */
+    getHeaderFooterEditPage(section_idx: number, is_header: boolean, apply_to: number, source_page: number): string;
+    /**
      * 이 쪽에서 머리말/꼬리말을 편집할 때 대상이 되는 (구역, applyTo) 를 반환한다.
      *
      * 좌표 없이 쪽만으로 묻는 경로(툴바 `머리말`/`꼬리말`)용 — 히트테스트와 같은 답을 쓴다.
@@ -4029,6 +4033,7 @@ export interface InitOutput {
     readonly hwpdocument_getFormValue: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_getFormatBrushInfo: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_getHeaderFooter: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly hwpdocument_getHeaderFooterEditPage: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly hwpdocument_getHeaderFooterEditTarget: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_getHeaderFooterList: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_getHeaderFooterParaInfo: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

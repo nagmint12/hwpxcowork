@@ -142,7 +142,7 @@ test('원본 문서가 없어도 모든 원본 선택지와 사용 가능 여부
       store: { list: () => [], listSessions: () => [] }, tutorialAiStatus: () => ({}),
     } });
     const snapshot = tutorial.definition({ name: '관리자', role: 'admin' });
-    assert.deepEqual(snapshot.sources.map(source => source.id), ['report', 'overview', 'clipboard', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'agency-skill', 'admin']);
+    assert.deepEqual(snapshot.sources.map(source => source.id), ['report', 'overview', 'clipboard', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'agency-skill', 'agency-pptx', 'admin']);
     assert.ok(snapshot.sources.every(source => source.available === false && source.title && !('file' in source) && !('attachments' in source)));
     assert.deepEqual(tutorial.status({ name: '연습자', role: 'editor' }).items, []);
     assert.equal(tutorial.introFor({ name: '연습자', role: 'editor' }), false);
@@ -157,8 +157,8 @@ test('관리자 참고에 안내를 붙이면 실행 코스가 되고 기존 제
   try {
     const initial = await read(srv);
     assert.equal(initial.definition.courses.find(course => course.id === 'report').title, '기존 서버 보고서 제목');
-    // 「기관 서식 기능」 원본은 기관 서식 기능이 켜진 서버에만 있다(이 시험 서버는 꺼짐 — server/tutorial-catalog.js agencySkillCatalog)
-    assert.ok(initial.sources.every(source => source.available === (source.id !== 'agency-skill')));
+    // 「기관 서식 기능」·「PPT 기관 서식 기능」 원본은 기관 서식(·office 문서) 기능이 켜진 서버에만 있다(이 시험 서버는 꺼짐 — server/tutorial-catalog.js agencySkillCatalog·agencyPptxCatalog)
+    assert.ok(initial.sources.every(source => source.available === !['agency-skill', 'agency-pptx'].includes(source.id)));
     const definition = initial.definition;
     definition.courses.find(course => course.id === 'report').title = '구성 편집에서 정한 제목';
     definition.courses.find(course => course.id === 'admin').modules.push({ key: 'extra-guide', moduleId: 'guide', title: '확인할 내용', text: '참고 문서를 읽은 뒤 확인하세요.' });

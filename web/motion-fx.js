@@ -63,6 +63,10 @@ function hookTop() {
 }
 const hookedDocs = new WeakSet();
 
+/** PPT 문서의 반영 모션(web/motion-office.js)이 같은 출발점·바깥 층을 쓴다 */
+export { hookTop, topLayer };
+export const pointerOrigin = () => (lastPointer && performance.now() - lastPointer.t < 6000 ? lastPointer : null);
+
 function topLayer() {
   if (!document.getElementById('cowork-fx-top-style')) { const st = document.createElement('style'); st.id = 'cowork-fx-top-style'; st.textContent = TOP_CSS; document.head.append(st); }
   let l = document.getElementById('cowork-fx-fly');

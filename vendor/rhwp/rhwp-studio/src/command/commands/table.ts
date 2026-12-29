@@ -772,6 +772,7 @@ function h2022TableCommands(): CommandDef[] {
     {
       id: 'table:auto-fill',
       label: '자동 채우기',
+      shortcutLabel: 'A',
       canExecute: (ctx) => ctx.inCellSelectionMode,
       execute(services) { autoFillBlock(services); },
     },

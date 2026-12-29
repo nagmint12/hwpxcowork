@@ -6677,6 +6677,32 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-29 머리말/꼬리말 정의를 고칠 쪽 — 지금 쪽에 보이면 그 쪽, 아니면 그 정의가 시작되는 쪽.
+     * @param {number} section_idx
+     * @param {boolean} is_header
+     * @param {number} apply_to
+     * @param {number} source_page
+     * @returns {string}
+     */
+    getHeaderFooterEditPage(section_idx, is_header, apply_to, source_page) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.hwpdocument_getHeaderFooterEditPage(this.__wbg_ptr, section_idx, is_header, apply_to, source_page);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * 이 쪽에서 머리말/꼬리말을 편집할 때 대상이 되는 (구역, applyTo) 를 반환한다.
      *
      * 좌표 없이 쪽만으로 묻는 경로(툴바 `머리말`/`꼬리말`)용 — 히트테스트와 같은 답을 쓴다.
