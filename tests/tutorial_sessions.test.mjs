@@ -22,10 +22,9 @@ test('튜토리얼 메뉴: 설명서 5종과 보고서, 로그인/목록 조회�
     const status = await A('/api/tutorial');
     // 2026-11-12: AI 작업 튜토리얼(ai-work 새 코스 포함)을 앞에, 한/글 편집 기능 소개는 뒤로
     // 이후 'AI 적용 방식과 반영 효과'(motion-themes — web/tutorial-definition.js) 코스가 ai-work 뒤에 더해졌다
-    assert.deepEqual(status.items.map(i => i.id), ['report', 'ai-work', 'motion-themes', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'overview', 'clipboard', 'admin']);
+    assert.deepEqual(status.items.map(i => i.id), ['report', 'ai-work', 'motion-themes', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'pdf-convert', 'overview', 'clipboard']);
     assert.deepEqual(status.items.map(i => i.number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert.deepEqual(status.items.map(i => i.guided), [true, true, true, true, true, true, true, true, true, false]);
-    assert.equal(status.items[9].reference, true);
+    assert.deepEqual(status.items.map(i => i.guided), [true, true, true, true, true, true, true, true, true, true]);
     assert.ok(!JSON.stringify(status.items).includes('따라하기'));
     assert.ok(status.items.every(i => !i.file));
     assert.deepEqual(fs.readdirSync(path.join(srv.dataDir, 'docs')), []);
@@ -38,7 +37,7 @@ test('튜토리얼 메뉴: 설명서 5종과 보고서, 로그인/목록 조회�
       assert.equal(info.canConfigure, false);
       if (item.id === 'ai-connect') {
         const content=(await A(`/api/docs/${session.docId}/paragraphs`)).map(p=>p.text).join('\n');
-        assert.ok(content.includes('사용자 가이드') && content.includes('API 키 생성'));
+        assert.ok(content.includes('사용자 가이드') && content.includes('추가하고 켜기') && !content.includes('config.toml'));
         const current=fs.readFileSync(path.join(srv.dataDir,'tutorial-sessions/docs',session.docId,'current.hwpx'));
         assert.equal(current.readUInt16LE(8),0,'연습 사본도 HWPX mimetype 무압축을 유지');
       }

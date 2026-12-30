@@ -24,8 +24,9 @@ import { installLibraryRoutes } from '../../../server/routes/library.js';
 import { installCollabRoutes } from '../../../server/routes/collab.js';
 import { installDocumentRoutes } from '../../../server/routes/documents.js';
 import { KINDS, PRESETS } from '../../../server/memotext.js';
+import { pdfToPptx } from './pdf-pptx.js';
 import { installOffice } from 'office:routes';   // PPT — --with-office 로 지을 때만(build-worker.mjs)
-import { seedExampleDocs, seedIds, retireExampleDocs, exampleAvailable, EXAMPLES_DIR, SEED_MARK } from '../../../server/example-docs.js';
+import { seedExampleDocs, seedIds, retireExampleDocs, exampleAvailable, EXAMPLES_DIR, SEED_MARK, seedFormats } from '../../../server/example-docs.js';
 
 const scope = new URL(self.registration.scope);
 const user = { name: '내 문서', role: 'admin', token: 'browser' };
@@ -99,7 +100,7 @@ async function create() {
   // 2026-12-15 user request: the same tutorial menu as the Windows app (preset 'app' — report · AI report · agency format · AI connection · admin)
   // and the agency-format feature on, so the agency tutorial and its example document are available here too.
   const settings = { dataDir: '/personal', users: [user], ai: { enabled: false }, tutorial: { enabled: true, everyone: true, examples: true, introOnLogin: false, preset: 'app' }, changeRequests: { allowDirectApply: true },
-    examples: { seed: true, space: 'public' }, experiments: { agencySkill: true }, ...(WITH_OFFICE ? { office: { enabled: true } } : {}),
+    examples: { seed: true, space: 'public', formats: true }, experiments: { agencySkill: true }, ...(WITH_OFFICE ? { office: { enabled: true } } : {}),
     figures: { fontFiles: FONTS.slice(0, 2).map(fontFile) }, preview: { fontFiles: FONTS.map(fontFile) }, formatCheck: { hangul: false } };   // 2026-12-15: the two examples go to the shared library (the first one a visitor sees)
   putFile(seedRoot + '/config.json', JSON.stringify(settings));
   const config = loadConfig(seedRoot);
@@ -129,7 +130,8 @@ async function create() {
     if (retired.errors.length) console.warn('[pages] 앞 판 예시 문서', retired.errors);
     const before = readMark();
     // 2026-12-29 이 판에 없는 기능의 예시(PPTX — office 문서)는 세지 않는다: 세면 들어올 때마다 엔진을 미리 읽는다
-    if (seedIds(undefined, config).some(id => !before?.seeded?.[id] && exampleAvailable(EXAMPLES_DIR, id, service))) {
+    if (seedIds(undefined, config).some(id => !before?.seeded?.[id] && exampleAvailable(EXAMPLES_DIR, id, service))
+      || seedFormats().some(f => !before?.formats?.[f.id])) {   // 2026-12-30 기본 보고서 서식(seed.json formats)
       await prepareEngine();
       const seeded = await seedExampleDocs({ service, config });
       if (seeded?.errors?.length) console.warn('[pages] 예시 문서', seeded.errors);
@@ -149,7 +151,7 @@ async function create() {
       files.writeFileSync(markFile, JSON.stringify({ ...mark, publicExamples: true }, null, 1) + '\n');
     }
   } catch (error) { console.warn('[pages] 예시 문서를 넣지 못했습니다', error); }
-  const tutorial = createTutorial({ service, config });
+  const tutorial = createTutorial({ service, config, pdf: { hwpxOn: () => true, pptx: WITH_OFFICE ? pdfToPptx : null } });   // 2026-12-30 PDF tutorial (PPTX only when the site is built with PPT)
   const { app, dispatch } = createRouter(user);
   const pass = (_req, _res, next) => next();
   const ctx = { app, service, config, store, hub, tutorial, chat: service.chat, root: seedRoot, auth: pass, raw: null, rawAttachment: null, rawDocument: null, pkg: { name: 'hwpx-cowork', version: APP_VERSION },

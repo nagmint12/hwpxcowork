@@ -7,6 +7,7 @@ import { naturalAdvance } from './pptflow.js';
 import { resolveFont } from './fonts.js';
 import { toRgba } from './png.js';
 import { pathPolys } from './glyphtext.js';
+import { decide, maskOf, synthAdvance, twinOf } from './otfmatch.js';   // [hwpx-cowork] 2026-12-30 글자 그림의 글꼴 알아내기
 
 const latin1 = b => Buffer.from(b).toString('latin1');
 function pdfText(s) {
@@ -57,14 +58,16 @@ function inkOf(obj) {
   }
   if (x1 < 0 || A >= 250 * W * H) return null;                            // 투명 가림이 없는 보통 그림이면 글자 그림이 아니다
   const hx = v => Math.round(v / A).toString(16).padStart(2, '0').toUpperCase();
-  return { u0: x0 / W, v0: y0 / H, u1: (x1 + 1) / W, v1: (y1 + 1) / H, W, H, A: A / 255, P: P / 255 * 0.785, color: '#' + hx(r) + hx(g) + hx(b) };
+  // [hwpx-cowork] 2026-12-30 글자만의 가림(글꼴 알아내기) — 색 그림보다 가림이 큰 것(Word·PowerPoint 의 글자 그림은 단색이다)
+  const mask = () => maskOf(W, H, (x, y) => d[(y * W + x) * 4 + 3] > 127);
+  return { mask, u0: x0 / W, v0: y0 / H, u1: (x1 + 1) / W, v1: (y1 + 1) / H, W, H, A: A / 255, P: P / 255 * 0.785, color: '#' + hx(r) + hx(g) + hx(b) };
 }
 
 /**
  * 쪽 장면에 되살린 글자를 넣고 그 그림·윤곽을 뺀다. tags = Map(MCID → 원문), fonts = 글꼴 정보, docFont = 앞 쪽들에서 많이 쓴 글꼴 이름
  * 돌려줌 { spans, made, left }
  */
-export async function applyTagText(scene, tags, { fonts, getImage, docFont = null } = {}) {
+export async function applyTagText(scene, tags, { fonts, getImage, docFont = null, seenOtf, otfNames = false } = {}) {
   const stat = { spans: 0, made: 0, left: 0 }; if (!tags?.size) return stat;
   const live = new Set(scene.chars.filter(c => !c.space).map(c => c.mc)), by = new Map();
   for (const k of ['paths', 'images']) for (const o of scene[k]) { if (o.mc == null || live.has(o.mc) || !tags.get(o.mc)?.trim()) continue; if (!by.has(o.mc)) by.set(o.mc, { paths: [], images: [] }); by.get(o.mc)[k].push(o); }
@@ -79,7 +82,7 @@ export async function applyTagText(scene, tags, { fonts, getImage, docFont = nul
     if (g.images.length === 1 && !g.paths.length) {
       const im = g.images[0]; let ink = null; try { ink = inkOf(await getImage(im)); } catch { ink = null; } if (!ink) continue;
       const m = im.m, at = (u, v) => [m[0] * u + m[2] * (1 - v) + m[4], m[1] * u + m[3] * (1 - v) + m[5]], wu = Math.hypot(m[0], m[1]), hv = Math.hypot(m[2], m[3]); if (!wu || !hv) continue;
-      q = { o: at(ink.u0, ink.v1), dir: [m[0] / wu, m[1] / wu], down: [-m[2] / hv, -m[3] / hv], w: (ink.u1 - ink.u0) * wu, h: (ink.v1 - ink.v0) * hv, color: ink.color, stem: ink.P ? 2 * ink.A / ink.P * (wu / ink.W + hv / ink.H) / 2 : 0, z: im.z, clip: im.clip };
+      q = { ink, at, hv, o: at(ink.u0, ink.v1), dir: [m[0] / wu, m[1] / wu], down: [-m[2] / hv, -m[3] / hv], w: (ink.u1 - ink.u0) * wu, h: (ink.v1 - ink.v0) * hv, color: ink.color, stem: ink.P ? 2 * ink.A / ink.P * (wu / ink.W + hv / ink.H) / 2 : 0, z: im.z, clip: im.clip };
     } else if (g.paths.length && !g.images.length) {
       const fs = g.paths.filter(p => p.fill); if (!fs.length) continue;
       const b = { x0: Math.min(...fs.map(p => p.box.x0)), y0: Math.min(...fs.map(p => p.box.y0)), x1: Math.max(...fs.map(p => p.box.x1)), y1: Math.max(...fs.map(p => p.box.y1)) }; let A = 0, P = 0;
@@ -91,31 +94,48 @@ export async function applyTagText(scene, tags, { fonts, getImage, docFont = nul
     const cs = [...t], e = cs.filter(c => c !== ' ').map(ext), hi = Math.max(...e.map(v => v[1])), lo = Math.min(...e.map(v => v[0]));
     spans.push({ mc, g, t, cs, hi, lo, strong: cs.some(c => STRONG.test(c)), size: q.h / (hi - lo), ...q });
   }
+  // [hwpx-cowork] 2026-12-30 글자 그림(이름이 사라진 OTF)의 글꼴: 같은 크기의 그림을 모아 표의 글꼴과 견준다(otfmatch.js). 정하면 그 글꼴의 크기·기준선·폭으로 놓고, 못 정하면 아래 예전 길 그대로.
+  const pics = process.env.PDF2_OTF_MATCH === '0' ? [] : spans.filter(s => s.ink);
+  if (pics.length > 1) {
+    const dbg = process.env.PDF2_OTF_DEBUG ? m => console.error('글꼴', scene.index + 1, m) : null, got = decide(pics.map(s => ({ m: s.ink.mask(), t: s.t, hv: s.hv, line: s.at(0, 0)[0] * s.down[0] + s.at(0, 0)[1] * s.down[1] })), { debug: dbg, seen: seenOtf });
+    pics.forEach((s, i) => { s.otf = got[i]; s.hpx = s.ink.H; });
+    // 표에 없는 글자(→·※ 등)가 든 그림은 같은 줄의 옆 그림(같은 높이·같은 색)의 글꼴을 따른다
+    for (const s of pics) if (!s.otf && !got.known[pics.indexOf(s)]) { const n = pics.filter(q => q.otf && !q.otf.lent && q.hpx === s.hpx && Math.abs(q.hv - s.hv) < 6 && q.color === s.color && Math.abs(q.mc - s.mc) <= 6 && Math.abs((q.at(0, 0)[0] - s.at(0, 0)[0]) * s.down[0] + (q.at(0, 0)[1] - s.at(0, 0)[1]) * s.down[1]) < 0.3 * s.hv).sort((a, b) => Math.abs(a.mc - s.mc) - Math.abs(b.mc - s.mc))[0]; if (n) { const o = n.otf, sp = o.bold ? synthAdvance(o.face) : 0, more = Math.abs(o.gap - sp) > 0.012 ? o.gap : sp; let x = 0; s.otf = { ...o, lent: 1, pens: s.cs.flatMap(c => { const p = x; x += (c === ' ' ? o.face.space / 1000 : o.face.get(c)?.adv ?? (naturalAdvance(o.face.name, 0, c) ?? 900) / 1000) + more; return c === ' ' ? [] : [p]; }) }; } }
+    if (!otfNames) for (const s of pics) if (s.otf && !twinOf(s.otf.face)) s.otf = null;
+    for (const s of pics) if (s.otf) { const o = s.otf, f = o.face; s.size = o.size; s.strong = true; const w = otfNames ? { face: f.name, bold: f.bold } : twinOf(f); s.bold = o.bold || w.bold ? 1 : 0; s.fname = f.ps; s.pen0 = s.at(0, o.base / s.ink.H); if (!fonts.has(f.ps)) fonts.set(f.ps, { name: f.ps, bold: w.bold, italic: false, face: w.face }); stat.fonts ||= {}; const k = f.name + (o.bold ? ' 굵게' : '') + (o.slant ? ' 기울임' : ''); stat.fonts[k] = (stat.fonts[k] || 0) + 1; }
+  }
   const across = (a, b) => (b.o[0] - a.o[0]) * a.down[0] + (b.o[1] - a.o[1]) * a.down[1], along = (a, b) => (b.o[0] - a.o[0]) * a.dir[0] + (b.o[1] - a.o[1]) * a.dir[1];
   const sameDir = (a, b) => a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] > 0.99, strong = spans.filter(s => s.strong);
-  for (const s of spans) s.b = s.lo * s.size;                              // 잉크 아래 끝 ~ 기준선(아래가 +) — 한글은 기준선이 잉크 아래 끝보다 위
+  for (const s of spans) s.b = s.otf ? across(s, { o: s.pen0 }) : s.lo * s.size;                              // 잉크 아래 끝 ~ 기준선(아래가 +) — 한글은 기준선이 잉크 아래 끝보다 위
   // 글자·숫자가 없는 조각('-'·'·' 등)의 크기는 잉크로 알 수 없다 — 같은 줄의 이웃 조각을 따른다
   for (const s of spans) if (!s.strong) { const n = strong.filter(q => sameDir(q, s) && Math.abs(q.mc - s.mc) <= 6 && Math.abs(across(q, s)) < q.size).sort((a, b) => Math.abs(a.mc - s.mc) - Math.abs(b.mc - s.mc))[0]; if (n) { s.size = n.size; s.strong = true; s.b = n.b - across(n, s); } }
   // 같은 줄·같은 색의 이웃 조각은 크기를 하나로(잉크로 잰 값은 글자에 따라 ±3% 흔들린다): 글자가 많은 쪽의 값
   const groups = [];
-  for (const s of spans.filter(q => q.strong)) { const g = groups.findLast(v => { const p = v.at(-1); return sameDir(p, s) && p.color === s.color && Math.abs(p.size - s.size) < 0.09 * p.size && Math.abs(across(p, s) + s.b - p.b) < 0.12 * p.size && Math.abs(along(p, s)) < p.w + 6 * p.size; }); if (g) g.push(s); else groups.push([s]); }
+  for (const s of spans.filter(q => q.strong && !q.otf)) { const g = groups.findLast(v => { const p = v.at(-1); return sameDir(p, s) && p.color === s.color && Math.abs(p.size - s.size) < 0.09 * p.size && Math.abs(across(p, s) + s.b - p.b) < 0.12 * p.size && Math.abs(along(p, s)) < p.w + 6 * p.size; }); if (g) g.push(s); else groups.push([s]); }
   for (const g of groups) {
     const v = g.flatMap(s => s.cs.filter(c => STRONG.test(c)).map(c => [s.size, HAN.test(c) ? 2 : 1])).sort((a, b) => a[0] - b[0]), half = v.reduce((n, q) => n + q[1], 0) / 2;
     let n = 0, size = g[0].size; for (const [z, k] of v) { n += k; if (n >= half) { size = z; break; } }
     for (const s of g) s.size = Math.round(size / 25) * 25;
   }
   // 굵기: 획 굵기 ÷ 크기 — 작은 글자는 재는 값이 흔들려(8pt 숫자 0.07~0.09) 한 표 안에서 굵고 가는 숫자가 섞였다. 크기·색이 같은 조각들의 가운데값을 함께 보고, 그보다 뚜렷이 굵은 조각만 굵게
-  const looks = new Map(); for (const s of spans) if (s.strong) { const k = Math.round(s.size / 50) + s.color; if (!looks.has(k)) looks.set(k, []); looks.get(k).push(s.stem / s.size); }
-  for (const s of spans) if (s.strong) { const v = [...looks.get(Math.round(s.size / 50) + s.color)].sort((a, b) => a - b), m = v[v.length >> 1], own = s.stem / s.size; s.bold = m > 0.084 ? (own > 0.074 ? 1 : 0) : own > Math.max(0.098, 1.28 * m) ? 1 : 0; }
-  const nat = (s, c) => (naturalAdvance(face, s.bold, c) ?? (HAN.test(c) ? 900 : 560)) / 1000 * s.size, made = [], gone = new Set(); let prev = null, tob = 1e6 + (scene.index || 0) * 1e4;
+  const looks = new Map(); for (const s of spans) if (s.strong && !s.otf) { const k = Math.round(s.size / 50) + s.color; if (!looks.has(k)) looks.set(k, []); looks.get(k).push(s.stem / s.size); }
+  for (const s of spans) if (s.strong && !s.otf) { const v = [...looks.get(Math.round(s.size / 50) + s.color)].sort((a, b) => a - b), m = v[v.length >> 1], own = s.stem / s.size; s.bold = m > 0.084 ? (own > 0.074 ? 1 : 0) : own > Math.max(0.098, 1.28 * m) ? 1 : 0; }
+  const nat = (s, c) => { const g = s.otf && (c === ' ' ? { adv: s.otf.face.space / 1000 } : s.otf.face.get(c)); return g ? (g.adv + (s.otf.bold ? synthAdvance(s.otf.face) : 0)) * s.size : (naturalAdvance(s.otf ? s.otf.face.name : face, s.bold, c) ?? (HAN.test(c) ? 900 : 560)) / 1000 * s.size; }, made = [], gone = new Set(); let prev = null, tob = 1e6 + (scene.index || 0) * 1e4;
   for (const s of spans) {
     if (!s.strong || !(s.size >= 200 && s.size <= 30000)) { stat.left++; continue; }
     if (process.env.PDF2_TAG_DEBUG) console.error('태그', scene.index + 1, s.t, (s.size / 100).toFixed(2), 'stem', (s.stem / s.size).toFixed(3), s.bold, s.g.images.length ? '그림' : '윤곽');
+    if (s.otf?.pens) {   // [hwpx-cowork] 2026-12-30 글꼴을 알아낸 그림: 글자마다 잰 펜 자리
+      const o = s.pen0; let k = 0, x = 0; tob++;
+      const mk = (c, at, w, space = 0) => ({ c, x: o[0] + s.dir[0] * at, y: o[1] + s.dir[1] * at, w, size: s.size, font: s.fname, fontId: '', color: s.color, dir: s.dir, hscale: 100, cs: 0, tf: s.size, devx: 1, tob, told: 1, bold: s.bold, ...(s.otf.slant ? { italic: 1 } : {}), sw: 0, space, vertical: 0, z: s.z, clip: s.clip, outline: 1, tag: 1, mc: s.mc }), row = [];
+      for (const c of s.cs) { const w = nat(s, c); if (c !== ' ') x = s.otf.pens[k++] * s.size * s.otf.k; row.push(mk(c, x, w, c === ' ' ? 1 : 0)); x += w; }
+      if (prev && sameDir(prev.s, s) && Math.abs((o[0] - prev.o[0]) * s.down[0] + (o[1] - prev.o[1]) * s.down[1]) < 0.2 * s.size) { const p0 = row[0], gap = (p0.x - prev.end[0]) * s.dir[0] + (p0.y - prev.end[1]) * s.dir[1]; if (gap > (/^[.,)\]}!?:;%]/.test(s.cs[0]) ? 0.45 : 0.12) * s.size && gap < (prev.s.otf ? 0.8 : 1.5) * s.size) made.push({ ...mk(' ', 0, gap, 1), x: prev.end[0], y: prev.end[1], z: prev.s.z }); }
+      made.push(...row); prev = { s, o, end: [0, 1].map(i => o[i] + s.dir[i] * x) }; for (const p of s.g.images) gone.add(p); stat.spans++; stat.made += s.cs.length; continue;
+    }
     const n = s.cs.length, sum = s.cs.reduce((a, c) => a + nat(s, c), 0), want = s.w + (side(s.cs[0]) + side(s.cs.at(-1))) * s.size, d = n > 1 ? (want - sum) / (n - 1) : 0;
     if (n > 1 && (d < -0.35 * s.size || d > 0.8 * s.size)) { stat.left++; continue; }   // 폭이 글과 맞지 않는다(두 줄·다른 모양) — 예전 길로
     // 잉크 아래 끝 → 기준선, 잉크 왼쪽 끝 → 첫 글자의 펜 자리
     const o = [0, 1].map(i => s.o[i] + s.down[i] * s.b - s.dir[i] * side(s.cs[0]) * s.size); let x = 0; tob++;
-    const mk = (c, at, w, space = 0) => ({ c, x: o[0] + s.dir[0] * at, y: o[1] + s.dir[1] * at, w, size: s.size, font, fontId: '', color: s.color, dir: s.dir, hscale: 100, cs: 0, tf: s.size, devx: 1, tob, told: 1, bold: s.bold, sw: 0, space, vertical: 0, z: s.z, clip: s.clip, outline: 1, tag: 1, mc: s.mc });
+    const mk = (c, at, w, space = 0) => ({ c, x: o[0] + s.dir[0] * at, y: o[1] + s.dir[1] * at, w, size: s.size, font: s.fname || font, fontId: '', color: s.color, dir: s.dir, hscale: 100, cs: 0, tf: s.size, devx: 1, tob, told: 1, bold: s.bold, ...(s.otf?.slant ? { italic: 1 } : {}), sw: 0, space, vertical: 0, z: s.z, clip: s.clip, outline: 1, tag: 1, mc: s.mc });
     if (prev && sameDir(prev.s, s) && Math.abs((o[0] - prev.o[0]) * s.down[0] + (o[1] - prev.o[1]) * s.down[1]) < 0.2 * s.size) {   // 앞 조각과의 틈 = 빈칸
       const gap = (o[0] - prev.end[0]) * s.dir[0] + (o[1] - prev.end[1]) * s.dir[1];
       if (gap > (/^[.,)\]}!?:;%]/.test(s.cs[0]) ? 0.45 : 0.12) * s.size && gap < 1.5 * s.size) made.push({ ...mk(' ', -gap, gap, 1), z: prev.s.z });

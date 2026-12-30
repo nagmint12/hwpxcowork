@@ -23,6 +23,12 @@ function track(method, args) {
   if (method === 'rename' && personal(args[1])) { removed.add(args[1]); recordTree(args[1]); }   // 있던 폴더를 덮으면 그 안의 옛 파일도 지운다
   notify();
 }
+// memfs 는 있던 파일을 rename 으로 덮으면 폴더의 파일 수를 하나 더 센다 — 비운 뒤에도 rmdir 이 ENOTEMPTY 를 내, 한 번이라도 고친 문서를 지우면 500 오류가 났다(2026-12-30).
+// 덮일 파일을 먼저 지운다(메모리 안이라 사이에 끼어들 것이 없다)
+{
+  const rename = files.renameSync.bind(files), unlink = files.unlinkSync.bind(files);
+  files.renameSync = (from, to) => { if (from !== to && files.existsSync(from) && files.existsSync(to) && !files.lstatSync(to).isDirectory()) unlink(to); return rename(from, to); };
+}
 const METHODS = ['mkdir', 'writeFile', 'appendFile', 'rename', 'unlink', 'rmdir', 'rm', 'copyFile'];
 for (const method of METHODS) {
   const name = method + 'Sync';

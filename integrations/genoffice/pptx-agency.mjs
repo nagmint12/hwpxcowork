@@ -360,7 +360,7 @@ function replaceTxBodyLines(txBody, lines, kept = null) {
     endP = p;
   });
   let n = 0;
-  for (const g of groups.values()) n += pptRewriteGroup(g, { fallbackRPr });
+  for (const g of groups.values()) n += pptRewriteGroup(g, { fallbackRPr, kept });
   for (const p of origParas.slice(outLines.length)) {
     for (const f of directKids(p, 'fld')) { pptAppendField(endP, f); n++; }
     txBody.removeChild(p);
@@ -401,7 +401,92 @@ function pptRewriteGroup(entries, opts = {}) {
   const end = entries[entries.length - 1].p;
   let n = 0;
   for (const [k, node] of res[0].unplaced) if (!seen.has(k)) { pptAppendField(end, node); n++; }
+  if (opts.kept && res.some((r) => r.plain)) opts.kept.plain = (opts.kept.plain || 0) + 1;
   return n;
+}
+/**
+ * [hwpx-cowork] 2026-12-30 바뀐 가운데 글의 글자 모양 — 예시의 강조(색·굵기)가 끝나는 자리를 새 글에서 찾는다.
+ * 예전에는 예시의 글자 수로 잘라('핵심 성과'만 빨간 글을 새 글로 바꾸면 새 글의 앞 다섯 글자만 빨강) 낱말 가운데서 색이 바뀌었다. 지금은
+ *  ① 바뀐 자리의 예시 모양이 하나면 그 모양 ② 여럿이면 모양이 바뀌는 자리마다 새 글에서 이어지는 자리를 찾는다: 그 토막의 글이 새 글에 그대로 한 번 있거나, 같은 구분 부호(: · - 괄호 …)의
+ *  같은 차례, 머리 번호('제1장 '·'1. '·'①'), 숫자 토막은 같은 차례의 숫자 ③ 하나라도 못 찾으면 반쯤 칠하지 않고 문단에서 가장 많은 글자의 모양 하나로(plain — 영수증이 알린다)
+ */
+const LOOK_SKIP = new Set(['lang', 'altLang', 'dirty', 'err', 'smtClean', 'smtId', 'noProof', 'bmk']);
+const lookKey = (rPr) => { if (!rPr) return ''; const c = rPr.cloneNode(true); for (const at of Array.from(c.attributes)) if (LOOK_SKIP.has(at.name)) c.removeAttribute(at.name); return serialize(c).replace(/\sxmlns:\w+="[^"]*"/g, '').replace(/<([\w:]+)([^>]*)><\/\1>/g, '<$1$2/>').replace(/^<a:(?:rPr)\/>$/, ''); };
+const LABEL = /^\s*(?:제\s*\d+\s*[장절항편부차기회]|(?:\d+|[IVXivx]+|[A-Za-z가-힣])[.)]|\(\d+\)|\d+(?:-\d+)+|[①-⑳Ⅰ-Ⅻ]\.?)\s*/;
+const NUMBER = /[△▲▼+−±-]?\d[\d,.]*[%‰℃]?/g, MARKS = /[:：;,，·•|/\-–—→⇒>()[\]{}「」『』〈〉《》“”"'‘’%!?~=]/;
+const WORD = /[\p{L}\p{N}]/u, PARTICLE = /^(?:은|는|이|가|을|를|의|와|과|도|만|로|으로|에|에서|에게|까지|부터|보다|처럼|이며|이고|이다|입니다)$/;
+function lookSegments(tokens, rPrOf) {
+  const segs = []; let at = 0, text = '', gap = null;   // gap = 앞 토막과 모양이 다른 빈칸 — 뒤 토막과 같은 모양이면 뒤 토막의 것
+  for (const t of tokens) {
+    const s = t.kind === 'fld' ? t.text : t.ch, last = segs.at(-1);
+    if (t.kind === 'ch') {
+      const key = lookKey(rPrOf(t));
+      if (!last || (last.key !== key && s.trim())) { const start = gap?.key === key ? gap.at : at; if (last) last.end = start; segs.push({ key, rPr: rPrOf(t), start, end: at, n: 0 }); }
+      if (s.trim()) { segs.at(-1).n++; gap = null; } else if (last && last.key !== key) { if (gap?.key !== key) gap = { key, at }; } else gap = null;
+    }
+    at += s.length; text += s; if (segs.length) segs.at(-1).end = at;
+  }
+  const by = new Map(); for (const s of segs) by.set(s.key, (by.get(s.key) || 0) + s.n);
+  const main = segs.find((s) => by.get(s.key) === Math.max(...by.values())) || null;   // 가장 많은 글자의 모양(같으면 앞)
+  return { segs, text, main };
+}
+/** 예시의 토막 글 s 가 새 글에 낱말째 한 번만 있으면 그 자리, 아니면 -1 — 낱말 가운데서 끊지 않는다('성과' 가 '성과급' 에 걸리지 않게): 뒤에 붙은 것이 조사이거나 예시와 같으면 낱말의 끝 */
+function onceIn(oldText, line, s, inWord = false) {
+  const i = line.indexOf(s); if (i < 0 || line.indexOf(s, i + 1) >= 0) return -1;
+  if (!inWord && i > 0 && WORD.test(line[i - 1]) && WORD.test(s[0])) return -1;
+  const tail = (from, k) => /^[\p{L}\p{N}]*/u.exec(from.slice(k))[0]; const t = tail(line, i + s.length);
+  return !t || !WORD.test(s.at(-1)) || PARTICLE.test(t) || t === tail(oldText, oldText.indexOf(s) + s.length) ? i : -1;
+}
+/** 예시의 모양 경계(왼쪽 토막 L · 오른쪽 토막 R 사이)에 이어지는 새 글의 자리 — 분명하지 않으면 -1 */
+function lookBoundary(oldText, L, R, line) {
+  const once = (s, inWord = false) => onceIn(oldText, line, s, inWord);
+  const l = oldText.slice(L.start, L.end), r = oldText.slice(R.start, R.end), lt = l.trim(), rt = r.trim();
+  const after = (i) => { if (/\s$/.test(l)) while (/\s/.test(line[i] ?? '')) i++; return i; };   // 빈칸은 예시에서 속하던 쪽으로
+  const before = (i) => { if (/^\s/.test(r)) while (i > 0 && /\s/.test(line[i - 1])) i--; return i; };
+  if (lt.length > 1 && once(lt) >= 0) return after(once(lt) + lt.length);
+  const joined = WORD.test(oldText[R.start - 1] ?? ''); if (rt.length > 1 && once(rt, joined) >= 0) return before(once(rt, joined));   // 조사부터 다른 모양인 예시('[성과]를 넓힌다')는 낱말 가운데서 이어진다
+  const nth = (s, mark, n) => { let i = -1; for (let k = 0; k <= n; k++) { i = s.indexOf(mark, i + 1); if (i < 0) return -1; } return i; };
+  const count = (s, mark) => s.split(mark).length - 1;
+  for (const [mark, at, ends] of [[lt.at(-1), L.start + l.trimEnd().length - 1, true], [rt[0], R.start + r.length - r.trimStart().length, false]]) {
+    if (!mark || !MARKS.test(mark) || count(oldText, mark) !== count(line, mark)) continue;
+    const i = nth(line, mark, count(oldText.slice(0, at), mark)); if (i >= 0) return ends ? after(i + 1) : before(i);
+  }
+  const head = LABEL.exec(oldText)?.[0], next = LABEL.exec(line)?.[0];
+  if (L.start === 0 && head && next && head.trim() === lt) return after(next.trimEnd().length);
+  // 숫자(와 붙은 단위 '85점') 토막은 같은 차례의 숫자로 — 단위가 달라졌으면 어디까지인지 분명하지 않다
+  const was = [...oldText.matchAll(NUMBER)], now = [...line.matchAll(NUMBER)]; const amount = (s) => { const m = new RegExp(`^(${NUMBER.source})(\\p{L}{0,3})$`, 'u').exec(s); return m && { unit: m[2] }; };
+  if (was.length === now.length) {
+    const lm = amount(lt), li = lm ? was.findIndex((m) => m.index + m[0].length + lm.unit.length === L.start + l.trimEnd().length) : -1;
+    if (li >= 0) { const i = now[li].index + now[li][0].length; if (line.startsWith(lm.unit, i)) return after(i + lm.unit.length); }
+    const ri = amount(rt) ? was.findIndex((m) => m.index === R.start + r.length - r.trimStart().length) : -1; if (ri >= 0) return before(now[ri].index);
+  }
+  return -1;
+}
+/** → { rPrAt(새 글 자리) | null = 예전 셈 그대로, plain: 한 모양으로 두었나, cut: 함께 그 모양으로 둘 예시 토막들 } */
+function lookOfMiddle({ segs, text, main }, a0, a1, line, pos, end) {
+  if (segs.length < 2) return { rPrAt: null, plain: false, cut: [] };
+  const edges = segs.slice(1).map((s, i) => ({ L: segs[i], R: s })).filter(({ R }) => R.start > a0 && R.start < a1);
+  if (!edges.length) {
+    // 모양이 바뀌는 바로 그 자리에 글을 끼웠다 — 강조 낱말이 낱말째 남아 있으면 끼운 글은 보통 글, 강조 낱말에 글자가 붙어 새 낱말이 되면('매출'→'매출액') 앞 모양
+    const i = a0 === a1 ? segs.findIndex((s, k) => k > 0 && s.start === a0) : -1; if (i < 0) return { rPrAt: null, plain: false, cut: [] };
+    const strong = [segs[i - 1], segs[i]].filter((s) => s.key !== main.key); const pick = strong.every((s) => onceIn(text, line, text.slice(s.start, s.end).trim()) >= 0) ? main : segs[i - 1];
+    return { rPrAt: () => pick.rPr, plain: false, cut: [] };
+  }
+  // 강조 낱말이 새 글에 그대로 있으면 자리가 옮겨졌어도 그 낱말만
+  const cut = segs.filter((s) => s.key !== main.key && edges.some(({ L, R }) => L === s || R === s));
+  const found = cut.map((s) => {
+    const raw = text.slice(s.start, s.end), word = raw.trim(); let i = word.length > 1 ? onceIn(text, line, word) : -1, n = word.length; if (i < 0) return { s, i, n };
+    if (/\s$/.test(raw)) while (/\s/.test(line[i + n] ?? '')) n++; if (/^\s/.test(raw)) while (i > 0 && /\s/.test(line[i - 1])) { i--; n++; }   // 빈칸은 예시에서 속하던 쪽으로
+    return { s, i, n };
+  });
+  if (found.length && found.every((x) => x.i >= 0)) return { rPrAt: (i) => (found.find((x) => i >= x.i && i < x.i + x.n)?.s || main).rPr, plain: false, cut };
+  const at = edges.map(({ L, R }) => lookBoundary(text, L, R, line));
+  const cuts = [pos, ...at, end];
+  if (at.every((x) => x >= pos && x <= end) && cuts.every((x, i) => i === 0 || (x >= cuts[i - 1] && (i === 1 && pos > 0 || i === cuts.length - 1 && end < line.length || line.slice(cuts[i - 1], x).trim())))) {
+    const looks = [edges[0].L, ...edges.map((e) => e.R)];
+    return { rPrAt: (i) => looks[at.filter((x) => x <= i).length].rPr, plain: false, cut: [] };
+  }
+  return { rPrAt: () => main.rPr, plain: true, cut };
 }
 /**
  * [hwpx-cowork] 2026-12-20 W-word — 문단 p 의 글을 line 으로(\n = a:br). 앞뒤 같은 글은 제 run 모양, 바뀐 가운데는 그 자리 run 모양(넘치면 마지막, 지운 자리면 앞 run).
@@ -450,15 +535,27 @@ function pptRewriteParagraph(p, line, { fallbackRPr = null, maxPre = Infinity, m
   const placed = new Map(), unplaced = new Map();
   for (const t of neu) if (t.kind === 'fld') placed.set(t.k, t.node);
   for (const t of oldMid) if (t.kind === 'fld' && !placed.has(t.k)) unplaced.set(t.k, t.node);
-  if (old.length === neu.length && old.every((o, i) => pptSame(o, neu[i]))) return { placed, unplaced };
+  if (old.length === neu.length && old.every((o, i) => pptSame(o, neu[i]))) return { placed, unplaced, plain: false };
   const om = oldMid.length, nm = neuMid.length;
   const rPrOf = (t) => (t ? directKids(t.node, 'rPr')[0] || null : null);
   const pick = (j) => (om > 0 ? old[a + Math.min(j, om - 1)] : a > 0 ? old[a - 1] : old[a] || null);
   // 모양 원천 — 글 run 을 먼저(필드·줄바꿈이면 그 rPr), 없으면 fallback
   const src = [];
   for (let i = 0; i < a; i++) src.push(rPrOf(old[i]));
-  for (let j = 0; j < nm; j++) { let t = pick(j); if (t && t.kind !== 'ch') { const near = oldMid.find((x) => x.kind === 'ch') || old.slice(0, a).reverse().find((x) => x.kind === 'ch') || old.slice(a + om).find((x) => x.kind === 'ch'); if (near) t = near; } src.push(rPrOf(t) || fallbackRPr); }
+  // [hwpx-cowork] 2026-12-30 바뀐 자리에 모양이 여럿이면 글자 수가 아니라 이어지는 자리로 가른다(lookOfMiddle)
+  const whole = lookSegments(old, rPrOf); const a0 = old.slice(0, a).reduce((k, t) => k + textOf(t).length, 0), a1 = whole.text.length - old.slice(old.length - b).reduce((k, t) => k + textOf(t).length, 0);
+  const look = lookOfMiddle(whole, a0, a1, line, pos, end); let midAt = pos;
+  for (let j = 0; j < nm; j++) {
+    if (look.rPrAt) { src.push(look.rPrAt(midAt) || fallbackRPr); midAt += neuMid[j].len; continue; }
+    let t = pick(j); if (t && t.kind !== 'ch') { const near = oldMid.find((x) => x.kind === 'ch') || old.slice(0, a).reverse().find((x) => x.kind === 'ch') || old.slice(a + om).find((x) => x.kind === 'ch'); if (near) t = near; } src.push(rPrOf(t) || fallbackRPr);
+  }
   for (let j = 0; j < b; j++) src.push(rPrOf(old[old.length - b + j]));
+  // 글 전체를 바꿀 때: 예시와 우연히 같아 남은 앞뒤 글자도, 다시 자리를 정한 강조 토막의 것이면 새로 정한 모양으로(찾아 바꾸기는 찾은 글 밖을 건드리지 않는다)
+  if (look.cut.length && maxPre === Infinity && maxSuf === Infinity) {
+    const inCut = (x) => look.cut.some((s) => x >= s.start && x < s.end); let from = 0, to = 0;
+    const at = old.map((t) => { const x = from; from += textOf(t).length; return x; });
+    neu.forEach((t, i) => { const o = i < a ? i : i >= neu.length - b ? old.length - (neu.length - i) : -1; if (o >= 0 && t.kind === 'ch' && (inCut(at[o]) || look.rPrAt(to) !== whole.main.rPr)) src[i] = look.rPrAt(to); to += textOf(t).length; });
+  }
   const anchor = directKids(p, 'endParaRPr')[0] || null;
   for (const t of old) if (t.node.parentNode === p && t.kind !== 'fld') p.removeChild(t.node);
   for (const t of old) if (t.kind === 'fld' && t.node.parentNode === p) p.removeChild(t.node);
@@ -478,7 +575,7 @@ function pptRewriteParagraph(p, line, { fallbackRPr = null, maxPre = Infinity, m
   });
   flush();
   if (relocate) for (const node of unplaced.values()) pptAppendField(p, node);
-  return { placed, unplaced };
+  return { placed, unplaced, plain: look.plain };
 }
 function ensureTxBody(shapeNode) {
   let tx = directKids(shapeNode, 'txBody')[0];
@@ -558,7 +655,7 @@ function replaceInNode(node, find, withText, want, counter, kept = null) {
       if (at < 0 || at + find.length > limit) break;
       counter.n++;
       if (want && counter.n !== want) { from = at + find.length; continue; }
-      const moved = spliceParagraph(p, segs, at, at + find.length, withText, text);
+      const moved = spliceParagraph(p, segs, at, at + find.length, withText, text, kept);
       if (moved.n) { if (kept) kept.n += moved.n; const after = paraSegs(p).map((x) => x.text).join(''); limit = after.length - moved.len; }
       done++;
       if (want) return done;
@@ -579,7 +676,7 @@ function paraSegs(p) {
 }
 const setT = (t, s) => { while (t.firstChild) t.removeChild(t.firstChild); t.appendChild(t.ownerDocument.createTextNode(s)); };
 /** 문단 p 의 [s, e) 를 w 로 — 글자 모양은 그 자리 run 의 것. 문단 글 전체를 바꾸며 w 에 줄바꿈이 있으면 같은 모양의 문단 여러 개, 아니면 줄바꿈은 a:br */
-function spliceParagraph(p, segs, s, e, w, whole) {
+function spliceParagraph(p, segs, s, e, w, whole, kept = null) {
   // [hwpx-cowork] 2026-12-20 W-word — 예전: 찾은 범위의 첫 run(필드일 수도)에 새 글을 모두 넣었다 — 필드(a:fld)에 글이 들어가고, 범위가 run 을 넘으면 뒤 run 모양을 잃었다.
   // 지금: 문단 글 전체를 새 글로 놓고 pptRewriteParagraph(앞 s 자·뒤 끝 자는 제 모양, 바뀐 가운데는 그 자리 run). 문단 글 전체를 여러 줄로 바꾸면 같은 꼴의 문단 여러 개
   // [hwpx-cowork] 2026-12-21 Q2(3-A) — 필드는 빼지 않는다(여러 줄이면 묶음 — 같은 필드를 복사 문단에 겹쳐 두지 않는다) → { n: 글 끝에 남긴 필드 수, len: 그 필드 글 길이 합(이 문단 끝 — 여러 줄이면 0) }
@@ -592,9 +689,10 @@ function spliceParagraph(p, segs, s, e, w, whole) {
       if (k > 0) { anchor.parentNode.insertBefore(q, anchor.nextSibling); anchor = q; }
       entries.push({ p: q, line });
     }
-    return { n: pptRewriteGroup(entries), len: 0 };
+    return { n: pptRewriteGroup(entries, { kept }), len: 0 };
   }
   const r = pptRewriteParagraph(p, whole.slice(0, s) + w + whole.slice(e), { maxPre: s, maxSuf: whole.length - e });
+  if (kept && r.plain) kept.plain = (kept.plain || 0) + 1;
   let len = 0; for (const f of r.unplaced.values()) len += directKids(f, 't')[0]?.textContent.length || 0;
   return { n: r.unplaced.size, len };
 }
@@ -612,7 +710,7 @@ const nodeText = (node) => nodes(node, 'p').filter((p) => p.namespaceURI === A_N
  * → { applied, remaining(GenOffice 로 넘길 예전 꼴 항목), ops(GenOffice op 꼴 항목), deletedRoots, touched, notes }
  */
 function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = null, finds = [], state = null } = {}) {
-  const empty = { applied: 0, remaining: [], ops: [], deletedRoots: new Set(), touched: new Set(), notes: [] };
+  const empty = { applied: 0, remaining: [], ops: [], deletedRoots: new Set(), touched: new Set(), cells: new Map(), notes: [] };
   if (fill == null && !items) return empty;
   if (!items) {
     if (!Array.isArray(fill)) throw fail(`agency_macro 「${macroName}」의 fill 은 배열이다`);
@@ -620,11 +718,15 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
     items = all.filter((x) => x.kind !== 'find'); finds = all.filter((x) => x.kind === 'find');
   }
   const remaining = [], ops = [];
-  const deletedRoots = new Set();
+  const removed = [];   // [hwpx-cowork] 2026-12-30 지운 요소의 XML — 그 요소만 쓰던 그래프·엑셀·그림을 뺀다(dropElementParts)
+  const deletedRoots = new Set(), deleted = new Set();   // deleted = 지운 요소의 예시 주소(묶음 안 포함)
   const touched = new Set();
+  const cells = new Map();   // [hwpx-cowork] 2026-12-30 표마다 채운 칸 'r,c' — 미채움 셈(insertPptxMacroMapped)이 fill 의 꼴과 상관없이 같은 것을 본다
+  const cellAt = (key, r, c) => { if (!cells.has(key)) cells.set(key, new Set()); cells.get(key).add(`${r},${c}`); };
   let applied = 0, same = 0;
-  const kept = { n: 0, where: new Set() };   // [hwpx-cowork] 2026-12-21 Q2 — 글 끝에 남긴 필드(3-A) 수·요소
-  const keptAt = (key, before) => { if (kept.n > before) kept.where.add(key); };
+  const kept = { n: 0, plain: 0, where: new Set(), plainWhere: new Set() };   // [hwpx-cowork] 2026-12-30 plain = 강조가 이어지는 자리가 분명하지 않아 한 모양으로 둔 문단
+  let plainSeen = 0;   // [hwpx-cowork] 2026-12-21 Q2 — 글 끝에 남긴 필드(3-A) 수·요소
+  const keptAt = (key, before) => { if (kept.n > before) kept.where.add(key); if (kept.plain > plainSeen) kept.plainWhere.add(key); plainSeen = kept.plain; };
   // [2026-12-15] 원문과 같은 바꾸기는 건너뛴다(HWPX fill 과 같은 규칙 — 영수증 알림) — 예시 답변(read(view='frame'))을 그대로 내면 예시가 그대로 지어진다(문단 안 run 모양 그대로)
   const sameText = (tx, lines) => !!tx && directKids(tx, 'p').map((p) => paraSegs(p).map((x) => x.text).join('')).join('\n') === lines.join('\n');
   const rootTag = xml(slideXml).documentElement;
@@ -652,10 +754,16 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
     if (!m) throw fail(`agency_macro 「${macroName}」 fill[${i}]: 매크로에 요소 ${String(key || '(없음)').slice(0, 40)} 이 없다 — read(view='agency') 의 macro_contents 에 있는 el 을 준다(있는 el: ${[...ids.keys()].slice(0, 20).join(', ')})`);
     return m;
   };
+  // [hwpx-cowork] 2026-12-30 creationId 가 붙기 전의 id('e_10' = cNvPr id)도 받는다 — GenOffice op 와 같게(matchesElementRef). 편집기에서 고친 덱은 같은 요소의 id 가 바뀌어 있다
+  const alias = (key) => { if (!key || ids.has(String(key))) return key; const hit = [...ids].filter(([, x]) => !x.path.length && x.root?.anchor?.originalXml && transfer().matchesElementRef(x.root, String(key))); return hit.length === 1 ? hit[0][0] : key; };
+  items = items.map((it) => (it.kind === 'el' ? { ...it, f: { ...it.f, el: alias(it.f.el) } } : it.el ? { ...it, el: alias(it.el) } : it));
   for (const it of items) {
     const i = it.i;
     if (it.kind === 'op') {
       if (it.el) look(it.el, i);
+      // [hwpx-cowork] 2026-12-30 setText·setTableCell 로 채운 글도 채운 것이다 — 예전에는 서버가 바로 바꾼 것만 세어 영수증이 '미채움 예시 글'로 잘못 알렸다
+      if (it.el && it.f.op === 'setText') touched.add(it.el);
+      if (it.el && it.f.op === 'setTableCell') { touched.add(it.el); cellAt(it.el, it.f.row, it.f.col); }
       ops.push(it); continue;
     }
     if (it.kind === 'field') {
@@ -705,16 +813,19 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
         throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${key} 은 ${m.type === 'table' ? '표다 — 표는 {el, cells:[{row,col,text}]} 로 칸마다 준다' : m.type === 'group' ? '묶음이다 — macro_contents 의 children 에 있는 글 요소 el 로 준다' : `글을 넣을 수 없는 요소다(${m.type}) — 쓰지 않으면 delete:true`}`);
     }
     touched.add(key);
+    if (Array.isArray(f.cells)) for (const c of f.cells) cellAt(key, c?.row, c?.col);
     const hasRich = Array.isArray(f.paragraphs) && !isSimpleParagraphs(f.paragraphs);
     const hasRichCells = Array.isArray(f.cells) && f.cells.some(c => Array.isArray(c?.paragraphs) && !isSimpleParagraphs(c.paragraphs));
     const canDirect = f.delete === true
       || (Array.isArray(f.cells) ? (m.path.length > 0 || !hasRichCells) : (m.path.length >= 2 || !hasRich));
     if (!canDirect || !m.root?.anchor?.originalXml) { remaining.push(f); continue; }
-    if (f.delete === true && m.path.length === 0) { deletedRoots.add(m.root); applied++; continue; }
+    if (f.delete === true) deleted.add(key);
+    if (f.delete === true && m.path.length === 0) { if (!deletedRoots.has(m.root)) removed.push(m.root.anchor.originalXml); deletedRoots.add(m.root); applied++; continue; }
     if (deletedRoots.has(m.root)) continue;
     const d = domOf(m.root), node = d.nodes.get(key);
     if (!node) { remaining.push(f); continue; }
     if (f.delete === true) {
+      removed.push(serialize(node));
       node.parentNode?.removeChild(node);
       applied++; d.dirty = true;
     } else if (Array.isArray(f.cells)) {
@@ -761,6 +872,11 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
       if (n) { d.dirty = true; touched.add(key); applied += n; counter.done += n; if (!fi.all) break; }
     }
   }
+  // 글 바꾸기로 바뀐 표 칸 — 지금 글이 예시와 다르면 채운 칸
+  for (const key of touched) {
+    const m = ids.get(key); const node = m?.origCells && doms.get(m.root)?.nodes.get(key); if (!node) continue;
+    directKids(nodes(node, 'tbl')[0] || node, 'tr').forEach((tr, r) => directKids(tr, 'tc').forEach((tc, c) => { if (nodeText(tc).replace(/\s+/g, '') !== (m.origCells[r]?.[c] ?? '').replace(/\s+/g, '')) cellAt(key, r, c); }));
+  }
   if (deletedRoots.size) {
     slideObj.elements = slideObj.elements.filter(e => !deletedRoots.has(e));
     slideObj.structureDirty = true;
@@ -776,10 +892,13 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
   }
   const notes = same ? [`「${macroName}」 fill 의 ${same}곳은 예시 글과 같아 그대로 두었다`] : [];
   if (kept.n) notes.push(fieldKeptNote(kept.n, [...kept.where]));
-  return { applied, remaining, ops, deletedRoots, touched, notes };
+  if (kept.plain) notes.push(plainNote(kept.plain, [...kept.plainWhere]));
+  return { applied, remaining, ops, deletedRoots, touched, cells, deleted, removed, notes };
 }
 /** [hwpx-cowork] 2026-12-21 Q2(3-A) — 글 끝에 남긴 필드 알림(영수증·fill_notes). 범위 넣기는 이 꼴을 슬라이드마다 더한다(FIELD_KEPT) */
 const fieldKeptNote = (n, where) => `필드 ${n}개를 글 끝에 남겼다(${where.slice(0, 8).join(', ')}${where.length > 8 ? ' 외' : ''}) — 새 글에 그 필드(쪽 번호·날짜 a:fld)의 글이 없었다. 필드는 글을 바꿔도 남는다 — 지우려면 {op:'delete_field', at, field?}`;
+const plainNote = (n, where) => `강조가 새 글의 어디인지 분명하지 않은 문단 ${n}개는 그 문단에서 가장 많은 글자의 모양 하나로 두었다(${where.slice(0, 8).join(', ')}${where.length > 8 ? ' 외' : ''}) — 강조할 낱말이 있으면 그 요소를 setText 의 paragraphs[].runs 로 낸다`;
+const PLAIN_KEPT = /^강조가 새 글의 어디인지 분명하지 않은 문단 (\d+)개는 [^(]*\(([^)]*)\)/;
 const FIELD_KEPT = /^필드 (\d+)개를 글 끝에 남겼다\(([^)]*)\)/;
 /** 범위 전체 글 바꾸기의 끝맺음 — 못 찾은 find 는 오류, 첫 곳만 바꾼 find 의 남은 곳 수는 notes(HWPX fill_notes 와 같은 뜻) */
 export function finishFinds(finds, state, name) {
@@ -793,7 +912,59 @@ export function finishFinds(finds, state, name) {
   return notes;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-30 setChart op 들이 가리키는 그래프(고치기 전 파일 기준) — 부품 자리·대체 텍스트·GenOffice 가 읽은 값(office-objects.mjs keepPptxCharts 가 쓴다).
+ * 못 찾은 것(없는 요소·그래프 아님·GenOffice 가 거절할 것)은 null
+ */
+export async function resolvePptxCharts(bytes, ops) {
+  const t = transfer(), opened = await t.openPptx(bytes), slides = opened.deck.slides;
+  const partOf = (slide, target) => (target.startsWith('/') ? posix.normalize(target.slice(1)) : posix.normalize(posix.join(posix.dirname(slide.path), target)));
+  const usersOf = (part, own) => slides.filter((s) => s !== own && [...opened.archive.readRels(s.path).values()].some((r) => r.targetMode !== 'External' && /\/chart$/.test(r.type) && partOf(s, r.target) === part)).map((s) => t.slideDurableId(s));
+  return ops.map((o) => {
+    const ref = o?.target?.slide, slide = typeof ref === 'string' ? slides.find((s) => t.slideDurableId(s) === ref) : slides[ref];
+    const el = slide?.elements.find((e) => t.matchesElementRef(e, String(o.target?.el ?? '')));
+    const rId = el?.type === 'chart' && o.patch && typeof o.patch === 'object' ? /r:id=["']([^"']+)["']/.exec(el.anchor.originalXml)?.[1] : null;
+    const rel = rId && opened.archive.readRels(slide.path).get(rId); if (!rel || rel.targetMode === 'External') return null;
+    const chartPath = partOf(slide, rel.target);
+    const descr = xml(Buffer.from(`<x xmlns:p="p" xmlns:a="a" xmlns:r="r" xmlns:a16="a16" xmlns:c="c">${/<p:cNvPr\b[^>]*?>/.exec(el.anchor.originalXml)?.[0].replace(/\/?>$/, '/>') || ''}</x>`)).documentElement.firstChild?.getAttribute?.('descr') || '';
+    return { patch: o.patch, slidePath: slide.path, rId, chartPath, shared: usersOf(chartPath, slide), descr, model: el.chart };
+  });
+}
+
+const OWNED_PART = /^ppt\/(?:charts|embeddings|media|drawings|diagrams|ink)\//, BY_ID = /\/(?:chart|chartEx|image|oleObject|package|audio|video|media|diagram\w+)$/;
+/**
+ * [hwpx-cowork] 2026-12-30 장에서 지운 요소만 쓰던 관계와 그래프·엑셀·그림을 패키지에서 뺀다 — 예시 장을 넣으며 fill 의 deleteElement 로 그래프를 지우면 화면에서는 사라져도
+ * 그 장의 관계가 남아 그래프 XML 과 엑셀(예시의 수치)이 결과 파일로 새어 나갔다. removed = 지운 요소의 XML 들(null 이면 이 장의 쓰지 않는 관계 모두 — 예시 장의 다른 요소를 걷고 새로 붙인 장).
+ * 다른 장이 같은 부품을 쓰면 남긴다
+ */
+function dropElementParts(opened, slide, removed) {
+  const { archive } = opened; const values = (x) => new Set([...x.matchAll(/\s[\w:.-]+="([^"]*)"/g)].map((m) => m[1]));
+  const live = values([slide.bodyPrefix || '', ...slide.elements.map((e) => e.anchor?.originalXml || ''), slide.bodySuffix || ''].join('')); const gone = removed && values(removed.join(''));
+  const rels = archive.readRels(slide.path); const drop = [...rels.values()].filter((r) => BY_ID.test(r.type) && !live.has(r.id) && (!gone || gone.has(r.id))); if (!drop.length) return;
+  const resolvePart = (from, target) => (target.startsWith('/') ? posix.normalize(target.slice(1)) : posix.normalize(posix.join(posix.dirname(from), target)));
+  const write = (part, text) => archive.entries.set(part, Buffer.from(text, 'utf8')); const rp = relPart(slide.path); const ids = new Set(drop.map((r) => r.id));
+  write(rp, archive.readText(rp).replace(/<Relationship\b[^>]*?(?:\/>|>\s*<\/Relationship>)/g, (tag) => (ids.has(/\bId="([^"]*)"/.exec(tag)?.[1]) ? '' : tag)));
+  const users = new Map(), uses = new Map();
+  for (const name of archive.entries.keys()) {
+    const m = /^(.*?)_rels\/([^/]*)\.rels$/.exec(name); if (!m) continue; const part = m[1] + m[2];
+    const to = [...archive.readRels(part).values()].filter((r) => r.targetMode !== 'External').map((r) => resolvePart(part, r.target)); uses.set(part, to);
+    for (const x of to) { if (!users.has(x)) users.set(x, new Set()); users.get(x).add(part); }
+  }
+  const todo = drop.filter((r) => r.targetMode !== 'External').map((r) => resolvePart(slide.path, r.target)), out = new Set();
+  while (todo.length) {
+    const part = todo.pop(); if (out.has(part) || !OWNED_PART.test(part) || !archive.entries.has(part) || users.get(part)?.size) continue;
+    out.add(part); archive.entries.delete(part); archive.entries.delete(relPart(part));
+    for (const x of uses.get(part) || []) { users.get(x)?.delete(part); todo.push(x); }
+  }
+  if (out.size) write('[Content_Types].xml', archive.readText('[Content_Types].xml').replace(/<Override\b[^>]*?(?:\/>|>\s*<\/Override>)/g, (tag) => (out.has(/\bPartName="\/?([^"]*)"/.exec(tag)?.[1]) ? '' : tag)));
+}
+
 export async function openPptxDeck(bytes) { return transfer().openPptx(bytes); }
+/** op 의 target 이 가리키는 표의 줄들(표가 아니거나 찾지 못하면 null) */
+export function pptxTableRows(opened, target) {
+  const t = transfer(); const at = target?.slide; const slide = Number.isInteger(at) ? opened.deck.slides[at] : opened.deck.slides.find((s) => t.slideDurableId(s) === at);
+  const el = slide?.elements.find((e) => t.matchesElementRef(e, String(target?.el ?? ''))); return el?.type === 'table' ? el.rows : null;
+}
 export async function savePptxDeck(opened) { return Buffer.from(await transfer().savePptx(opened)); }
 
 export async function insertPptxMacro(targetBytes, sourceBytes, spec, dest) {
@@ -942,23 +1113,17 @@ export async function insertPptxMacroMapped(targetBytes, sourceBytes, spec, dest
     const st = { counters: new Map() };
     direct = applyDirectFill(placedSlideObj, target.archive.readText(placedSlideObj.path), ids, null, spec.name || '', { items: all.filter((x) => x.kind !== 'find'), finds: all.filter((x) => x.kind === 'find'), state: st });
     fillNotes = finishFinds(all.filter((x) => x.kind === 'find'), st, spec.name || '');
-  } else direct = { applied: 0, remaining: [], ops: [], deletedRoots: new Set(), touched: new Set(), notes: [] };
+  } else direct = { applied: 0, remaining: [], ops: [], deletedRoots: new Set(), touched: new Set(), cells: new Map(), notes: [] };
   fillNotes = [...(direct.notes || []), ...fillNotes];
+  if (direct.removed?.length || placement === 'new') dropElementParts(target, placedSlideObj, placement === 'new' ? null : direct.removed);
   const unfilled = [];
-  const filledCells = new Map(), deletedKeys = new Set();
-  const legacy = items ? items.filter((x) => x.kind === 'el').map((x) => x.f) : Array.isArray(fill) ? fill.map((f, i) => fillItem(f, i, spec.name || '')).filter((x) => x.kind === 'el').map((x) => x.f) : [];
-  for (const f of legacy) {
-    const key = String(f?.el || '');
-    if (f?.delete === true) deletedKeys.add(key);
-    if (Array.isArray(f?.cells)) { const set = filledCells.get(key) || new Set(); for (const c of f.cells) set.add(`${c?.row},${c?.col}`); filledCells.set(key, set); }
-  }
   if (fill != null || items) {
     for (const [key, m] of ids) {
       if (direct.deletedRoots.has(m.root)) continue;
       if (direct.touched.has(key)) {
         // [hwpx-cowork 2026-12-05] 표는 칸 단위로 — 몇 칸만 채우고 남긴 예시 칸도 미채움으로 알린다(점검: 4칸 중 1칸만 채워도 경고 0)
-        if (!m.origCells || deletedKeys.has(key)) continue;
-        const done = filledCells.get(key) || new Set();
+        if (!m.origCells || direct.deleted?.has(key)) continue;
+        const done = direct.cells.get(key) || new Set();
         m.origCells.forEach((row, r) => row.forEach((text, c) => {
           if (unfilled.length < 12 && !done.has(`${r},${c}`) && /[가-힣A-Za-z○]{2,}/.test(text) && text.length >= 3) unfilled.push({ el: `${key}[${r},${c}]`, text: clipText(text, 40) });
         }));
@@ -1009,9 +1174,10 @@ export async function insertPptxRangeMapped({ openedSource, openedTarget, from, 
     dest = one.slide; placed.push(one);
   }
   const sameN = placed.reduce((s, p) => s + (p.fillNotes || []).reduce((k, x) => k + Number(/fill 의 (\d+)곳은 예시 글과 같아/.exec(x)?.[1] || 0), 0), 0);
-  let keptN = 0; const keptWhere = [];
-  for (const p of placed) for (const x of p.fillNotes || []) { const m = FIELD_KEPT.exec(x); if (m) { keptN += Number(m[1]); keptWhere.push(...m[2].split(', ').map((w) => w.replace(/ 외$/, '')).filter(Boolean).map((w) => `${p.sourceSlide}/${w}`)); } }
-  const notes = [...(sameN ? [`「${name}」 fill 의 ${sameN}곳은 예시 글과 같아 그대로 두었다`] : []), ...(keptN ? [fieldKeptNote(keptN, keptWhere)] : []), ...finishFinds(finds, state, name)];
+  // 슬라이드마다 나온 같은 알림을 하나로(주소에 예시 슬라이드를 붙인다)
+  const gather = (re) => { let n = 0; const where = []; for (const p of placed) for (const x of p.fillNotes || []) { const m = re.exec(x); if (m) { n += Number(m[1]); where.push(...m[2].split(', ').map((w) => w.replace(/ 외$/, '')).filter(Boolean).map((w) => `${p.sourceSlide}/${w}`)); } } return [n, where]; };
+  const [keptN, keptWhere] = gather(FIELD_KEPT), [plainN, plainWhere] = gather(PLAIN_KEPT);
+  const notes = [...(sameN ? [`「${name}」 fill 의 ${sameN}곳은 예시 글과 같아 그대로 두었다`] : []), ...(keptN ? [fieldKeptNote(keptN, keptWhere)] : []), ...(plainN ? [plainNote(plainN, plainWhere)] : []), ...finishFinds(finds, state, name)];
   return { placed, notes, first: placed[0].slide, count: placed.length, unfilled: placed.flatMap((p) => p.unfilled.map((u) => ({ ...u, el: `${p.sourceSlide}/${u.el}` }))) };
 }
 /** fill 안에서 쓸 수 없는 우리 op(넣기·학습 — 넣은 뒤에 따로) */
@@ -1031,7 +1197,7 @@ export function replacePptxText(opened, op, idx = 0) {
   const run = (s, items, finds, state) => {
     const r = applyDirectFill(s, opened.archive.readText(s.path), mapOf(s), null, name, { items, finds, state });
     if (r.remaining.length || r.ops.length) throw fail(`${name}: 이 요소의 글은 replace 로 바꿀 수 없다 — setText 로 낸다`);
-    notes.push(...(r.notes || []).filter((x) => FIELD_KEPT.test(x)));   // 같은 글 알림(fill 꼴 글)은 예전처럼 싣지 않는다
+    notes.push(...(r.notes || []).filter((x) => FIELD_KEPT.test(x) || PLAIN_KEPT.test(x)));   // 같은 글 알림(fill 꼴 글)은 예전처럼 싣지 않는다
     return r.applied;
   };
   if (it.kind === 'find') {
@@ -1087,21 +1253,35 @@ export async function pptxExampleSlides(bytes, { sha = null } = {}) {
   return out;
 }
 const TOC = /차례|목차|contents|agenda|index/i;
-/** 슬라이드 하나의 갈래 어림(학습 초안·틀 없는 예전 묶음용 — AI 가 고친다) */
-function slideKind(s, i, n) {
+// [hwpx-cowork] 2026-12-30 닫는 장(감사·질의응답·연락처)의 글 — 줄 하나가 통째로 그 말일 때만('연구 질문'·'감사 결과' 같은 본문 제목은 아니다)
+const CLOSING = /^[^\p{L}\p{N}]*(?:(?:경청해\s*주셔서\s*|들어\s*주셔서\s*|함께해\s*주셔서\s*)?(?:대단히\s*|정말\s*)?(?:감사(?:합니다|드립니다|의\s*말씀|의\s*글)|고맙습니다)|질의\s*(?:및|와|·|\/)?\s*응답|질문\s*(?:과|및|·)?\s*(?:답변|응답)|질문\s*(?:받겠습니다|있으(?:신가요|십니까))|q\s*(?:&|＆|and)\s*a|questions?|any\s+questions|thank\s*you(?:\s+very\s+much)?|thanks|end\s+of\s+(?:document|presentation)|(?:문의|연락)(?:처|\s*사항|\s*안내|\s*및\s*연락처)?|contact(?:\s+us)?)[^\p{L}\p{N}]*$/iu;
+// 제목이 그 말일 때만 — 본문 장의 한 줄('문의처'·'질의응답')은 아니다. 감사 인사만은 제목이 행사 이름이어도 그 장의 주된 글이라 어느 줄이든 본다
+const THANKS = /감사(?:합니다|드립니다|의)|고맙습니다|thank/i;
+const closing = (s) => !s.tables && s.texts <= 8 && s.chars <= 240 && (CLOSING.test(s.title) || s.fill.some((f) => f.with.split('\n').some((x) => THANKS.test(x) && CLOSING.test(x))));
+// [hwpx-cowork] 2026-12-30 질의응답 장 — 감사 인사가 함께 있으면 끝 장이다. 닫는 구간 안에서만 가른다(중간의 '질의응답' 장은 그대로)
+const QNA = /^[^\p{L}\p{N}]*(?:질의|질문|q\s*(?:&|＆|and)\s*a|(?:any\s+)?questions)/iu;
+const isQna = (s) => QNA.test(s.title) && CLOSING.test(s.title) && !s.fill.some((f) => THANKS.test(f.with));
+/** 끝에 이어진 닫는 장이 시작하는 차례(없으면 n) — 맨 끝 장은 글이 거의 없어도 닫는 장으로 본다 */
+function closingFrom(slides) {
+  const n = slides.length; let i = n;
+  while (i > 1 && (closing(slides[i - 1]) || (i === n && slides[i - 1].texts <= 2 && !slides[i - 1].tables))) i--;
+  return i;
+}
+/** 슬라이드 하나의 갈래 어림(학습 초안·틀 없는 예전 묶음용 — AI 가 고친다). tail = closingFrom */
+function slideKind(s, i, tail) {
   if (i === 0) return '표지';
-  if (i <= 3 && TOC.test(s.title)) return '차례';
-  if (i === n - 1 && s.texts <= 2 && !s.tables) return '끝 장';
+  if (i <= 3 && i < tail && TOC.test(s.title)) return '차례';
+  if (i >= tail) return isQna(s) ? '질의응답' : '끝 장';
   if (s.texts <= 2 && s.chars <= 60 && !s.tables && !s.pictures) return '간지';
   return '본문';
 }
-/** 영역 어림: 표지·차례·간지·끝 장에서 새 영역, 본문 장은 앞 간지·본문 영역에 붙는다 */
+/** 영역 어림: 표지·차례·간지·질의응답·끝 장에서 새 영역, 본문 장(결론 포함 — 본문과 같은 틀이다)은 앞 간지·본문 영역에, 이어진 같은 닫는 장은 한 영역에 붙는다 */
 export function guessPptxRegions(slides) {
-  const out = [];
+  const out = [], tail = closingFrom(slides);
   slides.forEach((s, i) => {
-    const kind = slideKind(s, i, slides.length);
+    const kind = slideKind(s, i, tail);
     const last = out.at(-1);
-    if (kind === '본문' && last && ['간지', '본문'].includes(last.kind)) { last.count++; return; }
+    if ((kind === '본문' && last && ['간지', '본문'].includes(last.kind)) || (['질의응답', '끝 장'].includes(kind) && last?.kind === kind)) { last.count++; return; }
     out.push({ from: s.id, kind, name: kind === '간지' ? (s.title || '간지') : kind, count: 1 });
   });
   return out;
@@ -1125,6 +1305,15 @@ export function pptxFrame(ex, regions, { resource = 'pptx/example-1.pptx' } = {}
       ops: [{ op: 'insert_document', resource, from: ss[0].id, to: ss.at(-1).id, after: 'end', fill: ss.flatMap((s) => s.fill) }] };
   }) };
 }
+/**
+ * [hwpx-cowork] 2026-12-30 학습 초안의 서식 이름 — 올린 파일 이름에서. 앞의 임시 해시('e37affdd- 2407 …' · UUID)를 떼고(20241201 같은 날짜는 둔다),
+ * 글자가 남지 않거나 첨부 번호·임시 이름뿐이면 fallback 들 가운데 첫 이름(덱 제목 → '발표 서식')
+ */
+export function draftName(fileName, ...fallback) {
+  const usable = (v) => /\p{L}{2}/u.test(v) && !/^(?:[ao]?[0-9a-f]{8,}|(?:attachment|upload|file|work|tmp|temp|document|presentation|example|untitled)[-_ ]?\d*)$/i.test(v);
+  const strip = (v) => String(v || '').normalize('NFC').replace(/^\s*(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!(?:19|20)\d{6})[0-9a-f]{8})(?=[-_\s])[-_\s]+/i, '').trim();
+  const name = clipText([strip(fileName), ...fallback.map((x) => String(x || '').trim())].find(usable) || '발표', 30); return /서식$/.test(name) ? name : `${name} 서식`;
+}
 /** 학습 초안(read(view='skill_draft')) — 영역 어림 · 영역 첫 장 매크로 · 지침 초안(테마·레이아웃 — 예시 글은 싣지 않는다) · skill_save 인자 */
 export function pptxSkillDraft(ex, { name = '' } = {}) {
   const { slides, theme } = ex;
@@ -1134,7 +1323,7 @@ export function pptxSkillDraft(ex, { name = '' } = {}) {
   for (const r of regions) { if (seen.has(r.kind)) continue; seen.add(r.kind); macros.push({ name: r.kind.endsWith('장') ? r.kind : `${r.kind} 장`, slide: r.from }); }
   const byKind = new Map();
   for (const r of regions) { const k = byKind.get(r.kind) || { layouts: new Set(), slides: 0, regions: 0 }; k.layouts.add(at.get(r.from)?.layout || '(이름 없음)'); k.slides += r.count; k.regions++; byKind.set(r.kind, k); }
-  const body = slides.find((s, i) => slideKind(s, i, slides.length) === '본문');
+  const tail = closingFrom(slides), body = slides.find((s, i) => slideKind(s, i, tail) === '본문');
   const lines = [
     theme && [theme.titleFont && `제목 글꼴 ${theme.titleFont}`, theme.bodyFont && `본문 글꼴 ${theme.bodyFont}`, theme.accents?.length && `강조색 ${theme.accents.join(' ')}`].filter(Boolean).join(' · '),
     ...[...byKind].map(([kind, k]) => `${kind}: 레이아웃 ${[...k.layouts].join(' · ')} · 예시 ${k.slides}장${k.regions > 1 ? `(영역 ${k.regions}곳)` : ''}`),
@@ -1145,4 +1334,68 @@ export function pptxSkillDraft(ex, { name = '' } = {}) {
     regions: regions.map((r) => ({ from: r.from, name: r.name, kind: r.kind, slides: r.count, title: at.get(r.from)?.title || '' })),
     skill_save: { op: 'skill_save', name: name || '기관 발표 서식', instructions: [...new Set(lines)].join('\n'), macros, frame: { regions: regions.map((r) => ({ from: r.from, name: r.kind === '간지' ? r.name : r.kind })) }, mask: [] },
   };
+}
+
+// ── [hwpx-cowork] 2026-12-30 읽기 결과 보태기 — GenOffice 의 slides_read·slides_audit 결과에 우리 층에서 더한다(엔진은 그대로) ──────────
+const PX = 9525, RUNS_CHARS = 6000;
+/** 요소 id → 덱 요소(묶음 안까지). 첫 것을 쓴다 */
+function elementsById(t, elements, map = new Map()) {
+  for (const e of elements || []) { const id = t.elementDurableId(e); if (id && !map.has(id)) map.set(id, e); if (e.type === 'group') elementsById(t, e.children, map); }
+  return map;
+}
+/** 글 하나 → 색·굵기가 둘 이상인 문단만 [{p, runs:[{text, color?, bold?}]}] — setText 의 paragraphs[].runs 와 같은 꼴(글이 길면 앞부분만) */
+function mixedRuns(body) {
+  const out = [];
+  (body?.paragraphs || []).forEach((para, p) => {
+    const runs = []; const kinds = new Set();
+    for (const r of para.runs || []) {
+      if (!r.text) continue; const color = r.color || '', bold = !!r.bold; const last = runs.at(-1);
+      if (r.text.trim()) kinds.add(`${color}|${bold}`); else if (last) { last.text += r.text; continue; }
+      if (last && last.color === color && last.bold === bold) last.text += r.text; else runs.push({ text: r.text, color, bold });
+    }
+    if (kinds.size > 1) out.push({ p, runs: runs.map((r) => ({ text: clipText(r.text, 60), ...(r.color ? { color: r.color } : {}), ...(r.bold ? { bold: true } : {}) })) });
+  });
+  return out;
+}
+/** read(view='full') — 한 문단에 색·굵기가 섞인 글만 runs 를 단다(표는 칸마다 row·col). 모두 RUNS_CHARS 자까지, 넘으면 몇 요소가 빠졌는지 */
+function addRuns(t, opened, detail, maxChars) {
+  let room = Math.min(RUNS_CHARS, maxChars > 0 ? maxChars : RUNS_CHARS), omitted = 0;
+  const walk = (els, map) => {
+    for (const x of els || []) {
+      if (x.children) { walk(x.children, map); continue; }
+      const el = map.get(x.id); if (!el) continue;
+      const runs = el.type === 'table' ? (el.rows || []).flatMap((row, r) => (row || []).flatMap((c, k) => mixedRuns(c?.text).map((m) => ({ row: r, col: k, ...m })))) : mixedRuns(el.text); if (!runs.length) continue;
+      const size = JSON.stringify(runs).length; if (size > room) { omitted++; continue; } room -= size; x.runs = runs;
+    }
+  };
+  for (const page of detail.pages || []) { const slide = opened.deck.slides[page.index]; if (slide) walk(page.elements, elementsById(t, slide.elements)); }
+  if (omitted) detail.runs_omitted = `색·굵기가 섞인 요소 ${omitted}개의 토막(runs)은 길어서 뺐다 — slide=<0부터 차례> 로 한 장씩 읽는다`;
+}
+/**
+ * 가운데 맞춤 글이 상자보다 넓은 지적의 크기를 바로잡는다 — GenOffice 는 가장 긴 줄의 오른쪽 끝만 재므로(layout-audit.ts) 가운데 맞춤이면 넘친 폭의 절반만 센다.
+ * 제안대로 44px 를 넓혀도 다시 절반의 절반(20px)이 남았다 → 넘친 폭을 양쪽으로 세고, 가운데를 지키며 그만큼 넓힌 상자를 제안한다. 슬라이드보다 넓어지면 줄일 글자 비율을 적는다
+ */
+function fixWidthOverflow(t, opened, detail) {
+  const W = opened.deck.size.cx, SLACK = 4 * PX; const maps = new Map(); let touched = false;
+  for (const f of detail.issues || []) {
+    if (f.code !== 'text_overflow_width' || !(f.overflowPx > 0) || !f.box) continue; const slide = opened.deck.slides[f.slide]; if (!slide) continue;
+    if (!maps.has(f.slide)) maps.set(f.slide, elementsById(t, slide.elements)); const el = maps.get(f.slide).get(f.el); if (!el?.text) continue;
+    const shown = el.text.paragraphs.filter((p) => p.runs.some((r) => r.text.trim())); const center = el.text.anchorCtr || (shown.length > 0 && shown.every((p) => p.align === 'center'));   // 맞춤이 섞인 상자는 어느 줄이 넘쳤는지 모르므로 엔진의 값 그대로
+    const over = f.overflowPx * (center ? 2 : 1), was = f.message; const at = { x: Math.round(f.box.x * PX), y: Math.round(f.box.y * PX), cx: Math.round(f.box.w * PX), cy: Math.round(f.box.h * PX) };
+    if (center) {
+      f.overflowPx = over; f.message = f.message.replace(/by \d+px/, `by ${over}px (${over / 2}px on each side, centered text)`);
+      const cx = at.cx + over * PX + SLACK;
+      if (cx > W) delete f.suggest; else { const box = { ...at, ...(f.suggest?.box || {}), x: Math.max(0, Math.min(W - cx, at.x - (cx - at.cx) / 2)), cx }; f.suggest = { op: 'setTransform', target: { slide: t.slideDurableId(slide), el: f.el }, ...(f.suggest || {}), box: { ...box, x: Math.round(box.x), cx: Math.round(cx) } }; }
+    }
+    if (!f.suggest) { const ins = el.text.insets || { l: 91440, r: 91440 }, inner = at.cx - ins.l - ins.r; if (inner > 0) f.message += ` — the slide is too narrow for a wider box; scale the font to ${Math.floor((inner / (inner + over * PX)) * 100)}% or less`; }
+    if (f.message === was) continue; touched = true;
+    for (const s of detail.slides || []) if (s.slide === f.slide) s.issues = (s.issues || []).map((x) => (x === was ? f.message : x));
+  }
+  return touched;
+}
+/** GenOffice 읽기 결과(env)에 우리 것을 더한다 — slides_read full 의 runs · slides_audit 의 폭. 덱을 못 열면 GenOffice 결과 그대로 */
+export async function enrichPptxRead(tool, args, env, readBytes) {
+  const d = env?.detail; const full = tool === 'slides_read' && args?.full && d?.pages?.length, wide = tool === 'slides_audit' && d?.issues?.some((f) => f.code === 'text_overflow_width'); if (!full && !wide) return env;
+  try { const t = transfer(), opened = await t.openPptx(await readBytes()); if (full) addRuns(t, opened, d, Number(args.max_chars ?? args['max-chars']) || 0); else fixWidthOverflow(t, opened, d); } catch { /* 보태기만 — 읽기는 실패하지 않는다 */ }
+  return env;
 }

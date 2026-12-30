@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ServiceError } from './service.js';
-import { manualCatalog, advancedCatalog, exampleDocCatalog, agencySkillCatalog, agencyPptxCatalog, tutorialBytes, withTrackChangeOn } from './tutorial-catalog.js';
+import { manualCatalog, advancedCatalog, exampleDocCatalog, agencySkillCatalog, agencyPptxCatalog, pdfConvertCatalog, PDF_TUTORIAL_FILE, tutorialBytes, withTrackChangeOn } from './tutorial-catalog.js';
 import { seedTutorialExamples } from './tutorial-examples.js';
 import { writeFileAtomic } from './store.js';
 import { tutorialOwnerKey, ownsTutorial } from './tutorial-identity.js';
@@ -97,8 +97,10 @@ export function tutorialConfig(cfg) {
 // [hwpx-cowork] 2026-12-15 사용자 지시('운영 및 pc windows, pages 에 기본 셋팅을 1.결과보고서 2.AI로 보고서만들기 3.기관서식기능 4.AI연결 5.관리자 참고'):
 // 켜진 다섯의 차례가 메뉴 번호다. 「예시 문서 작성」 과정은 끔(그 연습 문서는 '[튜토리얼] 예시 문서 작성' 예시로 문서함에 들어간다 — server/examples/seed.json).
 // 2026-12-29 사용자 지시로 기관 서식 기능 바로 뒤에 PPT 기관 서식 기능(office 문서가 켜진 앱에서만 메뉴에 나온다 — server/tutorial-catalog.js agencyPptxCatalog).
+// 2026-12-30 사용자 지시로 만든 「PDF를 한글 문서·PPT로 바꾸기」는 그 뒤, AI 연결 앞(PDF 변환이 켜진 앱에서만 나온다 — pdfConvertCatalog).
+// 2026-12-30 사용자 지시로 「관리자 참고」는 앱·서버 기본 구성에서 모두 끔(web/tutorial-definition.js 도).
 // Pages 도 이 구성을 쓴다(deploy/github-pages/browser/service.js tutorial.preset 'app'). 꺼 둔 과정은 [튜토리얼 구성]에서 다시 켤 수 있게 목록에 남긴다
-export const APP_TUTORIAL_COURSES = Object.freeze([['report', true], ['ai-work', true], ['agency-skill', true], ['agency-pptx', true], ['ai-connect', true], ['example-doc', false], ['ai-requests', false], ['clipboard', false], ['ai-advanced', false], ['admin', true]]);
+export const APP_TUTORIAL_COURSES = Object.freeze([['report', true], ['ai-work', true], ['agency-skill', true], ['agency-pptx', true], ['pdf-convert', true], ['ai-connect', true], ['example-doc', false], ['ai-requests', false], ['clipboard', false], ['ai-advanced', false], ['admin', false]]);
 export function appTutorialDefinition() {
   const base = defaultTutorialDefinition();
   const courses = [];
@@ -112,7 +114,8 @@ export function appTutorialDefinition() {
   return { ...base, entryCourseId: 'report', courses };
 }
 
-export function createTutorial({ service, config }) {
+/** pdf = { hwpxOn(): PDF → HWPX 를 할 수 있나, pptx(bytes): PDF → PPTX 변환 | null } — 변환 엔진은 부르는 쪽이 넘긴다(웹판은 다른 엔진 길을 쓴다) */
+export function createTutorial({ service, config, pdf = {} }) {
   const recovery = createTutorialRecovery({ service });
   const office = createOfficeTutorials({ service });   // service.office 는 이 뒤에 붙는다(server/index.js) — 부를 때마다 본다
   const conf = () => tutorialConfig(config);
@@ -138,6 +141,7 @@ export function createTutorial({ service, config }) {
     ...exampleDocCatalog(root),
     ...agencySkillCatalog(root),
     ...agencyPptxCatalog(root, { office: office.enabled() }),
+    ...pdfConvertCatalog(root, { hwpx: !!pdf.hwpxOn?.() }),
     ...manualCatalog(root).filter((x) => x.id === 'admin'),
   ];
   const publicSource = ({ file, attachments, ...item }) => item;
@@ -309,7 +313,7 @@ export function createTutorial({ service, config }) {
     const selectedId = tutorialId || snapshot.definition.entryCourseId || items[0]?.id;
     const item = items.find(x => x.id === selectedId);
     if (!item) throw new ServiceError('NO_TUTORIAL', '튜토리얼을 찾을 수 없습니다', 404);
-    // 사용자가 다중 모듈 코스에서 원하는 모듈만 고른 경우(moduleKeys), 코스 순서를 유지하며 유효한 모듈만 필터링한다.
+    // moduleKeys: 메뉴의 '실습 모듈 선택'(2026-12-30 뺌)이 보내던 것 — 앞 판 화면이 아직 보낼 수 있어 받는다. 코스 순서를 유지하며 유효한 모듈만 필터링한다.
     let selectedModules = item.modules;
     if (Array.isArray(moduleKeys)) {
       const wanted = new Set(moduleKeys.map(k => String(k)));
@@ -340,6 +344,37 @@ export function createTutorial({ service, config }) {
     } catch (e) { await service.deleteDocument(made.id, user); throw e; }
     markSeen(user.name, auto ? 'auto' : 'start');
     return { docId: made.id, created: true, temporary: true, tutorialId: item.id, guided };
+  }
+
+  /**
+   * 「PDF를 한글 문서·PPT로 바꾸기」 — POST /api/tutorial/:id/convert { to } → { docId, kind?, … }. 연습용 PDF 를 실제 변환 엔진으로 바꿔 새 연습 문서를 만든다.
+   * 부른 연습 문서(PDF 를 보여 주던 첫 문서, 또는 완료한 다른 형식의 결과)는 그대로 둔다 — 첫 문서는 화면이 새 문서를 연 뒤 버린다.
+   * 새 문서의 안내는 pdf-convert 모듈의 그 형식 단계(stage)부터 잇는다(web/tutorial-modules/pdf-convert.js). 바꿀 파일은 늘 PDF_TUTORIAL_FILE — 받은 파일을 쓰지 않는다
+   */
+  async function convert(user, id, to) {
+    if (!canUse(user?.name)) throw new ServiceError('NOT_TUTORIAL', '튜토리얼을 사용할 수 없는 계정입니다', 403);
+    if (!['hwpx', 'pptx'].includes(to)) throw new ServiceError('BAD_TUTORIAL_FORMAT', '바꿀 형식은 hwpx 또는 pptx 입니다', 400);
+    return service.store.withDoc(`tutorial-start:${tutorialOwnerKey(user)}`, async () => {
+      const from = isOfficeId(id) ? office.mine(user, id) : ownSession(user, id);
+      const at = (from.tutorialModules || []).findIndex(m => m.moduleId === 'pdf-convert');
+      if (at < 0) throw new ServiceError('BAD_TUTORIAL_FORMAT', 'PDF 변환 튜토리얼의 연습 문서가 아닙니다', 400);
+      if (to === 'pptx' ? !(pdf.pptx && office.enabled()) : !pdf.hwpxOn?.()) throw new ServiceError('NOT_READY', `이 서버는 PDF 를 ${to.toUpperCase()} 로 바꾸지 못합니다`, 503);
+      const { title: _title, text: _text, ...own } = from.tutorialModules[at];   // 모듈 머리 안내는 첫 문서에서 이미 봤다
+      const extra = { tutorialOwnAi: true, tutorialSession: true, tutorialId: from.tutorialId, tutorialSourceId: from.tutorialSourceId,
+        tutorialModules: structuredClone([{ ...own, stage: to }, ...from.tutorialModules.slice(at + 1)]), tutorialDefinitionRevision: from.tutorialDefinitionRevision || null,
+        tutorialTitle: from.tutorialTitle, tutorialDescription: from.tutorialDescription, tutorialGuided: true, tutorialOwnerKey: tutorialOwnerKey(user) };
+      let bytes;
+      try { bytes = fs.readFileSync(path.join(root, PDF_TUTORIAL_FILE)); } catch (e) { throw new ServiceError('NO_TUTORIAL_DOC', `연습용 PDF 를 읽지 못했습니다: ${e.message}`, 500); }
+      const title = path.basename(PDF_TUTORIAL_FILE, '.pdf');
+      if (to === 'pptx') {
+        let out;
+        try { out = await pdf.pptx(bytes); } catch (e) { throw new ServiceError(e.code || 'CONVERT_FAILED', e.message, e.status || 500); }
+        return { docId: await office.startFrom(user, { title, kind: 'pptx', bytes: out.bytes }, extra), created: true, temporary: true, tutorialId: from.tutorialId, guided: true, kind: 'pptx' };
+      }
+      const made = await service.createDocument({ fileName: `${title}.pdf`, title, bytes, user, convertPdf: true, location: { space: 'private', owner: user.name },
+        extra: { ...extra, settings: { ...service._normSettings(null), editMode: 'realtime', aiApply: 'manual' } } });
+      return { docId: made.id, created: true, temporary: true, tutorialId: from.tutorialId, guided: true };
+    });
   }
 
   async function complete(user, id) {
@@ -378,5 +413,5 @@ export function createTutorial({ service, config }) {
     });
   }
 
-  return { conf, isUser, canUse, autoFor, introFor, askFor, visit, status, entry, progress, saveProgress, restore, start, complete, discard, definition, saveDefinition };
+  return { conf, isUser, canUse, autoFor, introFor, askFor, visit, status, entry, progress, saveProgress, restore, start, convert, complete, discard, definition, saveDefinition };
 }

@@ -120,7 +120,52 @@ const isBold = (w) => w != null && (/^(bold|bolder)$/i.test(w) || Number(w) >= 6
  * 엔진 SVG → resvg 로 칠할 SVG. 글자 자리는 그대로, <text> 의 font-family 맨 앞 이름과(없는 글꼴일 때) 합성 굵기 획만 바꾼다.
  * facts = paintFacts(…). → { svg, swapped(대체한 글자 수), strokes(합성 굵기를 더한 글자 수) }
  */
+/**
+ * [hwpx-cowork] 2026-12-30 그림 속 SVG(엔진이 WMF·EMF 를 바꾼 것 — <image href="data:image/svg+xml;base64,…">)를 쪽 SVG 안으로 편다.
+ * resvg 는 그림으로 넣은 SVG 에 글꼴을 넘기지 않아 그래프의 축·범례 글자가 모두 사라졌다(클라우드 실험 — 선과 막대만 남음). 자리·크기·늘림은 <image> 와 같게, id 는 그림마다 앞말을 붙인다
+ */
+export function inlineSvgImages(svg) {
+  if (typeof svg !== 'string' || !svg.includes('data:image/svg+xml;base64,')) return svg;
+  let n = 0;
+  return svg.replace(/<image\b([^>]*?)\s(?:xlink:)?href="data:image\/svg\+xml;base64,([^"]+)"([^>]*?)(?:\/>|>\s*<\/image>)/g, (all, a, b64, b) => {
+    const inner = Buffer.from(b64, 'base64').toString('utf8');
+    const m = /<svg\b([^>]*)>([\s\S]*)<\/svg>\s*$/.exec(inner); if (!m) return all;
+    const attrs = `${a} ${b}`; const get = (s, k) => new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(s)?.[1];
+    const box = Object.fromEntries(['x', 'y', 'width', 'height'].map((k) => [k, get(attrs, k)]));
+    if (box.width == null || box.height == null) return all;
+    const w = parseFloat(get(m[1], 'width')), h = parseFloat(get(m[1], 'height'));
+    const view = get(m[1], 'viewBox') || (w > 0 && h > 0 ? `0 0 ${w} ${h}` : null); if (!view) return all;
+    const id = `im${++n}-`;
+    const body = m[2].replace(/(\sid=")([^"]+)"/g, `$1${id}$2"`).replace(/url\((['"]?)#([^)'"]+)\1\)/g, `url(#${id}$2)`).replace(/(\s(?:xlink:)?href=")#([^"]+)"/g, `$1#${id}$2"`);
+    const rest = attrs.replace(/\s?(?:^|\b)(?:x|y|width|height|preserveAspectRatio|xlink:href|href)="[^"]*"/g, ' ').trim();
+    const nested = `<svg x="${box.x ?? 0}" y="${box.y ?? 0}" width="${box.width}" height="${box.height}" viewBox="${view}" preserveAspectRatio="${get(attrs, 'preserveAspectRatio') || 'xMidYMid meet'}">${body}</svg>`;
+    return rest ? `<g ${rest}>${nested}</g>` : nested;
+  });
+}
+
+// [hwpx-cowork] 2026-12-30 한컴 수식 글꼴(HyhwpEQ·HancomEQN)의 전용 코드 → 보통 글자. 그 글꼴이 실려 있지 않으면 쪽 그림의 수식이 모두 빈 상자였다(운영 서버·클라우드 모두).
+// 표의 원본은 엔진 vendor/rhwp/src/renderer/equation/hancom_glyphs.rs glyph(·semantic_fallback_glyph) — 고치면 함께 고친다. italic = 글자 자체가 기울어진 소문자
+const EQ_CODES = (() => {
+  const m = new Map(); const put = (from, text, italic = false) => [...text].forEach((ch, i) => m.set(from + i, { ch, italic }));
+  put(0xe000, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'); put(0xe0e5, 'abcdefghijklmnopqrstuvwxyz', true); put(0xe034, '123456789'); put(0xe03d, '0');
+  for (const [code, ch] of [[0xe042, '%'], [0xe044, '('], [0xe045, ')'], [0xe046, '−'], [0xe047, '='], [0xe048, '+'], [0xe04f, ':'], [0xe050, "'"], [0xe052, ','], [0xe055, '<'], [0xe056, '>'], [0xe067, '∑']]) put(code, ch);
+  put(0xe085, 'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'); put(0xe09d, 'αβγδεζηθικλμνξοπρστυφχψω');
+  return m;
+})();
+const xmlText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export function equationText(svg, families) {
+  if (!/font-family="[^"]*(?:HyhwpEQ|HancomEQN)/i.test(svg)) return svg;
+  return svg.replace(/<text\b([^>]*\sfont-family="(?:&apos;)?(HyhwpEQ|HancomEQN)[^"]*"[^>]*)>([^<]*)<\/text>/gi, (all, attrs, face, text) => {
+    if (families?.has(face.toLowerCase())) return all;
+    let italic = false; let hit = false; const out = [...text].map((c) => { const e = EQ_CODES.get(c.codePointAt(0)); if (!e) return c; hit = true; italic ||= e.italic; return xmlText(e.ch); }).join('');
+    if (!hit) return all;
+    const a = italic ? attrs.replace(/transform="matrix\(([-\d.e]+) 0 (-?[\d.e-]+) ([-\d.e]+) /, (m, x, c, d) => `transform="matrix(${x} 0 ${(Number(c) - 0.2 * Number(d)).toFixed(3)} ${d} `) : attrs;
+    return `<text${a}>${out}</text>`;
+  });
+}
+
 export function prepareSvgForResvg(svg, facts) {
+  svg = equationText(inlineSvgImages(svg), facts?.families);
   if (!facts || typeof svg !== 'string' || !svg.includes('<text')) return { svg, swapped: 0, strokes: 0 };
   const { families, serif, sans } = facts;
   const memo = new Map();   // font-family 값 → { value(바꾼 값), family(칠할 이름 소문자) }

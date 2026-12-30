@@ -42,7 +42,7 @@ type FontEntry = ProjectedWebFontEntry & { weight?: string; style?: string };`,
     id: 'local-font-catalog-targets-import', file: 'src/core/local-fonts.ts',
     why: '현재 문서의 사용 글꼴과 KoPub 한영 별칭으로 파일 읽기 대상을 제한한다',
     anchor: "import { REGISTERED_FONTS } from './font-loader.ts';",
-    replace: a => `${a}\nimport { exactLocalFaceNames, getDocumentFontNames } from ${JSON.stringify(localFaces)};`,
+    replace: a => `${a}\nimport { catalogKoreanFaceName, exactLocalFaceNames, getDocumentFontNames } from ${JSON.stringify(localFaces)};`,
   },
   {
     id: 'local-font-catalog-lazy-signature', file: 'src/core/local-fonts.ts',
@@ -130,6 +130,17 @@ ${a}`,
     }, {
       families: knownKoreanFontNames({ postscriptName: typeof data.postscriptName === 'string' ? data.postscriptName : '' })?.families ?? [],
       fullNames: knownKoreanFontNames({ postscriptName: typeof data.postscriptName === 'string' ? data.postscriptName : '' })?.fullNames ?? [],`,
+  },
+  // [hwpx-cowork] 2026-12-30 사용자 신고(글꼴을 바꿔도 안 바뀜): 이름표에 한국어 가족 이름만 있고 전체 이름은 영어인 글꼴(페이퍼로지 —
+  // 가족 '페이퍼로지', 전체 'Paperlogy 7 Bold')은 문서가 쓰는 굵기들이 목록에서 '페이퍼로지' 하나로 합쳐져 굵기를 고를 수 없었다 →
+  // 설치 글꼴 목록(installed-local-faces.json)에 오른 그 face 의 한국어 이름('페이퍼로지 7 Bold' — 문서·엔진 폭 표와 같은 이름)을 먼저 쓴다. 이름을 지어내지 않는다.
+  {
+    id: 'local-font-display-name-keeps-weight', file: 'src/core/local-fonts.ts',
+    why: '한국어 가족 이름만 있는 글꼴도 굵기마다 따로 목록에 보인다',
+    anchor: `    ?? families.find(name => HANGUL_RE.test(name))
+`,
+    replace: a => `    ?? fullNames.map(name => catalogKoreanFaceName(name)).find(Boolean)
+${a}`,
   },
   // [hwpx-cowork] 2026-12-15 같은 보고: 글꼴 메뉴의 '시스템' 목록은 대체 웹 글꼴이 등록된 이름(굴림체 → D2Coding 등, REGISTERED_FONTS)을
   // 뺐다 — 이 PC 에 실제로 설치된 굴림체·바탕체·궁서까지 숨었다. 메뉴에는 설치된 글꼴을 모두 보인다('모두'는 같은 이름을 한 번만).

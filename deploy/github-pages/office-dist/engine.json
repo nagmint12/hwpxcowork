@@ -1,8 +1,16 @@
 {
- "bytes": 4174699,
- "sha256": "0caeb982d7466f2af9414d049d44aea0824f9b306ba015fb275639993ddb3b1d",
+ "bytes": 4176626,
+ "sha256": "0e0c6e8d4fdaab9bee13ae3a1d579948cf2df1cadd8840e7e018457b422df90d",
  "applied": [
   "overlay:apps/slides/src/main/hwpx-text-styles.ts",
+  "pptx-edit-chart-smooth",
+  "pptx-edit-pie-palette",
+  "pptx-find-replace-element-ref",
+  "pptx-layout-master-placeholder",
+  "pptx-new-chart-defaults",
+  "pptx-pie-legend-size",
+  "pptx-pie-palette",
+  "pptx-set-layout-master-placeholder",
   "pptx-transfer-default-ct-order",
   "slides-bold-in-name-face",
   "slides-system-family-index",

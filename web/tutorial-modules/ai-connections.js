@@ -1,49 +1,34 @@
-// 'AI 연결' 실습(2026-11-13 재구성). 글은 web/tutorial-connect.js 에 있고(내려받는 한/글 가이드와 같은 글), 이 파일은 화면 단계로 엮는다.
-// 순서 = 연결 우선순위: ① 내 PC의 Codex·Claude Code(먼저) ② ChatGPT 웹(선택·고급) ③ API 키(선택·유료).
-// 붙여넣을 내용은 복사 상자(commandExample), 실제 계정 화면은 그림(image)으로만 보여 주고 아무것도 저장하지 않는다.
-import { connectGuide, CONNECT_TIERS, CONNECT_SOURCES, EXAMPLE_MCP_URL } from '../tutorial-connect.js';
-import { stepHelpers, el, image, practice, external, commandExample } from './common.js';
+// 'AI 연결' 안내(2026-12-30 다시 씀 — Windows 앱을 혼자 쓰는 기준). 글은 web/tutorial-connect.js 에 있고(연습 문서와 같은 글), 이 파일은 화면 단계로 엮는다.
+// 앱에서는 진짜 [실행기 관리] 창을 열어 준다(창이 따로 떠서 안내 카드와 나란히 본다). 연결하지 않아도 끝까지 볼 수 있다 — 넘어가는 조건을 두지 않는다.
+import { connectGuide, CONNECT_HELP } from '../tutorial-connect.js';
+import { stepHelpers, image, external } from './common.js';
 
 export function buildAiConnections(env) {
-  const { ctx, config } = env;
+  const { config, rectOf, pad, q } = env;
   const { finish, intro } = stepHelpers(env);
-  let mcpUrl = '';
-  try { mcpUrl = config.browserPersonal ? EXAMPLE_MCP_URL : new URL('/mcp', config.publicUrl || location.origin).href; } catch { mcpUrl = EXAMPLE_MCP_URL; }
-  const guide = connectGuide(mcpUrl);
+  const guide = connectGuide({ web: !!config?.browserPersonal });
   const item = id => guide.find(step => step.id === id);
-  const at = title => steps.findIndex(step => step.title === title);
-  const blocks = (root, id) => { for (const block of item(id).blocks || []) commandExample(root, block.label, block.value); };
-  const base = (id, extra = {}) => ({ title: item(id).title, text: item(id).text, center: true, next: '다음 단계', example: root => blocks(root, id), ...extra });
-  const choose = root => {
-    const group = el('div', null, 'tour-choices'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', '연결 방법 선택');
-    for (const tier of CONNECT_TIERS) {
-      const b = el('button', tier.choice); b.type = 'button'; b.title = tier.note; b.setAttribute('aria-pressed', String((ctx.connectionChoice || 'agent') === tier.id));
-      b.addEventListener('click', () => { ctx.connectionChoice = tier.id; for (const other of group.children) other.setAttribute('aria-pressed', String(other === b)); });
-      group.append(b);
-    }
-    root.append(group);
-  };
-  const firstOf = { agent: item('token').title, chatgpt: item('chatgpt-add').title, api: item('api').title };
-  const steps = [
-    intro('AI 연결 — 내 PC의 AI부터', '내 PC에서 쓰는 Codex나 Claude Code를 이 문서 서버에 연결하면, 웹에서 보낸 요청을 바로 처리합니다. 이미 쓰는 구독 요금제로 처리하므로 추가 비용이 없습니다. ChatGPT 웹 연결(고급)과 API 키(유료)는 필요할 때만 고릅니다.'),
-    { title: '어떤 AI를 연결할까요', center: true,
-      text: CONNECT_TIERS.map((tier, i) => `${'①②③'[i]} ${tier.chapter}: ${tier.note}`).join('\n'),
-      example: choose, next: 'Codex·Claude Code 연결하기',
-      action: { label: '고른 안내 보기', run: () => at(firstOf[ctx.connectionChoice] || firstOf.agent) } },
-    base('token'),
-    base('vscode'),
-    base('codex', { example: root => { blocks(root, 'codex'); external(root, CONNECT_SOURCES.codex, 'Codex MCP 공식 안내 ↗'); } }),
-    base('claude', { example: root => { blocks(root, 'claude'); external(root, CONNECT_SOURCES.claude, 'Claude Code MCP 공식 안내 ↗'); } }),
-    base('check', { next: '완료 단계로', nextTo: finish.title, action: { label: '선택 연결도 보기', run: () => at(item('chatgpt-add').title) } }),
-    base('chatgpt-add', { next: '입력 화면 보기',
-      example: root => { image(root, 'chatMenu', [1486, 20, 92, 52], env.advance); external(root, 'https://chatgpt.com/plugins', 'ChatGPT Plugins 열기 ↗'); } }),
-    base('chatgpt-form', { next: '사용 방법 보기',
-      example: root => { image(root, 'chatForm', [35, 605, 1128, 82], env.advance, [0, 220, 1200, 860]); blocks(root, 'chatgpt-form'); practice(root, [{ label: 'Name', value: 'HWPX 공동 검토' }, { label: 'Authentication', value: 'OAuth' }]); } }),
-    base('chatgpt-use', { next: 'API 키(유료)도 보기', action: { label: '완료 단계로', run: () => at(finish.title) },
-      example: root => { blocks(root, 'chatgpt-use'); external(root, CONNECT_SOURCES.chatgpt, 'OpenAI 공식 MCP 안내 ↗'); } }),
-    base('api', { next: '완료 단계로', nextTo: finish.title,
-      example: root => { image(root, 'apiCreate', [850, 370, 270, 70], env.advance); practice(root, [{ label: '연결', value: 'API' }, { label: '모델 ID', value: '내 계정에서 쓸 수 있는 모델' }, { label: 'API 키 — 실제 키가 아닌 예시', value: 'demo-not-a-real-key', secret: true }], '입력 위치를 보여 주는 예시입니다. 키와 계정 설정은 저장하지 않습니다.'); } }),
-    finish,
+  const bridge = () => globalThis.window?.hwpxDesktopEnvironment;
+  const canOpen = () => typeof bridge()?.openRunnerManager === 'function';
+  const base = (id, extra = {}) => ({ title: item(id).title, text: item(id).text, center: true, next: '다음 단계', ...(item(id).image ? { example: root => image(root, item(id).image) } : {}), ...extra });
+  const icon = () => rectOf(q('[data-testid="office-app-menu"]'));
+  const menu = () => rectOf(q('[data-testid="office-product-menu"]'));
+  const openManager = { label: '실행기 관리 열기', run: () => { bridge().openRunnerManager(); }, show: canOpen };
+  return [
+    intro('AI 연결 — 내가 구독하는 AI 쓰기', '구독하는 AI를 앱에 연결합니다. 설정 파일이나 명령어 없이 앱에서 누르기만 하면 됩니다.'),
+    base('choose'),
+    base('open', { center: false, motionMode: 'click', action: openManager,
+      text: () => (canOpen() ? item('open').text : `${item('open').text}\n지금은 브라우저로 보고 있어 이 메뉴가 없습니다. Windows 앱에서 여세요.`),
+      // 메뉴를 열면 [실행기 관리] 줄로 옮겨 간다. 카드는 메뉴가 펼쳐질 자리를 비켜 선다(가리면 그 줄을 누를 수 없다)
+      ring: () => (canOpen() ? pad((menu() && rectOf(q('[data-testid="cowork-runners"]'))) || icon(), 4) : null),
+      open: () => { const at = canOpen() ? icon() : null; return menu() || (at ? { x: at.x, y: at.y, w: 280, h: 420 } : null); } }),
+    base('add', { action: openManager }),
+    base('login', { action: openManager }),
+    base('check', { action: openManager,
+      text: () => { const ai = env.connectedAi?.(); return ai ? `지금 ${ai}에 연결되어 있습니다.\n${item('check').text}` : `${item('check').text}\n아직 연결된 AI가 없습니다. 연결하면 이 글이 바뀝니다. 나중에 연결해도 됩니다.`; } }),
+    base('first'),
+    base('trouble'),
+    base('other', { next: '연습 마치기', example: root => external(root, CONNECT_HELP, '사용 설명서 2.1 AI 연결 ↗') }),
+    { ...finish, text: '구독하는 AI를 연결하고 쓰는 방법을 보았습니다. 완료하면 같은 내용의 안내 문서를 내 문서함에 보관합니다.' },
   ];
-  return steps;
 }

@@ -86,7 +86,11 @@ export function scalePartXml(xml, fx, fy, ff = Math.min(fx, fy)) {
   s = attr('a:off', 'x|y', xy)(s); s = attr('a:ext', 'cx|cy', xy)(s);
   s = attr('a:chOff', 'x|y', xy)(s); s = attr('a:chExt', 'cx|cy', xy)(s);
   // 글자 크기·자간·간격(1/100pt) — 1pt(100) 아래로는 줄이지 않는다
-  const font = (k, v) => String(Math.max(100, Math.round(Number(v) * ff)));
+  // [hwpx-cowork] 2026-12-30 비율로 바뀐 글자 크기는 0.5pt 단위로 내린다(사용자 지시 — 50.80cm 서식의 58pt 가 33.87cm 덱에서 38.67pt 가 됐다 → 38.5pt. 내림이라 상자를 넘지 않는다).
+  // 글자 비율이 1(0.1% 안쪽 — 와이드스크린은 파일마다 폭이 12192000·12188825 처럼 조금 다르다)이면 원래 크기(14.6pt 같은 값)를 그대로 둔다.
+  // 1.0005 = 그 폭 차이의 몫 — 24pt 의 2/3 이 15.99pt 로 셈해져 15.5pt 로 떨어지지 않게
+  const same = Math.abs(ff - 1) < 1e-3;
+  const font = (k, v) => (same ? v : String(Math.max(100, k === 'sz' ? Math.floor((Number(v) * ff * 1.0005) / 50) * 50 : Math.round(Number(v) * ff))));
   for (const tag of ['a:rPr', 'a:defRPr', 'a:endParaRPr']) s = attr(tag, 'sz|kern', font)(s);
   for (const tag of ['a:rPr', 'a:defRPr', 'a:endParaRPr']) s = attr(tag, 'spc', (k, v) => String(Math.round(Number(v) * ff)))(s);
   s = attr('a:spcPts', 'val', ff)(s); s = attr('a:buSzPts', 'val', ff)(s);
@@ -96,7 +100,25 @@ export function scalePartXml(xml, fx, fy, ff = Math.min(fx, fy)) {
   s = attr('a:pPr', 'marL|indent|defTabSz', fx)(s);
   s = attr('a:tab', 'pos', fx)(s);
   s = attr('a:gridCol', 'w', fx)(s); s = attr('a:tr', 'h', fy)(s);
-  return s;
+  // [hwpx-cowork] 2026-12-30 그림자·번짐·입체의 길이와 표 칸 여백도 같은 비율로 — 두면 줄인 장에서 그림자가 상자에 견줘 커진다
+  for (const tag of ['a:outerShdw', 'a:innerShdw', 'a:reflection', 'a:prstShdw']) s = attr(tag, 'blurRad|dist', ff)(s);
+  for (const tag of ['a:glow', 'a:softEdge', 'a:blur']) s = attr(tag, 'rad', ff)(s);
+  for (const tag of ['a:bevel', 'a:bevelT', 'a:bevelB']) s = attr(tag, 'w|h', ff)(s);
+  s = attr('a:sp3d', 'extrusionH|contourW|z', ff)(s); s = attr('a:bodyPr', 'spcCol', fx)(s);
+  s = attr('a:tcPr', 'marL|marR', fx)(s); s = attr('a:tcPr', 'marT|marB', fy)(s);
+  return Math.abs(fx - 1) < 1e-3 && Math.abs(fy - 1) < 1e-3 ? s : defaultInsets(s, fx, fy);
+}
+
+/**
+ * [hwpx-cowork] 2026-12-30 여백을 적지 않은 글상자·표 칸은 PowerPoint 기본값(좌우 0.1in·위아래 0.05in)이라 비율로 줄여도 그대로 남아 글 자리가 좁아졌다 — 줄인 기본값을 적는다.
+ * 레이아웃·마스터에서 물려받는 자리 표시자는 두고(마스터 자신의 것만 적는다), 적힌 여백은 앞에서 비율로 바꿨다
+ */
+function defaultInsets(xml, fx, fy) {
+  const add = (el, sides) => sides.reduce((out, [k, v, f]) => (new RegExp(`\\s${k}="`).test(out) ? out : out.replace(/\s*(\/?)>$/, ` ${k}="${Math.round(v * f)}"$1>`)), el);
+  const INS = [['lIns', 91440, fx], ['tIns', 45720, fy], ['rIns', 91440, fx], ['bIns', 45720, fy]], MAR = [['marL', 91440, fx], ['marR', 91440, fx], ['marT', 45720, fy], ['marB', 45720, fy]];
+  const master = /<p:sldMaster\b/.test(xml);
+  return xml.replace(/<p:sp(?=[\s>])[\s\S]*?<\/p:sp>/g, (sp) => (/<p:ph\b/.test(sp) && !master ? sp : sp.replace(/<a:bodyPr\b[^>]*>/, (el) => add(el, INS))))
+    .replace(/<a:tc(?=[\s>])[\s\S]*?<\/a:tc>/g, (tc) => (/<a:tcPr\b/.test(tc) ? tc.replace(/<a:tcPr\b[^>]*>/, (el) => add(el, MAR)) : tc.replace(/(<a:extLst\b[\s\S]*?<\/a:extLst>)?<\/a:tc>$/, (end) => add('<a:tcPr/>', MAR) + end)));
 }
 
 /**

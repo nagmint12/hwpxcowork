@@ -1,3 +1,4 @@
+import { toCaretRange } from '../engine/caret-offset';
 import type { CommandServices } from '@/command/types';
 import type { SearchResult, ReplaceResult, ReplaceAllResult, DocumentPosition } from '@/core/types';
 
@@ -20,6 +21,9 @@ export type FindMode = 'find' | 'replace';
  */
 export function navigateToSearchHit(ih: ReturnType<CommandServices['getInputHandler']>, hit: SearchResult): void {
   if (!ih || !hit.found) return;
+  // [hwpx-cowork] 2026-12-30 찾은 자리는 글자 번호다 — 개체가 든 문단에서 표시가 한 글자 앞에 섰다.
+  const wasm = (ih as any).wasm as import('@/core/wasm-bridge').WasmBridge;
+  const caretRange = (pos: DocumentPosition) => toCaretRange(wasm, pos, hit.charOffset!, hit.charOffset! + hit.length!);
 
   const cell = hit.cellContext;
   // [hwpx-cowork] 2026-12-03 글상자·중첩 표 칸 매치(감사 D5) — cellPath 로 캐럿을 그 칸·글상자 문단에 둔다.
@@ -40,12 +44,14 @@ export function navigateToSearchHit(ih: ReturnType<CommandServices['getInputHand
       cellPath: path.map((e) => ({ ...e })),
       ...(boxes.some(Boolean) ? { isTextBox: true } : {}),
     };
+    const found = caretRange(pathPos);
+    pathPos.charOffset = found.start;
     const cur = (ih as any).cursor;
     cur?.clearSelection();
     cur?.moveTo(pathPos);
     if (cur) {
       cur.setAnchor();
-      cur.moveTo({ ...pathPos, charOffset: hit.charOffset! + hit.length! });
+      cur.moveTo({ ...pathPos, charOffset: found.end });
     }
     (ih as any).updateCaret?.();
     return;
@@ -65,7 +71,9 @@ export function navigateToSearchHit(ih: ReturnType<CommandServices['getInputHand
         paragraphIndex: hit.para!,
         charOffset: hit.charOffset!,
       };
-  const endPos = { ...startPos, charOffset: hit.charOffset! + hit.length! };
+  const found = caretRange(startPos);
+  startPos.charOffset = found.start;
+  const endPos = { ...startPos, charOffset: found.end };
 
   // 선택 영역으로 하이라이트: anchor → start, cursor → end
   const cursor = (ih as any).cursor;
@@ -594,7 +602,7 @@ export class FindDialog {
     // 현재 매치를 건너뛰고 이전 매치를 찾을 수 있다.
     // [hwpx-cowork] 2026-12-03 캐럿이 표 칸·글상자 안이면 그 경로에서 찾는다 — 종전에는 칸 문단 번호를 본문 문단 번호로
     // 읽어 같은 매치로 되돌아갔다(감사 D5③). 바꾼 뒤에는 바꾼 글 뒤에서 이어 찾는다(fromOverride).
-    let from: FindAt = fromOverride ?? findAtFromCaret(pos);
+    let from: FindAt = fromOverride ?? findAtFromCaret(this.services.wasm, pos);
     if (!fromOverride && !forward && this.currentHit?.found) from = findAtOfHit(this.currentHit);
 
     const hadHit = Boolean(this.currentHit?.found);

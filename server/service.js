@@ -15,9 +15,11 @@ import { stripCaptionNumber, sectionTextWidth, legacyCellText } from '../engine/
 import { imageInfo } from '../engine/picture.js';
 import { normChart, renderChart, ChartError } from './chart.js';
 import { normalizeNativeChart, chartDataFromTable, chartDimensions, nativeChartDocument } from './native-chart.js';
+import { usableNumberForm } from '../engine/object-conventions.js';
 import { normUnit, normNotes, insertUnitParagraph, attachNotes, addChartCaption } from '../engine/captions-notes.js';
 import { normSvg, renderSvg, FigureError } from './figure-svg.js';
 import { imageForModel } from './image-convert.js';
+import { metafilePng } from './metafile-view.js';
 import { Attachments, displayName, safeExt } from './attachments.js';
 import { openSkillArchive, skillText, SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
 import * as MT from './memotext.js';
@@ -31,7 +33,7 @@ import { validEditUsage } from './edit-usage.js';
 import { normalizeTableOps } from './table-schema.js';
 import { normalizePageLayoutOps } from './page-layout-schema.js';
 import { getPageLayout, editPageLayout, warmStandardStyleSource, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, pagePartsShape, layoutSizesDigest, anchorLateSplits, resolveLateSplits, describePartsChange, describeParaCounts, layoutOpsRefs, remapLayoutOps, retargetCodeOps, isAgencyInsertion, isBlankNewDocument, firstParagraphHoldsNoContent } from '../engine/page-layout.js';
-import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES, tocCommandStyles, setTocCommandStyles, rewriteTocCommand, withTocRightTab, applyTocLevels, inferTocLevels, tocRowSources, shiftTocPageNumbers } from '../engine/toc.js';
+import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES, tocCommandStyles, setTocCommandStyles, rewriteTocCommand, withTocRightTab, applyTocLevels, tocLevelLooks, tocHeading, setTocHeading, inferTocLevels, tocRowSources, shiftTocPageNumbers } from '../engine/toc.js';
 import { readZipSync } from '../engine/zip-sync.js';
 import { agencySkillOn, agencySkillFromConfig, setAgencySkill } from './agency-flag.js';
 import { documentFormatGuide, agencyFormatGuide, standardObjectNote, AGENCY_FORMAT_LABEL } from './format-guide.js';
@@ -553,7 +555,8 @@ function normTable(t, storedLook = null, doc = null, mergeNotes = null, lookNote
   // 캡션은 제목 글만 — 번호('[표 3]'·'표 3.')는 문서에 넣을 때 한글 자동 번호가 단다
   // 단위 줄(unit)·주석(notes — 줄 배열)은 준 것만 싣는다(2026-11-17, §10.4 나-8 — 놓는 꼴은 engine/captions-notes.js). 없으면 예전 제안과 같은 꼴
   const unit = normUnit(t.unit); const notes = normNoteLines(t.notes, 'BAD_TABLE');
-  const merges = normMerges(t.merges, norm.length, cols, { notes: mergeNotes });
+  // [hwpx-cowork] 2026-12-30 자료 표 꼴(grid)에 merges:[] 를 분명히 적었으면 '병합 없음'으로 두어 꼴의 병합도 하지 않는다(engine/agency/table-look.js planTableLook)
+  const merges = normMerges(t.merges, norm.length, cols, { notes: mergeNotes }) ?? (Array.isArray(t.merges) && t.look?.kind === 'grid' ? [] : null);
   const like = typeof t.like === 'string' && t.like.trim() ? t.like.trim() : null;
   // [hwpx-cowork] 2026-12-03 표 꼴(engine/agency/table-look.js — 기관 서식 skill 이 켜졌을 때만): MCP 가 묶음의 꼴 이름을 JSON 으로 풀어 온다. 새 쪽에서 시작(pageBreakBefore)
   let look = null;
@@ -586,11 +589,11 @@ function normTable(t, storedLook = null, doc = null, mergeNotes = null, lookNote
     }
     if (pics.size) pictureAids = Object.fromEntries(pics);
     try {
-      const plan = planTableLook(look, norm.length, cols, { headerRows, merges, totalRow: t.totalRow, lastLabel: norm.at(-1)[0] });
+      const plan = planTableLook(look, norm.length, cols, { headerRows, merges, totalRow: t.totalRow, lastLabel: norm.at(-1)[0], texts: norm });
       lookMerges = plan.merges;
       // [hwpx-cowork] 2026-12-21 18번 재시험: 꼴의 머리 병합(r0c0:r0c1)이 AI 가 따로 준 머리 칸 글 「구 분」·「번호」를 한 칸의 두 문단으로 모았는데 영수증에 말이 없었다 —
       // 병합(engine/table-edit.js merge)은 글 있는 칸의 문단을 차례로 잇는다. 막지 않고 사실과 고치는 길을 영수증 한 줄로(제안의 VERIFY_NOTE)
-      if (lookNotes) lookNotes.push(...lookMergeTextNotes(plan.merges, norm));
+      if (lookNotes) lookNotes.push(...lookMergeTextNotes(plan.merges, norm), ...plan.skippedMerges.map((s) => `꼴의 병합 ${s} 은 하지 않음 — 그 자리의 칸마다 글이 있다. 꼴대로 한 칸으로 하려면 왼쪽 위 칸에만 글을 주고 덮이는 칸은 ''`));
       // [hwpx-cowork] 2026-12-25(9) 꼴의 열 너비를 쓰지 않은 표(열 수가 다르거나 글과 크게 어긋남)는 사실 한 줄 — AI 가 열 너비를 정했으면(col_widths·edits) 말하지 않는다
       if (lookNotes && !t.edits?.some?.((e) => e?.op === 'col_widths')) { const got = lookWidths(look, norm, { headerRows, merges: [...(merges || []), ...plan.merges] });
         if (got?.by === 'text') lookNotes.push({ width: `열 너비는 칸 글 길이로 정했다(${got.widthsMm.map((x) => Math.round(x)).join('·')}mm) — ${look.col_widths_mm.length !== cols ? `꼴은 ${look.col_widths_mm.length}열, 이 표는 ${cols}열` : `꼴의 너비로는 줄이 ${got.was}줄, 글 길이로는 ${got.lines}줄(어림)`}. 다르게 하려면 col_widths` }); }
@@ -604,15 +607,16 @@ function normTable(t, storedLook = null, doc = null, mergeNotes = null, lookNote
     try {
       // [hwpx-cowork] 2026-12-04 실제 문서의 스타일·본보기와 요청한 병합·캡션을 갖춘 사본에서 검사한다.
       const scratch = new HwpxDoc(containerFromBytesSync(doc ? docBytesSync(doc) : blankTemplateBytes()));
-      const mergedCells = merges || (like ? scratch.tableMergesLike(like, norm.length, cols) : []);
-      const made = scratch.insertTableAfter(0, scratch.sections[0].bodyParas.length - 1, { rows: norm, headerRows, caption: t.caption, like, conv: !like && !look ? normTableConv(t.conv).conv ?? null : null });
+      const mergedCells = merges || (like ? scratch.tableMergesLike(like, norm.length, cols, { rows: norm, headerRows, totalRow: t.totalRow }) : []);
+      const made = scratch.insertTableAfter(0, scratch.sections[0].bodyParas.length - 1, { rows: norm, headerRows, caption: t.caption, like, totalRow: t.totalRow, conv: !like && !look ? normTableConv(t.conv).conv ?? null : null });
       for (const m of [...(mergedCells || []), ...lookMerges]) { const [row_from, col_from, row_to, col_to] = m.match(/\d+/g).map(Number); scratch.editTable(made.tableKey, [{ op: 'merge', range: { row_from, row_to, col_from, col_to } }]); }
       scratch.editTable(made.tableKey, edits, { dryRun: true });
     } catch (e) { throw new ServiceError('BAD_TABLE', `표 edits 를 미리 해 보지 못했습니다: ${e.message}`); }
   }
   return { rows: norm, headerRows, caption: stripCaptionNumber(MT.xmlSafe(t.caption || '').replace(/\s*\n\s*/g, ' ')).slice(0, 300), ...(unit ? { unit } : {}), ...(notes ? { notes } : {}), ...(edits ? { edits } : {}),
     ...(merges ? { merges } : {}), ...(like ? { like } : {}), ...(look ? { look } : {}), ...(pictureAids ? { pictureAids } : {}),
-    ...(look && typeof t.totalRow === 'boolean' ? { totalRow: t.totalRow } : {}), ...(agency && typeof t.pageBreakBefore === 'boolean' ? { pageBreakBefore: t.pageBreakBefore } : {}),
+    ...(typeof t.totalRow === 'boolean' ? { totalRow: t.totalRow } : {}), ...(agency && typeof t.pageBreakBefore === 'boolean' ? { pageBreakBefore: t.pageBreakBefore } : {}),
+    ...(!like && usableNumberForm(t.numberForm) ? { numberForm: usableNumberForm(t.numberForm) } : {}),   // [hwpx-cowork] 2026-12-30 지정된 기관 서식의 캡션 번호 꼴
     ...(!like && !look ? normTableConv(t.conv) : {}) };   // [hwpx-cowork] 2026-12-10 §39.2 개체 관례로 정한 캡션 자리·폭(만들 때 정해 반영 때까지 — server/object-defaults.js)
 }
 // [hwpx-cowork] 2026-12-21 표 꼴 병합 범위 안에 글 있는 칸이 둘 이상이면 알림 한 줄씩(그 칸 글들이 왼쪽 위 칸에 문단으로 이어진다)
@@ -1848,7 +1852,7 @@ export class Service {
     const FIRST = 's0/p0';
     // [hwpx-cowork] 2026-12-18 fill·codes 등(FOREIGN_KEYS — server/mcp2/nested-refs.js)의 주소는 뼈대·예시 원본의 주소다 — 이 문서의 첫 문단이 아니다.
     // 세면 기관 서식 insert_document 의 fill[].at 's0/p0' 때문에 메모 전용 문단이 따로 끼워져 넣기가 s0/p1 뒤로 밀리고, 그 new_section 이 메모·빈 문단만 든
-    // 빈 첫 쪽을 만들었다(샘플 30개 평가 7건 — artifacts/blank-first-page-20261218)
+    // 빈 첫 쪽을 만들었다(샘플 30개 평가 7건)
     const hits = (v, k = null) => !['after', 'from', 'to', 'resource', 'attachment_id'].includes(k) && !FOREIGN_KEYS.has(k) && (
       (typeof v === 'string' && (v === FIRST || v.startsWith(`${FIRST}/`) || v.startsWith(`${FIRST}#`)))
       || (Array.isArray(v) && v.some((x) => hits(x)))
@@ -3909,7 +3913,7 @@ export class Service {
       const order = peers.length && Number.isFinite(t.order) ? Number(t.order) : null;   // 번호 대신 쓸 자리(바로 반영 차례 — 뒤 op 의 첫 번호 − 0.5)
       // [hwpx-cowork] 2026-12-21 toc replace(직접 쓴 목차를 새 차례로): 바꿀 첫 문단이 새 쪽에서 시작하면(쪽 나눔) 새 차례 첫 줄도 새 쪽에서 — 그 문단은 차례 뒤에 지워진다
       const pageBreak = !reg && t.replaceFirst ? (() => { try { const r = doc.resolve(bodyRefOf(String(t.replaceFirst))); return /^<hp:p\b[^>]*\spageBreak="1"/.test(r.sec.xml.slice(r.p.start, r.p.start + 300)); } catch { return false; } })() : false;
-      p.toc = { ...(reg ? { fieldId: reg.fieldId, ...(recollect ? { recollect } : {}) } : { create: true, collectStyles, ...(pageBreak ? { pageBreak: true } : {}), ...(Array.isArray(t.lists) && t.lists.length ? { lists: [...new Set(t.lists.map(String))] } : {}) }), ...(levels ? { levels } : {}), ...(peers.length ? { peers } : {}), ...(order != null ? { order } : {}), ...(styles ? { styles: styles.names } : {}), ...(t.oneLine ? { oneLine: true } : {}) };
+      p.toc = { ...(reg ? { fieldId: reg.fieldId, ...(recollect ? { recollect } : {}) } : { create: true, collectStyles, ...(pageBreak ? { pageBreak: true } : {}), ...(Array.isArray(t.lists) && t.lists.length ? { lists: [...new Set(t.lists.map(String))] } : {}) }), ...(levels ? { levels } : {}), ...(peers.length ? { peers } : {}), ...(order != null ? { order } : {}), ...(styles ? { styles: styles.names } : {}), ...(typeof t.heading === 'string' && t.heading.trim() ? { heading: MT.xmlSafe(t.heading).replace(/\s*\n\s*/g, ' ').trim().slice(0, 60) } : {}), ...(t.oneLine ? { oneLine: true } : {}) };
       memoLoc = { ref: p.ref, start: 0, end: cpLen(text) };
     } else if (type === 'table_edit') {
       // 있는 표 고치기(한/글 표 명령 — engine/table-edit.js): 표 열쇠·표 문단·표 칸 ref 로 표를 찾고, 문서를 바꾸지 않고 미리 해 봐서
@@ -4348,6 +4352,8 @@ export class Service {
     }
     const levelNames = tocCommandStyles(reg.command);
     const lv = this._tocLevelsFor(ctx, p, reg, levelNames);
+    // [hwpx-cowork] 2026-12-30 styles 를 다시 주지 않은 새로 고침은 이 차례가 수준마다 쓰던 꼴을 잇는다(engine/toc.js tocLevelLooks), 없는 수준은 처음 준 이름(meta.tocLevels[…].look)
+    const looks = lv && !p.toc.styles ? this._tocLooks(ctx, reg, lv, levelNames) : null;
     // 차례 문단에 달린 메모(한 문단 안에서 시작·끝)는 빼 두었다가 같은 차례 자리(번째 문단)에 다시 단다
     const inRegion = (ref) => { const m = /^s(\d+)\/p(\d+)/.exec(String(ref || '')); return !!m && Number(m[1]) === reg.sec && Number(m[2]) >= rec0 && Number(m[2]) <= recN; };
     const kept = [];
@@ -4356,6 +4362,7 @@ export class Service {
       const parts = doc.memoParts(m.id); if (!parts) continue;
       kept.push({ rel: Number(/\/p(\d+)/.exec(parts.ref)[1]) - rec0, parts });
     }
+    const heading = p.toc.heading || tocHeading(doc, reg);   // [hwpx-cowork] 2026-12-30 바꿔 쓴 차례 제목('목 차')은 새로 고쳐도 남긴다
     // ① 편집기 엔진으로 새로 고침
     let out;
     try { out = refreshTocInEngine(docBytesSync(doc), { sec: reg.sec, para: reg.start }); } catch (e) { throw new ServiceError(e.code || 'ENGINE', e.message, e.code === 'NOT_READY' ? 501 : 409); }
@@ -4366,6 +4373,7 @@ export class Service {
     const xml = preserved.xml;
     this._adoptTocTargets(doc, src, srcReg, reg, xml);
     replaceRegion(doc, reg, xml);
+    const headAt = heading ? this._engine(() => setTocHeading(doc, tocRegions(doc).find((r) => r.fieldId === reg.fieldId) || reg, heading)) : null;   // 메모를 다시 달기 전에(메모가 글을 가른다)
     const count = out.end - out.start + 1; const oldCount = recN - rec0 + 1; const delta = count - oldCount;
     if (delta) this._remapRefs(meta, reg.sec, (i) => (i > recN ? i + delta : i > rec0 + count - 1 ? rec0 + count - 1 : i));
     for (const k of kept) {
@@ -4373,15 +4381,16 @@ export class Service {
       try { doc.putMemo(ref, k.parts.start, k.parts.end, k.parts); } catch (e) { if (!(e instanceof EngineError)) throw e; }
     }
     const refs = Array.from({ length: count }, (_, i) => `s${reg.sec}/p${rec0 + i}`);
+    const headRef = headAt == null ? null : physicalParas(doc.sections[reg.sec])[headAt]?.rec.ref ?? null;
     // [hwpx-cowork] 2026-12-04 ③' 차례 수준(스타일로 모은 항목 → 그 수준의 '차례 N' 꼴)
-    const lvState = lv ? this._tocLevelsStart(ctx, tocRegions(doc).find((r) => r.fieldId === reg.fieldId), lv.levels, levelNames) : null;
+    const lvState = lv ? this._tocLevelsStart(ctx, tocRegions(doc).find((r) => r.fieldId === reg.fieldId), lv.levels, levelNames, looks) : null;
     // ③ 차례 스타일(수준을 정한 항목은 그 수준의 스타일 — 글 모양으로 고르는 역할 대신)
     let styled = 0;
     if (p.toc.styles) {
       const { ids } = this._tocStyles(doc, p.toc.styles);
       const pick = tocStylePick(ids);   // [hwpx-cowork] 2026-12-21 수준 1~9(server/toc-styles.js)
       for (const ref of refs) {
-        const text = this._text(doc, ref); const role = tocLevelRole(lvState, ref) || tocRole(text); if (!role) continue;
+        const text = this._text(doc, ref); const role = ref === headRef ? 'head' : tocLevelRole(lvState, ref) || tocRole(text); if (!role) continue;
         const styleId = pick[role]; if (!styleId) continue;
         const r = this._engine(() => withTocRightTab(doc, ref, () => doc.formatRange(ref, { start: 0, end: cpLen(text), styleId: String(styleId) })));   // [hwpx-cowork] 2026-12-21 오른쪽 탭 없는 수준 스타일에도 쪽 번호는 오른쪽
         if (r.changed) styled++;
@@ -4401,6 +4410,7 @@ export class Service {
       });
     }
     const levelReceipt = lvState ? this._tocLevelsFinish(ctx, reg.fieldId, lvState, lv) : null;
+    if (p.toc.styles && meta.tocLevels?.[reg.fieldId]) meta.tocLevels[reg.fieldId].look = { ...p.toc.styles };
     const currentRegion = tocRegions(doc).find(r => r.fieldId === reg.fieldId) || { sec: reg.sec, start: reg.start, end: reg.start + count - 1 };
     const quality = validateTocQuality(doc, currentRegion, { expectedEntries: out.entries, checkLinks: true });
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `차례 결과 검증에 실패했습니다: ${quality.issues.map(i => i.code).slice(0, 4).join(', ')}`, 409);
@@ -4434,10 +4444,27 @@ export class Service {
   }
 
   /** [hwpx-cowork] 2026-12-04 차례 항목에 수준 꼴을 입힌다(engine/toc.js applyTocLevels) — 입히기 전 문서 바이트·차례 글을 쪽 번호 맞추기(_tocLevelsFinish)용으로 둔다 */
-  _tocLevelsStart(ctx, reg, levels, names) {
+  /** 새로 고치기 전 차례의 수준별 꼴 + 처음 만들 때 준 수준 스타일 이름 → Map(수준 → { id, paraPr, charPr }) | null */
+  _tocLooks(ctx, reg, lv, names) {
+    const memo = ctx.meta.tocLevels?.[reg.fieldId];
+    // 수준을 이번에 처음 정하는 차례(기억 없음)는 지금 꼴이 수준별 꼴이 아니다 — 모두 한 꼴인 차례를 '2·3수준이 쓰던 꼴'로 읽어 수준을 줘도 바뀌지 않던 것(독립 검증 12-30)
+    if (lv.from === 'op' && !Object.keys(memo?.styles || {}).length) return null;
+    const before = memo?.styles && Object.keys(memo.styles).length ? memo.styles : lv.levels;
+    const looks = this._engine(() => tocLevelLooks(ctx.doc, reg, before, names));
+    if (memo?.look) {
+      const styles = styleDefinitions(ctx.doc); let last = null;
+      for (let n = 1; n <= 9; n++) {
+        const name = memo.look[`level${n}`]; const st = name && styles.find((s) => s.name === name && s.type === 'PARA');
+        if (st) last = { id: String(st.id), paraPr: String(st.paraPrId), charPr: String(st.charPrId) };
+        if (last && !looks.has(n) && Object.values(lv.levels).includes(n)) looks.set(n, last);
+      }
+    }
+    return looks.size ? looks : null;
+  }
+  _tocLevelsStart(ctx, reg, levels, names, looks = null) {
     if (!reg) return null;
     const before = docBytesSync(ctx.doc); const beforeXml = regionXml(ctx.doc, reg);
-    const res = this._engine(() => applyTocLevels(ctx.doc, reg, levels, names));
+    const res = this._engine(() => applyTocLevels(ctx.doc, reg, levels, names, looks));
     return { before, beforeXml, rows: res.rows, changed: res.changed, levelOf: new Map(res.rows.map((r) => [r.ref, r.level])) };
   }
 
@@ -4464,7 +4491,7 @@ export class Service {
       keys.forEach((k, i) => { if (p0[i] != null && p1[i] != null && p1[i] !== p0[i]) deltas.set(k, p1[i] - p0[i]); });
       if (deltas.size) pages = this._engine(() => shiftTocPageNumbers(ctx.doc, reg, deltas));
     }
-    if (lv.from !== 'memory') (meta.tocLevels ||= {})[fieldId] = { styles: { ...lv.levels }, from: lv.from, at: nowIso() };
+    if (lv.from !== 'memory') (meta.tocLevels ||= {})[fieldId] = { styles: { ...lv.levels }, ...(memoryBefore?.look ? { look: memoryBefore.look } : {}), from: lv.from, at: nowIso() };
     return { memoryBefore, receipt: { from: lv.from, matched: st.rows.length, changed: st.changed, ...(pages ? { pages } : {}) } };
   }
 
@@ -4515,6 +4542,8 @@ export class Service {
     const count = last - first + 1;
     this._remapRefs(meta, anchor.sec, i => i > anchor.body ? i + count : i);
     const refs = Array.from({ length: count }, (_, i) => `s${anchor.sec}/p${first + i}`);
+    const headAt = p.toc.heading ? this._engine(() => setTocHeading(doc, created, p.toc.heading)) : null;
+    const headRef = headAt == null ? null : physicalParas(doc.sections[created.sec])[headAt]?.rec.ref ?? null;
     // [hwpx-cowork] 2026-12-04 차례 수준: 이 제안이 적은 수준만(새 차례 — 앞 기억은 없다. 같은 필드 id 로 남은 낡은 기억은 _tocLevelsFinish 가 지운다)
     const lv = { levels: p.toc.levels || null, from: 'op' };
     const lvState = lv.levels ? this._tocLevelsStart(ctx, created, lv.levels, p.toc.collectStyles || []) : null;
@@ -4523,7 +4552,7 @@ export class Service {
       const { ids } = this._tocStyles(doc, p.toc.styles);
       const pick = tocStylePick(ids);   // [hwpx-cowork] 2026-12-21 수준 1~9(server/toc-styles.js)
       for (const ref of refs) {
-        const text = this._text(doc, ref), styleId = pick[tocLevelRole(lvState, ref) || tocRole(text)];
+        const text = this._text(doc, ref), styleId = pick[ref === headRef ? 'head' : tocLevelRole(lvState, ref) || tocRole(text)];
         if (styleId && this._engine(() => withTocRightTab(doc, ref, () => doc.formatRange(ref, { start: 0, end: cpLen(text), styleId: String(styleId) }))).changed) styled++;
       }
     }
@@ -4535,6 +4564,7 @@ export class Service {
       });
     }
     const levelReceipt = this._tocLevelsFinish(ctx, created.fieldId, lvState, lv);
+    if (p.toc.styles && meta.tocLevels?.[created.fieldId]) meta.tocLevels[created.fieldId].look = { ...p.toc.styles };   // [hwpx-cowork] 2026-12-30 다음 새로 고침이 잇는 수준 스타일 이름
     const quality = validateTocQuality(doc, tocRegions(doc).find(r => r.fieldId === created.fieldId) || created, { expectedEntries: out.entries, checkLinks: true });
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `새 차례 검증 실패: ${quality.issues.map(i => i.code).join(', ')}`, 409);
     p.toc.fieldId = created.fieldId;
@@ -4671,7 +4701,7 @@ export class Service {
       const before = list(b.before), after = list(b.after);
       if (before.length || after.length) out.blanks = { before, after };
     }
-    if (conv && src?.conv && typeof src.conv === 'object') { const c = normTableConv(src.conv).conv?.caption; out.conv = c ? { caption: c } : {}; }   // {} = 개체 관례(다수 대표)만
+    if (conv && src?.conv && typeof src.conv === 'object') { const c = normTableConv(src.conv).conv?.caption; const form = usableNumberForm(src.conv.number_form); out.conv = { ...(c ? { caption: c } : {}), ...(form ? { number_form: form } : {}) }; }   // {} = 개체 관례(다수 대표)만
     return out;
   }
 
@@ -4788,7 +4818,8 @@ export class Service {
       }
       const item = doc.binaryItem(f.binId);
       if (!item) throw new ServiceError('NO_FILE', `문서 안에서 그림 ${figure} 의 원본을 찾을 수 없습니다`, 404);
-      const img = imageForModel(item.bytes, item.mime);
+      let img = imageForModel(item.bytes, item.mime);
+      if (!img) { try { img = await metafilePng(Buffer.from(item.bytes), { width: f.width, height: f.height, cfg: this.cfg }); } catch { img = null; } }   // [hwpx-cowork] 2026-12-30 WMF·EMF 는 편집기 엔진으로 그려서
       if (!img) throw new ServiceError('BAD_IMAGE', `모델에 전달할 수 없는 그림 형식입니다(그림 ${figure} — ${item.mime || '형식 모름'})`);
       return { content: [
         { type: 'text', text: `${source ? `첨부 ${source.aid} 「${String(source.name || '').slice(0, 60)}」 의 그림` : '문서 그림'} ${figure}${f.caption?.text ? ' · ' + f.caption.text : ''}` },
@@ -5628,11 +5659,15 @@ export class Service {
       // [hwpx-cowork] 2026-12-19 L1 page_default(영역 표지의 쪽 설정 — 서버가 첫 내용 op 앞에 낸다)도 같은 붙임 복사다(빼면 뒤 예시 넣기가 모두 STALE '구역 정의·쪽 번호')
       // [hwpx-cowork] 2026-12-24 restyle(여러 문단 서식·조이기)도 — 구역 구성(hp:secPr·머리말·꼬리말·쪽 번호·바탕쪽)을 바꾸지 않는다. 운영 my1l7xlh3e43f3: 첫 빈 문단을 1pt 로 줄이는
       // format 하나를 paper·page_number 와 함께 냈더니 뒤 예시 넣기 10개가 모두 STALE
-      const copiesExample = (o) => ['paper', 'page_number', 'styles', 'page_default', 'restyle'].includes(o.op)
+      // [hwpx-cowork] 2026-12-30 insert_coded·code(문단에 단 새 번호·쪽 번호 위치 부호)도 — 부호는 제 문단 자리에 놓일 뿐 넣기가 기대는 구역 수·쪽 설정을 바꾸지 않는다.
+      // 클라우드 실험: 첫 문단의 codes(new_number·page_number)와 뼈대 둘을 한 호출에 냈더니 뼈대가 모두 STALE '쪽 번호' — 같은 오류 글은 '뼈대·예시 넣기는 따라간다'고 알리고 있었다
+      const copiesExample = (o) => ['paper', 'page_number', 'styles', 'page_default', 'restyle', 'insert_coded', 'code'].includes(o.op)
         || (o.op === 'section' && (o.page_parts_from || o.setup_from) && Object.keys(o).every((k) => ['op', 'section', 'page_parts_from', 'setup_from', 'fit'].includes(k)));
-      if (agencySkillOn() && p.rid != null && state?.v === 2 && ops.every(o => isAgencyInsertion(o) || copiesExample(o))) {
+      // [hwpx-cowork] 2026-12-30 요청 없이 직접 낸 편집(rid 없음 — 플러그인·대화 밖 MCP)은 같은 호출(call)의 넣기만 따라간다. 예전에는 요청이 있을 때만 따라가 이 길에서는 모두 막혔다
+      const together = (q) => (p.rid != null ? q.rid === p.rid : q.rid == null && p.call != null && q.call === p.call);
+      if (agencySkillOn() && (p.rid != null || p.call != null) && state?.v === 2 && ops.every(o => isAgencyInsertion(o) || copiesExample(o))) {
         const nextParts = pageLayoutState(doc, []).parts;
-        const followed = meta.proposals.filter(q => q !== p && q.rid === p.rid && q.status === 'pending' && q.pageLayout?.state?.parts === state.parts
+        const followed = meta.proposals.filter(q => q !== p && together(q) && q.status === 'pending' && q.pageLayout?.state?.parts === state.parts
           && (q.pageLayout.follow || q.pageLayout.ops.every(isAgencyInsertion)));   // [hwpx-cowork] 2026-12-22 follow = 첫 예시 넣기 뒤로 뗀 쪽 설정(server/mcp2/ops.js)
         if (nextParts !== state.parts && followed.length) {
           const nextShape = pagePartsShape(doc);   // [hwpx-cowork] 2026-12-11 STALE 오류의 얼개도 함께 따라간다
@@ -5926,11 +5961,11 @@ export class Service {
         // 넣는 차례: 단위 줄 → 표(단위 줄 뒤) → 주석. 주석은 개체 넣음 표식(_trackInsertedObjects)보다 먼저(차트와 같은 까닭)
         // like 열쇠는 넣기 전 문서의 주소다(2026-11-20 §20 검증): 본보기의 병합은 넣기 전에 읽고, 단위 줄을 먼저 넣으면 그 뒤 표 주소가 한 칸 밀리므로 옮겨 준다
         // (예전: 본보기가 넣을 자리 뒤에 있으면 밀린 열쇠로 찾아 병합·칸 모양이 조용히 빠졌다)
-        const likeMerges = !p.table.merges && p.table.like ? this._engine(() => doc.tableMergesLike(p.table.like, p.table.rows.length, p.table.rows[0].length)) : null;
+        const likeMerges = !p.table.merges && p.table.like ? this._engine(() => doc.tableMergesLike(p.table.like, p.table.rows.length, p.table.rows[0].length, p.table)) : null;   // p.table = 새 표의 칸 글·머리행·합계 줄([hwpx-cowork] 2026-12-30)
         const bb = this._insertObjectBlanks(doc, pr, p.table.blanks?.before, { author, brk });   // [hwpx-cowork] 2026-12-10 §39.2 표 앞 빈 문단(단위 줄 앞)
         const unit = p.table.unit ? this._engine(() => insertUnitParagraph(doc, pr.sec, pr.body + bb.length, p.table.unit, { author, trackBreak: brk })) : null;
         const like = p.table.like ? shiftTableKey(p.table.like, pr.sec, pr.body, (unit ? 1 : 0) + bb.length) : null;
-        const res = this._engine(() => doc.insertTableAfter(pr.sec, pr.body + bb.length + (unit ? 1 : 0), { rows: p.table.rows, headerRows: p.table.headerRows, caption: p.table.caption, like, conv: p.table.conv || null, merges: p.table.merges || likeMerges }, { author, ...(brk ? { trackBreak: true } : {}) }));
+        const res = this._engine(() => doc.insertTableAfter(pr.sec, pr.body + bb.length + (unit ? 1 : 0), { rows: p.table.rows, headerRows: p.table.headerRows, caption: p.table.caption, like, totalRow: p.table.totalRow ?? null, conv: p.table.conv || null, numberForm: p.table.numberForm || null, merges: p.table.merges || likeMerges }, { author, ...(brk ? { trackBreak: true } : {}) }));
         // 병합(2026-11-20 §20): 준 merges, 없고 like 표와 크기가 같으면 그 표의 병합. 표 고치기의 merge(테두리·글 규칙 그대로)로 — 넣은 표라 변경 추적 없이
         const merges = p.table.merges || likeMerges;
         if (merges?.length && res.tableKey) {
@@ -6505,6 +6540,8 @@ export class Service {
         if (agencySkillOn() && (prev.look || prev.edits) && b.table?.look === undefined) for (const k of ['look', 'pictureAids', 'headerRows', 'pageBreakBefore', 'totalRow', 'edits']) {
           if (next[k] === undefined && prev[k] !== undefined) next[k] = prev[k];
         }
+        if (prev.numberForm && next.numberForm === undefined) next.numberForm = prev.numberForm;
+        if (prev.totalRow != null && next.totalRow === undefined) next.totalRow = prev.totalRow;   // [hwpx-cowork] 2026-12-30 like 표의 total_row 도
         try { p.table = normTable(next, prev.look, ctx.doc); } catch (e) { if (b.table?.merges !== undefined || !next.merges) throw e; p.table = normTable({ ...next, merges: undefined }, prev.look, ctx.doc); }
         changes.push('표');
       }
@@ -8464,7 +8501,7 @@ export class Service {
       if (this._tutorialApiOnly(r.by, r) && !this.aiFor(r.by, r) && !this._tutorialAgent(r.by, r) && !this._tutorialQueueFallback(r)) throw this._tutorialApiUnavailable();
       const at = nowIso();
       // [hwpx-cowork 2026-12-01] 끝난 시도의 사용량을 시도 기록(usagePast)으로 옮긴다. 다시 요청한 실행이 r.usage 를 덮어써, 실패한 시도가 쓴 토큰이 'AI 사용량'에서 빠졌다
-      // (운영 요청 하나: 1차 시도 입력 63만·출력 7.2만 토큰이 기록에 없고 2차 시도 것만 남았다 — artifacts/mcp-token-perf-20261201/REPORT.md). 보고서는 둘을 더한다(server/usage-report.js)
+      // (운영 요청 하나: 1차 시도 입력 63만·출력 7.2만 토큰이 기록에 없고 2차 시도 것만 남았다). 보고서는 둘을 더한다(server/usage-report.js)
       if (validEditUsage(r.usage)) {
         const past = Array.isArray(r.usagePast) ? r.usagePast : [];
         r.usagePast = [...past, { attempt: this._attempt(r), status: r.status, model: r.model || null, agent: r.handledBy || null, doneAt: r.doneAt || null, usage: { ...r.usage } }].slice(-200);

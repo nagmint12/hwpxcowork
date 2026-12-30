@@ -155,8 +155,15 @@ export function learnTocPlan(doc, specs = []) {
   // [hwpx-cowork] 2026-12-21 차례로 보이는 줄은 찾았지만 본문 제목과 맞추지 못했으면 까닭을 알린다(검토 — 저장은 되는데 차례 학습이 조용히 빠졌다). 표 안 일반 목록을 차례로 읽지 않게 맞춘 수가 모자라면 배우지 않는다
   // 알림은 차례로 보이는 후보에만 — 차례 제목(목차·차례·Contents)이 앞에 있거나 채움 글자 줄(양식의 '성명  12' 같은 줄은 알리지 않는다)
   const looksToc = !!seen && ((seen.title && /목\s*차|차\s*례|contents|index/i.test(seen.title.text)) || seen.rows.some((r) => new RegExp(`${LEADER}{3,}`, "u").test(r.info?.text || "")));
-  if (looksToc && seen?.rows?.length) return { miss: `예시에서 차례로 보이는 줄 ${seen.rows.length}개(${seen.from}~${seen.to})를 찾았지만 본문(표 칸 안 포함) 제목과 글이 같은 항목이 ${seen.matchedRows ?? 0}개라 차례는 배우지 않았다 — 차례 줄의 글과 장·절 제목 글이 같아야 맞춘다`, autoSpecs: [] };
+  if (looksToc && seen?.rows?.length) return { miss: `예시에서 차례로 보이는 줄 ${seen.rows.length}개(${seen.from}~${seen.to})를 찾았지만 본문(표 칸 안 포함) 제목과 글이 같은 항목이 ${seen.matchedRows ?? 0}개라 차례는 배우지 않았다 — 차례 줄의 글과 장·절 제목 글이 같아야 맞춘다${tocRowKinds(doc, seen)}`, autoSpecs: [] };
   return null;
+}
+/** [hwpx-cowork] 2026-12-30 배우지 못한 차례도 줄 꼴은 알린다 — 들여쓰기·글자 크기가 다른 줄마다 첫 줄 주소(그 줄을 styles 로 배우고 toc op 의 styles 에 준다) */
+function tocRowKinds(doc, toc) {
+  const kinds = new Map();
+  for (const r of toc.rows) { let k; try { const l = lookOf(doc, r.info); k = `${l.indent}|${l.size}|${l.bold}`; } catch { continue; } const g = kinds.get(k) || { ref: r.info.ref ?? r.ref, n: 0 }; g.n++; kinds.set(k, g); }
+  const list = [...kinds.values()].sort((a, b) => b.n - a.n).slice(0, 4);
+  return list.length ? ` · 차례 줄의 꼴 ${kinds.size}가지(첫 줄 ${list.map((g) => `${g.ref} ${g.n}줄`).join(' · ')}) — 그 줄을 styles 로 배우면 toc op 의 styles.level1~ 로 쓸 수 있다${toc.title ? ` · 차례 제목 ${toc.title.ref}(toc op 의 heading 으로 같은 글을 준다)` : ''}` : '';
 }
 function tocPlanOf(doc, toc, specs, cache = new Map()) {
   if (!toc || !toc.rows.length) return null;
@@ -164,14 +171,17 @@ function tocPlanOf(doc, toc, specs, cache = new Map()) {
   const sec0 = toc.sec; const bodies = [];
   // 차례 뒤 문단 = 본문 문단과 표 칸 문단(문서 차례 — 장 제목이 제목 표의 칸에 있는 문서). '제목 | 쪽' 꼴로 묶은 줄은 제목 후보가 아니다
   doc.sections.forEach((sec, si) => { if (si < sec0) return; streamOf(doc, si, cache).forEach((it, i) => { if ((si > sec0 || i > toc.endAt) && it.text == null) bodies.push(infoOf(sec, it)); }); });
+  // [hwpx-cowork] 2026-12-30 본문 글의 다듬은 꼴은 문단마다 한 번만 — 차례 줄마다 뒤 문단을 모두 다시 다듬어(줄 × 문단) 큰 보고서의 저장이 십여 초 늘었다
+  const memo = (fn) => { const seen = new Array(bodies.length); return (q) => (seen[q] ??= fn(bodies[q].text)); };
+  const normAt = memo(norm), looseAt = memo(loose);
   let k = 0; let matched = 0;
   for (const row of toc.rows) {
     const key = norm(row.text); if (!key) continue;
-    let j = k; while (j < bodies.length && norm(bodies[j].text) !== key) j++;
+    let j = k; while (j < bodies.length && normAt(j) !== key) j++;
     // 글이 같은 짝이 없으면 '제목: 내용' 꼴(과업내용서 '1. 과 업 명: …')과 부호만 다른 짝 가운데 가까운 것 — 먼 짝으로 건너뛰면 뒤 항목이 모두 어긋난다
     if (j >= bodies.length) {
       const lk = loose(row.text); let best = bodies.length;
-      for (let q = k; q < best; q++) { const bt = norm(bodies[q].text); if ((bt.startsWith(key) && /^[:：]/.test(bt.slice(key.length))) || (lk && loose(bodies[q].text) === lk)) { best = q; break; } }
+      for (let q = k; q < best; q++) { const bt = normAt(q); if ((bt.startsWith(key) && /^[:：]/.test(bt.slice(key.length))) || (lk && looseAt(q) === lk)) { best = q; break; } }
       j = best;
     }
     if (j < bodies.length) { row.source = bodies[j].ref; row.sourceInfo = bodies[j]; k = j + 1; matched++; }

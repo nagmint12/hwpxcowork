@@ -11,6 +11,7 @@
  * CSS 접두어: pp-
  */
 import { objectInfo, setObjectLock, getPictureEffects, setPictureEffects, setShapePictureFill, type ObjectAddrLike, type PictureEffectsValue } from '@/engine/object-h2022';
+import { setObjectProps } from '@/engine/object-props'; // [hwpx-cowork]
 import {
   PICTURE_EFFECT_DEFAULTS, buildPictureEffectFields, effectsToForm, fillPictureEffectInputs, formToEffects, readPictureEffectInputs,
   type PictureEffectInputs, type PictureEffectSection,
@@ -2269,7 +2270,11 @@ export class PicturePropsDialog {
     return this.protectCheck.checked !== this.h2022LockOriginal ? this.protectCheck.checked : null;
   }
 
+  /** [hwpx-cowork] 함께 고른 나머지 개체 — 글자처럼 취급을 같이 바꾼다 */
+  alsoTreatAsChar: ReadonlyArray<{ sec: number; ppi: number; ci: number; type: string }> = [];
+
   private applyPropertyPatch(patch: PicturePropsPatch): void {
+    const others = patch.treatAsChar === undefined ? [] : this.alsoTreatAsChar;
     const lockWant = this.h2022PendingLock;
     this.h2022PendingLock = null;
     const target = resolvePicturePropsApplyTarget(this.objectType, {
@@ -2287,6 +2292,10 @@ export class PicturePropsDialog {
     const applyProps = () => {
       if (image && lockAddr) setShapePictureFill(this.wasm, lockAddr, image);
       if (Object.keys(patch).length > 0) this.applyPropertyPatchToWasm(target, patch);
+      for (const ref of others) {
+        if (ref.type === 'equation') continue; // 수식은 속성 길이 다르다
+        setObjectProps(this.wasm, ref.type === 'image' ? ref : { ...ref, type: 'shape' }, { treatAsChar: patch.treatAsChar });
+      }
       if (lockWant !== null && lockAddr) setObjectLock(this.wasm, lockAddr, lockWant);
       // [hwpx-cowork] 2026-12-02 그림 효과 탭 — 다른 속성과 같은 snapshot 한 번
       if (effectsWant !== null && lockAddr) setPictureEffects(this.wasm, lockAddr, effectsWant);

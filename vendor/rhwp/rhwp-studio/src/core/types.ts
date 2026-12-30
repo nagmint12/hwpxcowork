@@ -368,6 +368,8 @@ export interface CharProperties {
   charShapeId?: number;
   fontId?: number;
   fontIds?: number[];       // 언어별 개별 글꼴 ID (7개)
+  langFontSlot?: number;    // [hwpx-cowork] 언어 하나만 바꿀 때 그 칸(0 한글 · 1 영문 …)
+  langFontId?: number;      // [hwpx-cowork] 그 칸의 글꼴 ID
   // 확장 속성
   underlineType?: string;  // 'None' | 'Bottom' | 'Top'
   underlineColor?: string;

@@ -5,8 +5,8 @@ pub struct SpaceCompression {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) reduction_px: f64,
-    /// [hwpx-cowork] 2026-12-24 한/글 격자 폭으로 재는 글꼴(`local_font_char_width`)의 빈칸도 줄인다. 새 표 조판의 글줄만 켠다 — 본문과 옛 칸 길은
-    /// 그 글꼴에서 줄인 몫을 잃어 줄이 상자를 넘지만(왼쪽 정렬 + 최소 공백) 결과를 바꾸지 않으려고 그대로 둔다.
+    /// [hwpx-cowork] 2026-12-24 한/글 격자 폭으로 재는 글꼴(`local_font_char_width`)의 빈칸도 줄인다. 12-24 에는 새 표 조판의 글줄만 켰고,
+    /// 2026-12-30 부터 본문 줄도 켠다(왼쪽 정렬 + 최소 공백 줄이 본문 폭을 넘던 것 — 한/글 2022 실측).
     pub(crate) on_grid: bool,
 }
 crate::storage::clone_fields!(SpaceCompression, {start, end, reduction_px, on_grid});

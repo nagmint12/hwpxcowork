@@ -468,6 +468,8 @@ export const insertCommands: CommandDef[] = [
             }]
           : undefined
       );
+      // [hwpx-cowork] 2026-12-30 여럿을 골랐으면 '글자처럼 취급'은 나머지에도 함께 건다(한/글 2022 실측). 다른 항목은 아직 마지막 개체만
+      picturePropsDialog.alsoTreatAsChar = ih.getSelectedPictureRefs().slice(0, -1);
       picturePropsDialog.open(
         ref.sec, ref.ppi, ref.ci, ref.type, ref.headerFooter,
         cellPath, cellPath ? ref.ci : undefined,
@@ -635,25 +637,7 @@ export const insertCommands: CommandDef[] = [
       if (!ih) return;
       const ref = ih.getSelectedPictureRef();
       if (!ref) return;
-      recordObjectMutation(ih, 'deleteObject', (wasm) => {
-        // [#7105] OLE 는 코어에서 `Control::Shape(Ole)` 다 — 그림 삭제(`deletePictureControl`)는
-        // `Control::Picture` 만 받아 거부하므로 도형 삭제로 보낸다. 키보드 Delete 경로
-        // (`deleteObjectControl`)와 같은 종류 집합이다.
-        if (ref.type === 'shape' || ref.type === 'line' || ref.type === 'group' || ref.type === 'ole') {
-          if (ref.cellPath && ref.cellPath.length > 0) {
-            wasm.deleteCellShapeControlByPath(ref.sec, ref.ppi, ref.cellPath, ref.ci);
-          } else {
-            wasm.deleteShapeControl(ref.sec, ref.ppi, ref.ci);
-          }
-        } else if (ref.type === 'equation') {
-          wasm.deleteEquationControl(ref.sec, ref.ppi, ref.ci);
-        } else if (ref.cellPath && ref.cellPath.length > 0) {
-          wasm.deleteCellPictureControlByPath(ref.sec, ref.ppi, ref.cellPath, ref.ci);
-        } else {
-          wasm.deletePictureControl(ref.sec, ref.ppi, ref.ci);
-        }
-      }, DEFER_REFRESH_TO_EXIT);
-      ih.exitPictureObjectSelectionAndAfterEdit();
+      ih.performDelete(); // [hwpx-cowork] 2026-12-30 Delete 글쇠와 같은 길 — 고른 개체 모두
     },
   },
   // ─── 개체 묶기/풀기 ──────────────────────────────

@@ -2,7 +2,9 @@
 // The installed server runs the new engine (engine/pdf2 — pure JS, pdf.js via unpdf) in a separate worker thread with the older
 // WASM path as a fallback. A service worker has neither worker threads nor that WASM: it runs the same pdf2 engine in place and,
 // when pdf2 cannot read a file, the page falls back to page pictures (x-convert: pages — server/pdf-pages.js), as on the server.
-import { pdfToHwpx as convert } from '../../../engine/pdf2/index.js';
+import { pdfEngine } from 'pdf:engine';   // 처음 바꿀 때 켠다(pdf-engine.js)
+
+const convert = async bytes => (await pdfEngine()).pdfToHwpx(bytes);
 
 const MAX_PDF = 200 * 1024 * 1024;
 

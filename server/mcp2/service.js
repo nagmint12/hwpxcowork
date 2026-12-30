@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { agencyBundle, TableLookSchema, tablePictureInput } from '../agency-look.js';
 import { skeletonLeadDecision, bundleKey } from '../skeleton-lead.js';   // [hwpx-cowork] 2026-12-19 뼈대 첫 문단의 쪽 나눔(2차 작성 평가 18)
 import { HwpxDoc } from '../../engine/doc.js';
-import { extractTableLook } from '../../engine/agency/table-look.js';
+import { contentPicture, extractTableLook } from '../../engine/agency/table-look.js';
 import { docBytesSync, containerFromBytesSync } from '../../engine/toc.js';
 import { editPageLayout, elements, getPageLayout, isBlankNewDocument } from '../../engine/page-layout.js';
 import { HwpxContainer } from '../../engine/container.js';
@@ -57,6 +57,21 @@ import { dryRunView } from './dry-run-view.js';
 // [hwpx-cowork] 2026-12-19 status 를 받는 read 보기(proposals·requests = 목록 거르기, preview·pages = 'pending' 사본)
 const STATUS_VIEWS = new Set(['proposals', 'requests', 'preview', 'pages']);
 
+/**
+ * [hwpx-cowork] 2026-12-30 이름으로 고른 표 꼴의 칸 그림 — 예시의 내용으로 보이는 큰 그림(그래프·사진, engine/agency/table-look.js contentPicture)은 빼고 자리만 두며 영수증에 알린다.
+ * look.pictures: true = 예시 그림을 모두 넣는다 · false = 하나도 넣지 않는다(AI 가 정한 대로)
+ */
+async function keepDecorPictures(bundle, look, ref, index, notes) {
+  if (ref.pictures === true) return;
+  const gone = [];
+  for (const row of look.cells || []) for (const cell of row) {
+    if (!cell?.pictures?.length) continue;
+    const kept = [];
+    for (const pic of cell.pictures) { if (ref.pictures === false || contentPicture(pic, (await bundle.image(pic.image)).asset.ext)) gone.push(pic.image); else kept.push(pic); }
+    if (kept.length) cell.pictures = kept; else delete cell.pictures;
+  }
+  if (gone.length && ref.pictures !== false) notes.push({ op: index, note: `ops[${index}] 표 꼴 「${ref.name}」 의 칸 그림 ${gone.length}개(${someOf([...new Set(gone)], 4)})는 예시의 그래프·사진으로 보여 넣지 않고 자리만 두었다 — 새 그림은 그 칸 문단 뒤에 figure·chart 로 넣는다. 예시 그림을 그대로 쓰려면 look 에 pictures:true` });
+}
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER']);
 const BRIEF_CONTEXT_CHARS = 6000;
@@ -511,7 +526,7 @@ export const agentServiceMethods = {
         ...(agencySkillOn() ? { agency_skill: true } : {}),
         doc_id: id, request_id: r.rid, attempt: v.attempt ?? 1, title: meta.title, status: r.status, kind: r.kind, label: v.label,
         // [2026-12-09 지침 구조 §35] 이 문서의 서식(따르는 차례의 셋째) — 표준서식 | 기관 서식 「이름」. 없으면 싣지 않는다 = 문서에 이미 있는 스타일·관례가 기준
-        // (실제 실행에서 '지정된 서식'이 있는지 보려고 모델이 첨부 목록을 한 번 더 읽었다 — artifacts/negative-rules-20261209/experiment/run-A-new-fixed)
+        // (실제 실행에서 '지정된 서식'이 있는지 보려고 모델이 첨부 목록을 한 번 더 읽었다)
         format: docFormat,
         ...(sources.length ? { format_sources: sources } : {}),   // [2026-12-10] 서식 색인
         ...(frame ? { frame } : {}),   // [2026-12-13] 문서 틀
@@ -555,7 +570,7 @@ export const agentServiceMethods = {
     const limit = Math.max(1000, Math.min(Number(maxChars) || 20000, this.mcpLimit() - 600));
     // [hwpx-cowork 2026-12-01] 꼬리 넘김: 한도 바로 뒤에 남는 글이 한도의 1/4 이하면 이번 응답에 함께 준다(글자 수를 따로 주지 않은 읽기만, 응답 한도 안에서).
     // 운영 실행 4건 모두 21,618자 첨부를 20,000자에서 끊어 남은 1,473자를 받으려고 읽기를 한 번 더 불렀고(한 건은 그 때문에 모델 호출이 한 번 늘었다 — 입력 3.2만 토큰),
-    // 본문 20,128자 뒤의 1,237자도 같은 꼴이었다(artifacts/mcp-token-perf-20261201/REPORT.md)
+    // 본문 20,128자 뒤의 1,237자도 같은 꼴이었다
     const softLimit = maxChars == null ? Math.min(limit + Math.floor(limit / 4), Math.max(limit, this.mcpLimit() - 600)) : limit;
     const compact = (v) => ({ text: JSON.stringify(v) });
     const paged = ['text', 'layout', 'outline', 'tables', 'objects'];
@@ -1839,7 +1854,7 @@ export const agentServiceMethods = {
     const withPages = async (o, pages = null) => { const pg = pages || await reusedPages(rid == null ? made : []) || await this.agentEstimate(id, { rid, pids: rid == null ? made : [], author, formatCheck: true, fixCall, viewer: user?.name ?? null, readAt: readV }); const r = { ...shown(o), pages: pg }; return this._liftCheck(id, rid, await (prep.check ? this._withApplyCheck(r, prep.check, pg, (list) => this._gridOrderHints(id, rid, list, prep.steps)) : liftFailed(r)), { readAt: readV }); };
     if (done != null && String(done).trim() !== '') {
       if (rid == null) return withPages({ ...out, completed: false, complete_note: 'done 은 request_id 와 함께 씁니다' });
-      // 완료 막기(2026-11-17 — artifacts/mcp-round3-20261117/codex/REPORT.md 문제 1): X02 는 영수증 pages.apply_failed 가 [모두 반영]의 실패를 미리 알렸는데
+      // 완료 막기(2026-11-17 문제 1): X02 는 영수증 pages.apply_failed 가 [모두 반영]의 실패를 미리 알렸는데
       // 같은 호출의 done 으로 완료돼, 모델이 알아챈 뒤의 withdraw·다시 내기가 REQUEST_CLOSED 로 막혔다(틀린 결과·사실과 다른 요약이 남음).
       // 완료 전에 반영 흉내를 하고 실패할 제안이 있으면 완료하지 않는다(저장은 그대로). 흉내를 건너뛰면(꺼짐·한도·바쁨) 예전처럼 완료한다
       // 2026-11-20 §19: 바꿈만이면 글 범위 검사로 정한다(사본 흉내는 큰 문서에서 시간 한도로 멈춰 실패를 못 봤다). 다른 종류가 섞이면 흉내를 긴 한도로
@@ -2055,7 +2070,7 @@ export const agentServiceMethods = {
    * [hwpx-cowork 2026-12-01] 반영 검사의 실패(apply_failed)가 '같은 표의 줄·칸을 바꾸는 앞선 대기 제안' 때문이면 고치는 길을 덧붙인다.
    * 한 호출 안에서는 서버가 칸 글을 먼저, 줄·칸 바꾸기를 뒤에 저장한다(server/mcp2/ops.js cellTextBeforeGridEdits). 그러나 줄·칸 바꾸기를 앞선 호출에서 이미 냈으면
    * 그 뒤에 낸 같은 표의 칸 글 제안은 [모두 반영]에서 주소가 어긋나 STALE 이 된다. 그 오류 글('앞서 반영한 수정과 대상이 겹치거나…')만으로는 어느 제안과의 차례인지 알 수 없어,
-   * 운영 실행에서 모델이 실패한 글 제안만 거두고 다시 냈다가 또 실패한 뒤에야 줄·칸 바꾸기까지 거두었다(모델 호출 한 번 — artifacts/mcp-token-perf-20261201/REPORT.md).
+   * 운영 실행에서 모델이 실패한 글 제안만 거두고 다시 냈다가 또 실패한 뒤에야 줄·칸 바꾸기까지 거두었다(모델 호출 한 번).
    * failed: [{ pid | op, error }], steps: 이번 호출의 단계(op 번호 → 제안 입력). 대상이 그런 표 안이 아니면 그대로 둔다
    */
   _gridOrderHints(id, rid, failed, steps = []) {
@@ -2288,6 +2303,7 @@ export const agentServiceMethods = {
                     if (!parsed.success) throw new Error('저장된 표 꼴의 형식이 맞지 않습니다');
                     const look = parsed.data; delete look.columns;
                     if (look.kind !== 'grid' && t.totalRow != null) { delete t.totalRow; notes.push({ op: x.index, note: `ops[${x.index}] 참고(표 꼴): 「${lk.name}」은 고정 꼴이라 합계 줄이 없어 total_row 를 뺐습니다` }); }
+                    await keepDecorPictures(b, look, lk, x.index, notes);
                     for (const row of look.cells || []) for (const cell of row) for (const pic of cell?.pictures || []) {
                       if (pictures.has(pic.image)) continue;
                       const { asset } = await b.image(pic.image);
@@ -2343,6 +2359,7 @@ export const agentServiceMethods = {
           delete look.columns;
           // [hwpx-cowork] 2026-12-10 고정 꼴(fixed)에는 합계 줄이 없다 — total_row 는 거절하지 않고 빼고 알린다(§39.1)
           if (look.kind !== 'grid' && x.input.table.totalRow != null) { const { totalRow, ...rest } = x.input.table; x.input = { ...x.input, table: rest }; notes.push({ op: x.index, note: `ops[${x.index}] 참고(표 꼴): 「${lk.name}」은 고정 꼴이라 합계 줄이 없어 total_row 를 뺐습니다` }); }
+          await keepDecorPictures(b, look, lk, x.index, notes);
           const pictures = new Map();
           let imageBytes = 0;
           for (const row of look.cells || []) for (const cell of row) for (const pic of cell?.pictures || []) {

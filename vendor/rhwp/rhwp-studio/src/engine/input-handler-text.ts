@@ -1,6 +1,7 @@
 /** input-handler text methods — extracted from InputHandler class */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { caretLength, toCaretOffsetBeforeObjects, toTextOffset, toTextPosition } from './caret-offset';
 import { normalizeTextNewlines } from '../core/text-newlines';
 import {
   InsertTextCommand,
@@ -83,37 +84,34 @@ function overwrittenTextAt(this: any, pos: DocumentPosition, text: string): stri
       next = graphemes(read);
       if (next.length > limit || charCount(read) < n) break;
     }
-    const inBody = pos.parentParaIndex === undefined;
-    const logicalAt = (offset: number): number =>
-      this.wasm.textToLogicalOffset(pos.sectionIndex, pos.paragraphIndex, offset);
-    let offset = pos.charOffset;
-    let logical = inBody ? logicalAt(offset) : 0;
+    // [hwpx-cowork] 2026-12-30 읽는 글은 글자 번호, 캐럿은 논리 자리다(칸·글상자도 같다).
+    const start = toTextOffset(this.wasm, pos);
+    let offset = start;
+    let logical = pos.charOffset;
     let before = fi; // offset 자리의 누름틀 조회
     let covered = '';
     for (const ch of next.slice(0, limit)) {
       if (ch < ' ') break;
       const end = offset + charCount(ch);
-      if (end > fieldEnd) break;
+      // 개체는 텍스트에 없고 논리 오프셋만 한 칸 차지한다 — 글자 길이보다 더 뛰면 개체가 끼어 있다.
+      const caretEnd = toCaretOffsetBeforeObjects(this.wasm, pos, end);
+      if (caretEnd > fieldEnd) break;
       if (fieldEnd === Infinity) {
         // 누름틀 조회는 시작·끝 자리를 모두 안으로 치고 앞선 누름틀을 먼저 돌려준다.
         // 글자 양쪽 자리를 조회해 이 글자에 걸친 누름틀이 있으면 멈춘다. 빈 누름틀은 닿기만 해도
         // 멈춘다 — 글자를 지우면 삽입 자리로 당겨져 친 글자를 값으로 받는다.
-        const after = this.wasm.getFieldInfoAt({ ...pos, charOffset: end });
+        const after = this.wasm.getFieldInfoAt({ ...pos, charOffset: caretEnd });
         const blocks = (f: any) =>
-          f.inField && (f.startCharIdx === f.endCharIdx || (f.startCharIdx < end && f.endCharIdx > offset));
+          f.inField && (f.startCharIdx === f.endCharIdx || (f.startCharIdx < caretEnd && f.endCharIdx > logical));
         if (blocks(before) || blocks(after)) break;
         before = after;
       }
-      if (inBody) {
-        // 개체는 텍스트에 없고 논리 오프셋만 한 칸 차지한다 — 글자 길이보다 더 뛰면 개체가 끼어 있다.
-        const after = logicalAt(end);
-        if (after - logical > end - offset) break;
-        logical = after;
-      }
+      if (caretEnd - logical > end - offset) break;
+      logical = caretEnd;
       covered += ch;
       offset = end;
     }
-    if (!covered || !this.canDeleteTextInFormMode?.(pos, offset - pos.charOffset)) return '';
+    if (!covered || !this.canDeleteTextInFormMode?.(pos, offset - start)) return '';
     return covered;
   } catch {
     return '';
@@ -418,9 +416,10 @@ export function handleDelete(this: any, pos: DocumentPosition, inCell: boolean):
     const useCellPath = (pos.cellPath?.length ?? 0) > 0;
     const cpi = useCellPath ? pos.cellPath![pos.cellPath!.length - 1].cellParaIndex : pos.cellParaIndex!;
     const pathJson = useCellPath ? JSON.stringify(pos.cellPath) : '';
-    const paraLen = useCellPath
+    // [hwpx-cowork] 2026-12-30 본문과 같이 논리 길이로 끝을 가른다 — 글자 수로 가르면 개체가 든 칸의 끝 글자 앞 Delete 가 다음 문단을 합쳤다.
+    const paraLen = caretLength(this.wasm, pos, () => useCellPath
       ? this.wasm.getCellParagraphLengthByPath(sec, ppi, pathJson)
-      : this.wasm.getCellParagraphLength(sec, ppi, ci, cei, cpi);
+      : this.wasm.getCellParagraphLength(sec, ppi, ci, cei, cpi));
     if (charOffset < paraLen) {
       this.executeOperation({ kind: 'command', command: new DeleteTextCommand(pos, 1, 'forward') });
     } else {
@@ -635,11 +634,7 @@ export function onCompositionEnd(this: any): void {
         this.executeOperation({ kind: 'record', command: new InsertTextInFootnoteCommand(target, this.cursor.fnInnerParaIdx, anchor.charOffset, composed) });
       }
     } else {
-      const textAnchor = bodyLogical ? {
-        ...anchor,
-        charOffset: this.wasm.logicalToTextOffset(anchor.sectionIndex, anchor.paragraphIndex, anchor.charOffset),
-      } : anchor;
-      const insertedText = this.getTextAt(textAnchor, finalLength);
+      const insertedText = this.getTextAt(anchor, finalLength);
       const recorded = insertedText && (!bodyLogical
         || (insertedText === this._lastCompositionText && charCount(insertedText) === finalLength));
       if (recorded) {
@@ -676,8 +671,10 @@ export function onCompositionEnd(this: any): void {
   }
 }
 
-export function getTextAt(this: any, pos: DocumentPosition, count: number): string {
+/** [hwpx-cowork] 2026-12-30 캐럿 자리(논리) `caret` 부터 `count` 글자 — 개체가 앞에 있으면 글자 번호로 바꿔 읽는다 */
+export function getTextAt(this: any, caret: DocumentPosition, count: number): string {
   try {
+    const pos = toTextPosition(this.wasm, caret);
     if ((pos.cellPath?.length ?? 0) > 0 && pos.parentParaIndex !== undefined) {
       return this.wasm.getTextInCellByPath(pos.sectionIndex, pos.parentParaIndex, JSON.stringify(pos.cellPath), pos.charOffset, count);
     } else if (pos.parentParaIndex !== undefined) {

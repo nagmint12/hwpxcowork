@@ -1,0 +1,2558 @@
+{
+ "note": "기본 포함 문서 '[예시] 데이터로 읽는 대학과 AI (가상보고서)'의 예시 답 — 기관 서식으로 시작한 새 문서에서 실제 AI(2026-12-30, Claude Code)가 저장한 edit 를 옮겼다(본문 글·표·그림은 그대로). 지시와 요약은 특정 기관·조사 이름이 없게 다듬었다(2026-12-30 사용자 지시). 서식 묶음은 로고를 지우고 표지·뒤표지 그림과 작은 아이콘을 새로 그려 바꿨고, 표지에 '기능 소개용 가상 보고서' 한 줄을 더했다. scripts/build-example-tutorial-doc.mjs example-data-ai-report 가 이 답으로 묶음을 만든다.",
+ "instruction": "AI의 변화에 따라 대학생의 AI 활용역량이 어떻게 달라져 왔는지 보고서로 작성해 줘. AI가 처음 대중화된 때부터 지금까지의 흐름을 보여 주고, 앞으로 고등교육이 가야 할 방향을 제시해 줘. 첨부한 우리 기관의 보고서 서식으로 써 줘.",
+ "instructionSummary": "대학생 AI 활용역량의 변화와 고등교육의 방향 보고서 — 표 10·그림 1",
+ "summary": "첨부한 우리 기관의 보고서 서식으로 썼습니다. 챗GPT 공개(2022년 11월)부터 2026년까지 대학생 AI 활용역량의 변화를 네 단계로 정리하고 고등교육의 다섯 방향을 제시한 보고서를 표지·본문 9쪽·뒤표지(표 10개·그림 1개)로 작성했습니다. 표지의 [[발행처]]·[[편집 부서]]·[[필자 이름]]·[[소속·직위]]를 채워 주세요. 표지에 '기능 소개용 가상 보고서'라고 적었습니다. 해외 조사와 실험, 2023년 설문의 수치는 원문을 직접 열지 못해 검색 결과와 언론 보도로 확인했으니 인용 전에 원문과 대조가 필요합니다.",
+ "attachments": [
+  {
+   "name": "데이터 풀이 보고서 서식.skill",
+   "file": "data-ai-report/format.skill"
+  }
+ ],
+ "calls": [
+  {
+   "name": "edit",
+   "args": {
+    "ops": [
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p0",
+      "to": "s0/p0",
+      "new_section": true,
+      "attachment_id": "a1",
+      "region": {
+       "n": 1,
+       "at": "s0/p0",
+       "attachment_id": "a1"
+      },
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p0/n2",
+        "whole": true,
+        "with": "대학과 AI"
+       },
+       {
+        "find": "{{표지 호수}}",
+        "with": "2026년 12월"
+       },
+       {
+        "find": "{{표지 제목}}",
+        "with": "대학생의 AI 활용역량, 어떻게 변해 왔는가"
+       },
+       {
+        "find": "{{표지 부제}}",
+        "with": "챗GPT 이후 네 해의 흐름과 고등교육의 방향"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p0/n11",
+        "whole": true,
+        "with": "[[필자 이름]] [[소속·직위]]"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p0#t1",
+        "ops": [
+         {
+          "op": "row_height",
+          "height_mm": 94
+         }
+        ]
+       },
+       {
+        "op": "replace",
+        "at": "s0/p0/n6",
+        "find": "",
+        "with": "기능 소개용 가상 보고서",
+        "format": {
+         "char": {
+          "font": "KoPub돋움체 Bold",
+          "sizePt": 10,
+          "color": "#11263A",
+          "ratioPct": 97,
+          "spacingPct": -3
+         },
+         "paragraph": {
+          "align": "LEFT",
+          "spaceBeforePt": 9
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p1",
+      "to": "s0/p2",
+      "page_break_before": true,
+      "attachment_id": "a1",
+      "region": {
+       "n": 2,
+       "at": "s0/p1",
+       "attachment_id": "a1"
+      },
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p1/n1",
+        "whole": true,
+        "with": "데이터로 읽는 대학과 AI"
+       },
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       },
+       {
+        "find": "{{머리말 제목}}",
+        "with": "대학생의 AI 활용역량, 어떻게 변해 왔는가 - 챗GPT 이후 네 해의 흐름과 고등교육의 방향"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p2",
+        "whole": true,
+        "with": "대중화의 출발점"
+       },
+       {
+        "op": "format",
+        "at": "s0/p2",
+        "style": "보고서상세 중제목 옆 제목 옆"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "언제부터",
+        "codes": [
+         {
+          "kind": "new_number",
+          "num": 1
+         }
+        ]
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "볼 것인가?"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "인공지능은 번역이나 검색, 추천처럼 이미 생활 곳곳에 쓰이고 있었다. 그러나 대부분은 서비스 뒤에서 작동했고, 이용자가 직접 일을 시키는 도구는 아니었다. 전환점은 2022년 11월 30일 공개된 챗GPT였다. 일상의 말로 묻고 답을 받는 방식이 열리면서 별도의 기술 지식이 없는 학생도 AI를 쓸 수 있게 되었다."
+       },
+       {
+        "style": "보고서상세 본문 묶음 끝",
+        "text": "우리나라의 변화도 빨랐다. 「인터넷이용실태조사」에서 생성형 AI를 써 본 국민은 2023년 17.6%, 2024년 33.3%, 2025년 44.5%로 늘었다. 이 문항이 처음 들어간 2023년 조사에서 20대의 경험률은 33.7%로 전체의 약 두 배였다. 대학생이 속한 연령대가 변화를 앞장서 겪은 셈이다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 48.2
+         }
+        }
+       },
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "이용 여부를 넘어 활용의 질로"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "활용역량이란"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "무엇인가?"
+       },
+       {
+        "style": "보고서상세 본문 묶음 끝",
+        "text": "활용역량은 AI를 써 보았는지가 아니라 얼마나 잘, 책임 있게 쓰는지를 묻는 말이다. 유네스코(UNESCO)는 2024년 학생의 AI 역량을 인간 중심의 태도, AI 윤리, 기술과 응용, 시스템 설계의 네 영역으로 나누고 이해·적용·창작의 세 단계로 제시했다. 이 글에서도 활용역량을 지식과 기술, 태도와 책임을 아우르는 말로 쓰고, 뒤에서 네 요소로 나누어 그 변화를 살펴본다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 34.5
+         }
+        }
+       },
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "살펴본 자료와 그 한계"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "무엇으로"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "살펴보는가?"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "국내 대학생의 AI 활용을 같은 문항으로 해마다 물은 전국 조사는 확인하지 못했다. 그래서 변화의 흐름은 영국 고등교육정책연구소(HEPI)의 연도별 조사로, 지금의 모습은 한국교육개발원과 한국대학교육협의회의 조사로 살펴본다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "다만 조사마다 대상과 문항이 달라 나라끼리 수치를 곧바로 견줄 수는 없다. 변화의 방향과 남은 과제를 읽는 자료로 보는 것이 알맞다."
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p19",
+      "to": "s0/p19",
+      "page_break_before": true,
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p19/n0",
+        "whole": true,
+        "with": "데이터로 읽는 대학과 AI"
+       },
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 1    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "생성형 AI 대중화 이후의 변화 단계"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 194.67
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p21",
+      "to": "s0/p21",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p21",
+        "whole": true,
+        "with": "단계를 나눈 기준"
+       },
+       {
+        "op": "format",
+        "at": "s0/p21",
+        "style": "보고서상세 중제목 옆 제목 옆"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "1단계 도입"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "2단계 확산"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "3단계 일상화"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 0,
+         "col": 4
+        },
+        "whole": true,
+        "with": "4단계 전환"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 4,
+         "col": 0
+        },
+        "whole": true,
+        "with": "대학의 대응"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 4,
+         "col": 1
+        },
+        "whole": true,
+        "with": "대학별 개별 대응"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 4,
+         "col": 2
+        },
+        "whole": true,
+        "with": "지침 마련 시작"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 4,
+         "col": 3
+        },
+        "whole": true,
+        "with": "평가 방식 재검토"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p21#t0",
+         "row": 4,
+         "col": 4
+        },
+        "whole": true,
+        "with": "AI 기본교육과정 확대"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p21#t0",
+        "ops": [
+         {
+          "op": "insert_rows",
+          "row": 3,
+          "position": "below",
+          "values": [
+           [
+            "시기",
+            "2022년 11월~2023년",
+            "2024년",
+            "2025년",
+            "2026년"
+           ],
+           [
+            "활용 모습",
+            "호기심으로 묻고\n가능성을 시험함",
+            "과제와 학습에\n두루 쓰기 시작함",
+            "일상의 학습 도구로\n자주 씀",
+            "쓰는 목적에 따라\n배움의 질이 갈림"
+           ],
+           [
+            "중심 역량",
+            "질문하는 힘",
+            "가려내고 검증하는 힘",
+            "밝히고 책임지는 힘",
+            "배움과 전공에 잇는 힘"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2,
+           3
+          ]
+         },
+         {
+          "op": "row_height",
+          "rows": [
+           2
+          ],
+          "height_mm": 10.1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "변화과정,"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "네 단계"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "대중화 이후의 흐름은 도입, 확산, 일상화, 전환의 네 단계로 나누어 볼 수 있다. 단계가 바뀔 때마다 새 기능이 나온 것만이 아니라, 학생에게 필요한 힘의 중심도 함께 옮겨 갔다. 단계별 모습은 표 1에, 주요 흐름은 그림 1에 정리했다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 23.6
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p25",
+      "to": "s0/p25",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p25",
+        "whole": true,
+        "with": "숫자로 본 변화"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p25/n0",
+        "whole": true,
+        "with": "단계 구분은 서비스 변화와 조사 결과를 바탕으로 이 글에서 정리한 것임"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p25/n1",
+        "whole": true,
+        "with": "이 글에서 보는 활용역량의 네 요소는 다음과 같음"
+       },
+       {
+        "op": "insert",
+        "after": "s0/p25/n3",
+        "paragraphs": [
+         {
+          "style": "보고서상세 설명 상자 용어",
+          "runs": [
+           {
+            "text": "[책임]",
+            "char": {
+             "bold": true
+            }
+           },
+           {
+            "text": " 사용 사실을 밝히고 저작권과 개인정보를 지키는 힘"
+           }
+          ]
+         },
+         {
+          "style": "보고서상세 설명 상자 용어",
+          "runs": [
+           {
+            "text": "[확장]",
+            "char": {
+             "bold": true
+            }
+           },
+           {
+            "text": " AI를 발판으로 스스로 배우고 전공 문제에 잇는 힘"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "op": "delete_paragraphs",
+        "at": "s0/p25/n4"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 2    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "영국 대학생의 생성형 AI 이용 추이"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "※ HEPI 「Student Generative AI Survey」 2025·2026년판 재구성, 영국 학부생 1천여 명 대상, 연도는 발행 연도"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "AI 이용 경험"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "평가 과제에 활용"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "AI가 쓴 글을 직접 포함"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "2026년"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "95%"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "94%"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 3
+        },
+        "whole": true,
+        "with": "12%"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "2024년",
+            "66%",
+            "53%",
+            "3%"
+           ],
+           [
+            "2025년",
+            "92%",
+            "88%",
+            "8%"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 본문",
+        "text": "영국 학부생 가운데 평가 과제에 생성형 AI를 쓴 비율은 2024년 53%에서 2026년 94%로 늘었다. AI가 쓴 글을 과제물에 직접 넣은 비율도 3%에서 12%로 높아졌다. 이용이 보편화될수록 어떻게 쓰는지가 더 중요해졌음을 알 수 있다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 이어지는 본문",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "흐름으로 본 네 해"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "네 해 동안 AI 서비스는 글로 답하던 대화창에서 음성과 이미지를 다루고 조사와 작업을 대신하는 도구로 넓어졌다. 대학과 정부의 대응은 이보다 늦게 시작되어 2024년 이후 빠르게 늘었다."
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "text": "그림 1    생성형 AI 대중화 이후 주요 흐름",
+        "format": {
+         "paragraph": {
+          "align": "CENTER",
+          "leftMarginPt": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "figure",
+      "after": "s0/p0",
+      "width_mm": 170,
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1700 740\"><rect width=\"1700\" height=\"740\" fill=\"#FFFFFF\"/><g><polygon points=\"160,14 510,14 535,58 510,102 160,102\" fill=\"#8A9FAD\"/><polygon points=\"545,14 895,14 920,58 895,102 545,102 570,58\" fill=\"#5E7D91\"/><polygon points=\"930,14 1280,14 1305,58 1280,102 930,102 955,58\" fill=\"#3B5F78\"/><polygon points=\"1315,14 1665,14 1690,58 1665,102 1315,102 1340,58\" fill=\"#1F3A4D\"/></g><g fill=\"#FFFFFF\" text-anchor=\"middle\"><g font-size=\"33\" font-weight=\"bold\"><text x=\"345\" y=\"52\">1단계 도입</text><text x=\"740\" y=\"52\">2단계 확산</text><text x=\"1125\" y=\"52\">3단계 일상화</text><text x=\"1510\" y=\"52\">4단계 전환</text></g><g font-size=\"26\"><text x=\"345\" y=\"86\">2022년 11월~2023년</text><text x=\"740\" y=\"86\">2024년</text><text x=\"1125\" y=\"86\">2025년</text><text x=\"1510\" y=\"86\">2026년</text></g></g><g fill=\"#F4F5F0\"><rect x=\"160\" y=\"122\" width=\"370\" height=\"222\"/><rect x=\"545\" y=\"122\" width=\"370\" height=\"222\"/><rect x=\"930\" y=\"122\" width=\"370\" height=\"222\"/><rect x=\"1315\" y=\"122\" width=\"370\" height=\"222\"/><rect x=\"160\" y=\"360\" width=\"370\" height=\"262\"/><rect x=\"545\" y=\"360\" width=\"370\" height=\"262\"/><rect x=\"930\" y=\"360\" width=\"370\" height=\"262\"/><rect x=\"1315\" y=\"360\" width=\"370\" height=\"262\"/></g><g fill=\"#9C927C\"><rect x=\"0\" y=\"122\" width=\"145\" height=\"222\"/><rect x=\"0\" y=\"360\" width=\"145\" height=\"262\"/><rect x=\"0\" y=\"640\" width=\"145\" height=\"84\"/></g><g fill=\"#FFFFFF\" font-size=\"28\" font-weight=\"bold\" text-anchor=\"middle\"><text x=\"72\" y=\"226\">AI</text><text x=\"72\" y=\"262\">서비스</text><text x=\"72\" y=\"484\">대학과</text><text x=\"72\" y=\"520\">정부</text><text x=\"72\" y=\"675\">중심</text><text x=\"72\" y=\"709\">역량</text></g><g font-size=\"25\" font-weight=\"bold\" fill=\"#C8602A\"><text x=\"182\" y=\"162\">2022. 11.</text><text x=\"182\" y=\"262\">2023. 3.</text><text x=\"567\" y=\"162\">2024. 5.</text><text x=\"567\" y=\"262\">2024. 9.</text><text x=\"952\" y=\"162\">2025. 2.</text><text x=\"952\" y=\"262\">2025. 7.</text><text x=\"1337\" y=\"162\">2026. 2.</text><text x=\"1337\" y=\"262\">2026. 4.</text><text x=\"182\" y=\"400\">2023.</text><text x=\"567\" y=\"400\">2024. 6.</text><text x=\"567\" y=\"520\">2024.</text><text x=\"952\" y=\"400\">2025. 10.</text><text x=\"952\" y=\"520\">2025. 11.</text><text x=\"1337\" y=\"400\">2026. 2.</text><text x=\"1337\" y=\"520\">2026. 4.</text></g><g font-size=\"28\" fill=\"#2C2E35\"><text x=\"182\" y=\"198\">챗GPT 공개</text><text x=\"182\" y=\"298\">GPT-4 공개</text><text x=\"567\" y=\"198\">GPT-4o 공개</text><text x=\"567\" y=\"298\">추론 모델 o1 공개</text><text x=\"952\" y=\"198\">심층 조사 기능 공개</text><text x=\"952\" y=\"298\">에이전트·학습 모드 공개</text><text x=\"1337\" y=\"198\">심층 조사 기능 개편</text><text x=\"1337\" y=\"298\">GPT-5.5 공개</text><text x=\"182\" y=\"436\">국가 조사에 생성형 AI</text><text x=\"182\" y=\"470\">문항 첫 포함</text><text x=\"567\" y=\"436\">활용 정책 채택 대학</text><text x=\"567\" y=\"470\">30개교(응답 131개교)</text><text x=\"567\" y=\"556\">유네스코, 학생 AI</text><text x=\"567\" y=\"590\">역량 틀 발표</text><text x=\"952\" y=\"436\">비대면 시험의</text><text x=\"952\" y=\"470\">AI 부정행위 논란</text><text x=\"952\" y=\"556\">모두를 위한 AI</text><text x=\"952\" y=\"590\">인재양성 방안 발표</text><text x=\"1337\" y=\"436\">대학 AI 활용 윤리</text><text x=\"1337\" y=\"470\">가이드라인 시안 공개</text><text x=\"1337\" y=\"556\">AI 기본교육과정</text><text x=\"1337\" y=\"590\">지원 대학 20개교 선정</text></g><g fill=\"#FFFFFF\" stroke=\"#244B6A\" stroke-width=\"3\"><rect x=\"160\" y=\"642\" width=\"340\" height=\"80\" rx=\"40\"/><rect x=\"560\" y=\"642\" width=\"340\" height=\"80\" rx=\"40\"/><rect x=\"945\" y=\"642\" width=\"340\" height=\"80\" rx=\"40\"/><rect x=\"1330\" y=\"642\" width=\"340\" height=\"80\" rx=\"40\"/></g><g fill=\"#244B6A\"><polygon points=\"516,668 544,682 516,696\"/><polygon points=\"909,668 937,682 909,696\"/><polygon points=\"1294,668 1322,682 1294,696\"/></g><g fill=\"#244B6A\" font-size=\"31\" font-weight=\"bold\" text-anchor=\"middle\"><text x=\"330\" y=\"693\">질문하는 힘</text><text x=\"730\" y=\"693\">검증하는 힘</text><text x=\"1115\" y=\"693\">책임지는 힘</text><text x=\"1500\" y=\"693\">배움에 잇는 힘</text></g></svg>"
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 출처",
+        "text": "※ 오픈AI 공지, 교육부·한국대학교육협의회·유네스코 발표와 언론 보도를 바탕으로 정리",
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 0
+         }
+        }
+       },
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "1단계 도입, 묻는 법을 익히다"
+       },
+       {
+        "style": "보고서상세 본문 절 끝",
+        "text": "2023년은 많은 학생이 AI를 처음 만나 시험해 보던 때였다. 그해 9월 보도된 한 설문에서는 대학생 100명 가운데 78%가 과제에 챗GPT를 써 본 적이 있다고 답했다(한경 잡앤조이). 표본이 작아 일반화하기는 어렵지만, 공개 1년이 되기 전에 이미 과제에 들어왔음을 짐작할 수 있다. 이 시기의 활용역량은 무엇을 어떻게 물어야 원하는 답을 얻는지, 곧 “질문하는 힘”에 가까웠다."
+       },
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "2단계 확산, 답을 가려내다"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "2024년에는 글과 음성, 이미지를 함께 다루는 모델과 추론에 강한 모델이 잇따라 나오면서 쓰임새가 넓어졌다. 개념 설명과 글 요약, 연구 아이디어 찾기까지 맡길 수 있게 되자 그럴듯하지만 틀린 답을 걸러 내는 일이 중요해졌다. 필요한 답을 고르고 사실을 확인하는 “검증하는 힘”이 활용의 질을 가르기 시작했다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "대학도 움직이기 시작했다. 2024년 6월 한국대학교육협의회 조사에서 생성형 AI 활용 정책을 채택한 대학은 응답한 131개교 가운데 30개교(약 23%)였다."
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p30",
+      "to": "s0/p30",
+      "page_break_before": true,
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p30/n0",
+        "whole": true,
+        "with": "데이터로 읽는 대학과 AI"
+       },
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "3단계 일상화, 밝히고 책임지다"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "2025년에 들어 AI는 대학생의 일상 도구가 되었다. 한국교육개발원이 일반대학 80개교의 생성형 AI 이용 학생 30,722명을 분석한 결과, 79.4%가 “자주” 또는 “매우 자주” 쓴다고 답했다. “매우 자주” 쓰는 학생만도 39.4%에 이른다. 이제 차이를 만드는 것은 얼마나 쓰느냐만이 아니라 무엇을 위해 쓰느냐이다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 33.1
+         }
+        }
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 3    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "국내 대학생의 생성형 AI 활용 목적과 학습경험"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 206.42
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "* 4점 만점인 도전적 학습경험 가운데 고차원 학습 점수를 과업 효율형과 견준 차이"
+       },
+       {
+        "op": "format",
+        "at": "s0/p59",
+        "style": "보고서상세 표 주석 이어짐"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 0
+        },
+        "whole": true,
+        "with": "활용 목적"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "학생 비율"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "주된 쓰임"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "고차원 학습 점수 차이*"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "학습 지원·개선형",
+            "60.2%",
+            "피드백 받기, 과제 품질 높이기",
+            "+0.15점"
+           ],
+           [
+            "과업 효율형",
+            "31.7%",
+            "과제와 작업 부담 줄이기",
+            "비교 기준"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           28,
+           20,
+           42,
+           36
+          ]
+         }
+        ]
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "학습 확장·탐구형"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "8.1%"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "수업 밖 학습, 창의적 사고"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 3
+        },
+        "whole": true,
+        "with": "+0.23점"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 출처",
+        "text": "※ 한국교육개발원 「KEDI Brief」 제22호(2026) 보도자료, 한국교육신문(2026. 11. 26.) 재구성, 2025년 조사"
+       },
+       {
+        "style": "보고서상세 본문 절 끝",
+        "text": "수업 밖의 배움으로 넓히는 학습 확장·탐구형은 8.1%에 그쳤지만 도전적 학습경험 수준은 가장 높았다. 한편 같은 해 하반기에는 대학 시험에서 AI를 이용한 부정행위가 잇따라 드러났다. 잘 쓰는 것만큼 사용 사실을 밝히고 결과에 “책임지는 힘”이 필요해진 것이다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 38.2
+         }
+        }
+       },
+       {
+        "style": "보고서상세 중제목",
+        "text": "4단계 전환, 배움과 전공으로 잇다"
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 4    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "대학 규모별 생성형 AI 활용 정책 채택 현황(2026년)"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 136.28
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p37",
+      "to": "s0/p37",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p37",
+        "whole": true,
+        "with": "* 재학생 수 기준 대규모 1만 명 이상, 중규모 5천 명 이상 1만 명 미만, 소규모 5천 명 미만"
+       },
+       {
+        "op": "format",
+        "at": "s0/p37",
+        "style": "보고서상세 표 주석 이어짐",
+        "paragraph": {
+         "leftMarginPt": 1.95
+        }
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "응답 대학"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "정책 있음"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "제정 검토 중"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 4
+        },
+        "whole": true,
+        "with": "정책 없음"
+       },
+       {
+        "op": "format",
+        "at": {
+         "table": "s0/p37#t0",
+         "row_from": 0,
+         "row_to": 0
+        },
+        "paragraph": {
+         "align": "CENTER",
+         "leftMarginPt": 0,
+         "rightMarginPt": 0,
+         "indentPt": 0
+        }
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "140개교"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "56개교(40.0%)"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 3
+        },
+        "whole": true,
+        "with": "56개교(40.0%)"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 4
+        },
+        "whole": true,
+        "with": "28개교(20.0%)"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p37#t0",
+        "ops": [
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "대규모*",
+            "41개교",
+            "19개교(46.3%)",
+            "17개교(41.5%)",
+            "5개교(12.2%)"
+           ],
+           [
+            "중규모",
+            "47개교",
+            "21개교(44.7%)",
+            "20개교(42.5%)",
+            "6개교(12.8%)"
+           ],
+           [
+            "소규모",
+            "52개교",
+            "16개교(30.8%)",
+            "19개교(36.5%)",
+            "17개교(32.7%)"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "row_height",
+          "rows": [
+           0
+          ],
+          "height_mm": 5
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 출처",
+        "text": "※ 한국대학교육협의회 「2026 KCUE 대학 총장 설문(Ⅰ)」, 2026년 1월 7일~2월 6일 조사",
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 1.95
+         }
+        }
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "2026년의 변화는 대학 안에서 두드러진다. 생성형 AI 활용 정책이 있는 대학은 응답한 140개교 중 56개교(40.0%)로, 2024년 6월의 30개교보다 크게 늘었다. 검토 중인 곳까지 더하면 열 곳 중 여덟 곳이다. 다만 소규모 대학은 셋 중 하나꼴로 정책이 없다. 이제 학생에게는 AI를 배움과 전공에 “잇는 힘”이 새 과제로 떠올랐다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 옆 제목과 표 시작",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "장려는 넓고 지원은 좁다"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "학생은 어떤"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "지원을 받는가?"
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 5    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "대학의 AI 지원에 대한 학생 인식"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 243.88,
+          "spaceBeforePt": 1.8
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "※ 한국교육개발원 「KEDI Brief」 제22호(2026) 보도자료 재구성, 2025년 조사"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "그렇다고 답한 학생"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "도전적 학습경험과의 관련"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "명확한 지침·정책이 있음"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "31.9%"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "더 밀접함"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "delete_cols",
+          "cols": [
+           3
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "대학이 AI 활용을 장려함",
+            "67.9%",
+            "상대적으로 약함"
+           ],
+           [
+            "AI 교육·지원을 받아 봄",
+            "37.7%",
+            "더 밀접함"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           45,
+           38,
+           43
+          ]
+         },
+         {
+          "op": "border",
+          "range": {
+           "col_from": 2,
+           "col_to": 2
+          },
+          "sides": [
+           "right"
+          ],
+          "line": {
+           "type": "NONE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 본문",
+        "text": "대학이 AI 활용을 장려한다고 느끼는 학생은 열 명 중 일곱 명에 가깝지만, 교육이나 지원을 실제로 받아 본 학생은 네 명이 채 되지 않는다. 명확한 지침이나 정책이 있다고 아는 학생은 세 명 남짓이다. 쓰라는 말은 들었으나 어떻게 써야 하는지는 배우지 못한 학생이 적지 않음을 알 수 있다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "지원의 유무는 학습경험의 차이와도 이어진다. 같은 조사에서 지원을 인식하거나 경험한 학생은 도전적 학습경험 수준이 더 높았고, 그 차이는 AI를 자주 쓰는 학생일수록 컸다. 특히 장려하는 분위기보다 실제로 받은 교육과 명확한 지침이 분석과 비판적 검토 같은 깊은 학습과 더 가까이 관련되어 있었다."
+       },
+       {
+        "style": "보고서상세 본문 절 끝",
+        "text": "다만 이 결과는 한 시점의 조사에서 나타난 관련성이며, 지원이 학습경험을 높였다는 인과관계를 뜻하지는 않는다. 2026년 정부 지침이 안내되기 전에 이루어진 조사이므로, 그 뒤의 변화도 이어서 살펴볼 필요가 있다."
+       },
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "영국 대학도 같은 고민"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "영국도 사정이 비슷하다. HEPI 조사에서 대학이 AI 도구를 제공한다고 답한 학생은 2024년 9%, 2025년 23%, 2026년 38%로 꾸준히 늘었다. 그러나 2026년에 대학이 AI 사용을 장려한다고 느낀 학생은 36%에 머물렀다. 학생의 95%가 AI를 쓰는 현실과 대학이 보내는 신호 사이에 거리가 있는 셈이다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "두 나라의 조사는 문항이 달라 수치를 그대로 견줄 수 없다. 그럼에도 학생의 이용이 앞서가고 대학의 교육과 제도가 뒤따르는 모습은 공통으로 나타난다. 활용역량의 격차를 학생 개인의 노력에만 맡기기 어려운 까닭이다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 옆 제목과 글 시작",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "과제 점수와 실제 배움"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "AI를 쓰면"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "더 배우는가?"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "AI의 도움으로 과제를 잘 해내는 것과 실제로 배우는 것은 다르다. 튀르키예 고등학생 약 1천 명이 참여한 실험은 이 차이를 잘 보여 준다. 같은 AI라도 설계에 따라 결과가 달라진다는 점도 함께 확인할 수 있다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 18.8
+         }
+        }
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 6    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "생성형 AI 활용이 수학 학습에 미친 효과"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 235.36
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "* AI를 쓰지 않은 비교 집단과 견준 결과"
+       },
+       {
+        "op": "format",
+        "at": "s0/p59",
+        "style": "보고서상세 표 주석 이어짐"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "AI와 함께한 연습 성적*"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "AI 없이 치른 시험 성적*"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "힌트를 주는 학습 보호형 AI"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "127% 높음"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "차이가 거의 없음"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "delete_cols",
+          "cols": [
+           3
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "답을 바로 주는 일반 대화형 AI",
+            "48% 높음",
+            "17% 낮음"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           48,
+           39,
+           39
+          ]
+         },
+         {
+          "op": "border",
+          "range": {
+           "col_from": 2,
+           "col_to": 2
+          },
+          "sides": [
+           "right"
+          ],
+          "line": {
+           "type": "NONE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 출처",
+        "text": "※ Bastani 외(2025), Generative AI without guardrails can harm learning과 와튼스쿨 소개 글 재구성"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "답을 바로 알려 주는 AI를 쓴 학생은 연습에서 앞섰지만, AI 없이 시험을 치르자 오히려 뒤처졌다. 스스로 풀기보다 답을 얻는 데 기대었기 때문으로 풀이된다. 반면 정답 대신 힌트를 주도록 만든 AI에서는 이런 손실이 거의 나타나지 않았다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "대학 수업에서도 설계가 중요했다. 하버드대 물리학 입문 수업의 무작위 실험에서 수업 설계를 반영한 AI 튜터로 배운 학생은 사후 점수 중앙값이 4.5점으로, 대면 능동학습 집단의 3.5점보다 높았고 배우는 시간도 더 짧았다. AI가 배움을 돕는지는 도구 자체보다 어떤 목적과 규칙으로 쓰느냐에 달려 있음을 시사한다."
+       },
+       {
+        "style": "보고서상세 본문 절 끝",
+        "text": "다만 앞의 실험은 고등학생이, 뒤의 실험은 한 대학의 한 과목이 대상이어서 모든 대학생에게 그대로 적용하기는 어렵다."
+       },
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "흔들리는 평가의 신뢰"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "활용이 일상화되자 평가도 시험대에 올랐다. 2025년 10월 수강생 600여 명인 서울의 한 대학 비대면 강의에서는 AI를 이용한 중간고사 부정행위가 드러났고, 담당 교수가 파악한 인원은 50여 명이었다(경향신문, 2025. 11. 10.)."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "2026년 초 대학 총장들은 학생 평가의 신뢰를 높일 과제로 “평가 기준 명확화”와 “과정 중심 평가”를 공동 1순위로 꼽았고, “대면 평가 확대”가 뒤를 이었다. 적발을 강화하는 것만으로는 부족하며, AI를 쓰는 환경을 전제로 무엇을 어떻게 평가할지 다시 정해야 한다는 뜻으로 읽힌다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 옆 제목과 표 시작",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "체감은 높고 대응은 낮다"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "대학은 준비되어"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "있는가?"
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 7    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "AI 전환에 대한 대학의 체감과 대응"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 243.88,
+          "spaceBeforePt": 1.8
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "* 3점 만점의 평균이며 체감은 낮음 1점~높음 3점, 대응은 미흡 1점~충분 3점"
+       },
+       {
+        "op": "format",
+        "at": "s0/p59",
+        "style": "보고서상세 표 주석 이어짐"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "변화 체감*"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "대응 수준*"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "차이"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "교육과정·교수법·평가 혁신"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "2.78점"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "1.86점"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 3
+        },
+        "whole": true,
+        "with": "0.92점"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "insert_cols",
+          "col": 3,
+          "position": "right",
+          "values": [
+           [
+            "대응이 미흡한 대학",
+            "",
+            "",
+            "38개교"
+           ]
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "AI 인프라 구축·운영 재정",
+            "2.76점",
+            "1.62점",
+            "1.14점",
+            "69개교"
+           ],
+           [
+            "AI·첨단 분야 교원 확보",
+            "2.66점",
+            "1.63점",
+            "1.03점",
+            "66개교"
+           ],
+           [
+            "교수자 AI 역량 강화",
+            "2.82점",
+            "1.89점",
+            "0.93점",
+            "39개교"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           40,
+           20,
+           20,
+           20,
+           26
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 출처",
+        "text": "※ 한국대학교육협의회 「2026 KCUE 대학 총장 설문(Ⅱ)」(144개교 응답) 재구성, 일곱 항목 중 차이가 큰 네 항목"
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "2026년 여름 대학 총장 144명에게 물은 결과, 변화를 느끼는 정도는 모든 항목에서 대응 수준을 앞섰다. 차이는 재정과 교원 확보에서 가장 컸다. 교수자의 AI 역량과 교육과정·평가 혁신은 체감이 가장 높은 항목이면서도 대응은 보통에 미치지 못했다."
+       },
+       {
+        "style": "보고서상세 본문 절 끝",
+        "text": "필요성을 아는 것과 실행하는 것 사이의 거리도 확인된다. 앞으로 3년 안의 AI 전환 투자 계획을 세워 추진 중인 대학은 59개교(41.0%)였고, 필요성은 알지만 재원이 부족해 계획을 세우기 어렵다는 대학이 54개교(37.5%)였다. 대학끼리 함께 개발하고 나눌 필요가 있다는 응답은 88.2%에 이르렀다."
+       },
+       {
+        "style": "보고서상세 중제목 본문 앞",
+        "text": "정부 지원의 방향"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "교육부는 2025년 11월 「모두를 위한 AI 인재양성 방안」을 발표하고 보편적 AI 교육 확대와 여러 층위의 인재 양성을 두 축으로 내세웠다. 2026년에는 전공과 관계없이 모든 대학생이 AI 기본 역량을 갖추도록 대학의 기본교육과정 개발을 지원하는 사업을 시작했다."
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "text": "표 8    대학 AI 기본교육과정 개발 지원사업의 변화",
+        "format": {
+         "paragraph": {
+          "align": "CENTER",
+          "leftMarginPt": 124.73
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "※ 교육부·한국대학교육협의회 발표와 언론 보도 재구성, * 사업관리비 포함"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "2026년"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "2027년(계획)"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "강조점"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "AI 기초소양 교과목 개발"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "비공학계열의 전공 연계 강화"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "delete_cols",
+          "cols": [
+           3
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "지원 대학",
+            "20개교",
+            "40개교(신규 20개교 포함)"
+           ],
+           [
+            "예산",
+            "60억 원",
+            "132억 1,000만 원*"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           22,
+           52,
+           52
+          ]
+         },
+         {
+          "op": "border",
+          "range": {
+           "col_from": 2,
+           "col_to": 2
+          },
+          "sides": [
+           "right"
+          ],
+          "line": {
+           "type": "NONE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 본문",
+        "text": "2026년에는 164개 교과목이 개발·개선되었고 20,541명이 수강했다. 사업의 무게중심은 기초소양에서 전공 연계로 옮겨 가고 있다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 옆 제목과 글 시작",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 중제목 옆 제목 옆",
+        "text": "사용법 교육에서 학습 설계로"
+       },
+       {
+        "style": "보고서상세 옆 제목 첫 줄",
+        "text": "고등교육이"
+       },
+       {
+        "style": "보고서상세 옆 제목 끝 줄",
+        "text": "가야 할 방향"
+       },
+       {
+        "style": "보고서상세 본문 표 앞",
+        "text": "네 해의 변화가 던지는 물음은 AI를 쓰게 할 것인가가 아니다. 쓰면서도 생각하는 힘을 어떻게 지키고 키울 것인가이다. 활용역량의 네 요소에 맞추어 교육의 초점도 다음과 같이 옮겨 갈 필요가 있다.",
+        "format": {
+         "paragraph": {
+          "spaceAfterPt": 18.8
+         }
+        }
+       },
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 9    ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "활용역량 요소별 교육의 방향"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 235.36
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p59",
+      "to": "s0/p59",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p59",
+        "whole": true,
+        "with": "※ 앞의 조사와 연구 결과를 바탕으로 이 글에서 정리함"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "벗어날 모습"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "나아갈 모습"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "확장"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "공통 교양에 머묾"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p59#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "전공 자료로 푸는 문제 해결 과제"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p59#t0",
+        "ops": [
+         {
+          "op": "delete_cols",
+          "cols": [
+           3
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "질문",
+            "프롬프트 요령만 전달",
+            "학습 목적과 문제를 스스로 정하는 연습"
+           ],
+           [
+            "검증",
+            "주의 사항 안내에 그침",
+            "출처 대조와 오류 고치기를 과제에 포함"
+           ],
+           [
+            "책임",
+            "금지와 적발에 치중",
+            "수업별 기준 합의와 사용 사실 밝히기"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           18,
+           44,
+           64
+          ]
+         },
+         {
+          "op": "border",
+          "range": {
+           "col_from": 2,
+           "col_to": 2
+          },
+          "sides": [
+           "right"
+          ],
+          "line": {
+           "type": "NONE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 본문 항목 앞",
+        "text": "구체적인 방향은 다섯 가지로 정리할 수 있다. 앞의 셋은 수업과 교육과정에서 풀 과제이고, 뒤의 둘은 대학과 정부가 함께 풀 과제이다."
+       },
+       {
+        "style": "보고서상세 항목",
+        "text": "- 첫째, 학습 목적에 맞는 활용을 가르쳐야 한다. 도구 사용법에 머물지 않고 피드백을 받아 고치기, 새로운 관점 찾기처럼 배움을 깊게 하는 쓰임을 수업 안에서 겪게 할 필요가 있다. 같은 문제를 AI 없이 한 번, AI와 함께 한 번 풀어 보게 하면 무엇을 스스로 해냈는지도 돌아볼 수 있다. 신입생 공통 과정에서 시작해 학년이 오를수록 탐구형 과제로 넓혀 간다면, 8.1%에 그친 학습 확장·탐구형 활용도 늘어날 것으로 기대한다."
+       },
+       {
+        "style": "보고서상세 항목",
+        "text": "- 둘째, 결과물 중심의 평가를 과정 중심으로 바꾸어야 한다. 프롬프트와 수정 기록, 사실 확인의 근거, 성찰 글을 함께 내게 하면 학생이 어디까지 스스로 판단했는지 확인할 수 있다. 구술과 발표, 토론처럼 마주 보고 확인하는 평가도 함께 늘리고, 이를 감당할 강의 규모와 조교 지원 같은 여건도 살펴야 한다."
+       },
+       {
+        "style": "보고서상세 항목",
+        "text": "- 셋째, AI 교육을 전공과 이어야 한다. 대학 총장들이 가장 힘을 싣겠다고 답한 인재상도 “AI를 전공에 접목하는 융합 인재”였다. 인문사회계열은 글과 통계, 자연계열은 실험 자료, 예체능계열은 이미지와 음원처럼 전공의 자료로 문제를 풀게 할 때 AI는 교양 지식을 넘어 전문성이 된다. 이때 비판적 사고와 기초학문의 힘도 함께 지켜야 한다."
+       }
+      ]
+     },
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a1",
+      "name": "쪽 바탕 표로 시작",
+      "page_break_before": true,
+      "fill": [
+       {
+        "find": "{{쪽 아래 호수}}",
+        "with": "2026년 12월"
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 표 제목",
+        "runs": [
+         {
+          "text": "표 10   ",
+          "char": {
+           "sizePt": 7.5,
+           "color": "#FFFFFF",
+           "ratioPct": 95
+          }
+         },
+         {
+          "text": "고등교육이 나아갈 다섯 방향과 주체별 추진 과제"
+         }
+        ],
+        "format": {
+         "paragraph": {
+          "leftMarginPt": 119.59
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p37",
+      "to": "s0/p37",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p37",
+        "whole": true,
+        "with": "※ 앞의 조사와 정책 자료를 바탕으로 이 글에서 정리함"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 0
+        },
+        "whole": true,
+        "with": "방향"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 1
+        },
+        "whole": true,
+        "with": "수업과 교수자"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 2
+        },
+        "whole": true,
+        "with": "대학"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 0,
+         "col": 3
+        },
+        "whole": true,
+        "with": "정부"
+       },
+       {
+        "op": "format",
+        "at": {
+         "table": "s0/p37#t0",
+         "row_from": 0,
+         "row_to": 0
+        },
+        "paragraph": {
+         "align": "CENTER",
+         "leftMarginPt": 0,
+         "rightMarginPt": 0,
+         "indentPt": 0
+        }
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 0
+        },
+        "whole": true,
+        "with": "격차 없는 지원"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 1
+        },
+        "whole": true,
+        "with": "교수자 연수와 수업 연구 참여"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 2
+        },
+        "whole": true,
+        "with": "공용 도구와 상담 지원"
+       },
+       {
+        "op": "replace",
+        "at": {
+         "table": "s0/p37#t0",
+         "row": 3,
+         "col": 3
+        },
+        "whole": true,
+        "with": "안정적 재원 마련"
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p37#t0",
+        "ops": [
+         {
+          "op": "delete_cols",
+          "cols": [
+           4
+          ]
+         },
+         {
+          "op": "insert_rows",
+          "row": 2,
+          "position": "below",
+          "values": [
+           [
+            "목적 중심의 활용",
+            "탐구형 활용 과제 설계",
+            "신입생 공통 과정 운영",
+            "우수 수업 사례 공유"
+           ],
+           [
+            "과정 중심의 평가",
+            "활용 기록과 구술 평가 반영",
+            "평가 기준과 여건 정비",
+            "평가 도구 공동 개발 지원"
+           ],
+           [
+            "전공과 잇는 교육",
+            "전공 자료를 쓰는 AI 과제",
+            "소단위 전공과정 개설",
+            "비공학계열 지원 확대"
+           ],
+           [
+            "분명한 지침",
+            "강의계획서에 허용 범위 명시",
+            "표시 방법과 사례 안내",
+            "윤리 가이드라인 보완"
+           ]
+          ]
+         },
+         {
+          "op": "delete_rows",
+          "rows": [
+           1,
+           2
+          ]
+         },
+         {
+          "op": "col_widths",
+          "widths": [
+           32,
+           46,
+           46,
+           46
+          ]
+         },
+         {
+          "op": "row_height",
+          "rows": [
+           0
+          ],
+          "height_mm": 5
+         },
+         {
+          "op": "fill",
+          "range": {
+           "row_from": 5,
+           "row_to": 5,
+           "col_from": 1,
+           "col_to": 3
+          },
+          "color": "none"
+         },
+         {
+          "op": "border",
+          "range": {
+           "col_from": 3,
+           "col_to": 3
+          },
+          "sides": [
+           "right"
+          ],
+          "line": {
+           "type": "NONE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert",
+      "after": "s0/p0",
+      "paragraphs": [
+       {
+        "style": "보고서상세 항목",
+        "text": "- 넷째, 지침은 학생이 알아볼 수 있을 만큼 분명해야 한다. 수업마다 허용 범위와 사용 사실을 밝히는 방법, 결과를 확인할 책임을 강의계획서와 과제 안내에 예시와 함께 적어야 한다. 교육부와 한국대학교육협의회의 「대학 AI 활용 윤리 가이드라인」을 바탕으로 대학마다 실정에 맞게 다듬고, 학생이 그 내용을 알고 있는지 정기적으로 점검할 필요가 있다."
+       },
+       {
+        "style": "보고서상세 항목 끝",
+        "text": "- 다섯째, 대학 사이와 학생 사이의 격차를 줄여야 한다. 재정과 교원 확보는 대학의 대응이 가장 미흡한 항목이다. 교육용 AI 시스템과 평가 도구, 교수자 연수는 대학들이 함께 만들어 나누고, 정부는 한 해 단위 사업을 넘어 안정적인 재원으로 뒷받침해야 한다. 유료 도구를 쓸 여유에 따라 배움이 갈리지 않도록 공용 도구를 마련하는 일도 중요하다."
+       },
+       {
+        "style": "보고서상세 본문",
+        "text": "지난 네 해 동안 대학생의 AI 활용역량은 질문하는 힘에서 검증하는 힘, 책임지는 힘, 배움에 잇는 힘으로 넓어져 왔다. 이용의 벽은 크게 낮아졌고, 이제는 얼마나 깊이 있게 쓰는가가 배움의 차이를 만든다."
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p81",
+      "to": "s0/p81",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p81",
+        "whole": true,
+        "with": "대학의 역할은 AI를 막거나 권하는 데 있지 않다. 학생이 AI와 함께 더 깊이 묻고 스스로 판단하며 그 결과에 책임지도록 배움의 과정을 다시 짜는 데 있다. 앞으로의 고등교육은 AI를 잘 쓰는 사람을 넘어, AI가 있는 세상에서 제대로 배우는 사람을 길러야 할 것이다. "
+       },
+       {
+        "op": "format",
+        "at": "s0/p81",
+        "paragraph": {
+         "spaceAfterPt": 68.9
+        }
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p82",
+      "to": "s0/p82",
+      "attachment_id": "a1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p82/n1",
+        "whole": true,
+        "with": "교육부 누리집(https://www.moe.go.kr)"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n2",
+        "whole": true,
+        "with": "한국대학교육협의회 누리집(https://www.kcue.or.kr)"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n3",
+        "whole": true,
+        "with": "과학기술정보통신부(2024·2026), 2023년·2025년 인터넷이용실태조사 결과"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n4",
+        "whole": true,
+        "with": "교육부(2025), 모두를 위한 AI 인재양성 방안"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n5",
+        "whole": true,
+        "with": "한국교육개발원(2026), 대학생의 생성형 AI 활용이 도전적 학습경험으로 이어지기 위한 조건은?, KEDI Brief 제22호"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n6",
+        "whole": true,
+        "with": "한국대학교육협의회(2026), 2026 KCUE 대학 총장 설문(Ⅰ)·(Ⅱ)"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n7",
+        "whole": true,
+        "with": "HEPI(2025·2026), Student Generative AI Survey 2025·2026"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p82/n8",
+        "whole": true,
+        "with": "UNESCO(2024), AI competency framework for students"
+       },
+       {
+        "op": "insert",
+        "after": "s0/p82/n8",
+        "paragraphs": [
+         {
+          "style": "보고서상세 참고자료 항목",
+          "text": "Bastani 외(2025), Generative AI without guardrails can harm learning: Evidence from high school mathematics, PNAS 122(26)"
+         },
+         {
+          "style": "보고서상세 참고자료 항목",
+          "text": "Kestin 외(2025), AI tutoring outperforms in-class active learning, Scientific Reports 15"
+         }
+        ]
+       },
+       {
+        "op": "table_edit",
+        "table": "s0/p82#t0",
+        "ops": [
+         {
+          "op": "row_height",
+          "height_mm": 58
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p83",
+      "to": "s0/p83",
+      "page_break_before": true,
+      "attachment_id": "a1",
+      "region": {
+       "n": 9,
+       "at": "s0/p83",
+       "attachment_id": "a1"
+      },
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p83/n2",
+        "whole": true,
+        "with": "대학과 AI"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -245,6 +245,24 @@
   flex-direction: column;
 }
 
+.font-picker-search {
+  flex: none;
+  box-sizing: border-box;
+  height: 28px;
+  margin: 6px 6px 0;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--radius-sm);
+  outline: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-base);
+  line-height: 20px;
+}
+
+.font-picker-search:focus { border-color: var(--color-focus-border); }
+
 .font-picker-heading {
   min-height: 30px;
   box-sizing: border-box;
@@ -264,7 +282,7 @@
 .font-picker-option {
   display: block;
   width: 100%;
-  min-height: 27px;
+  min-height: 28px; /* [hwpx-cowork] 27px 는 남는 줄 간격이 홀수라 글자가 위아래로 치우친다(docs/UI_TEXT_CENTERING.md) */
   overflow: hidden;
   border: 0;
   border-radius: var(--radius-sm);
@@ -281,6 +299,12 @@
 .font-picker-option:hover,
 .font-picker-option[aria-selected="true"] {
   background: var(--ui-hover-strong);
+}
+
+/* 화살표·Enter 가 가리키는 글꼴 */
+.font-picker-option.active {
+  background: var(--ui-active);
+  box-shadow: inset 2px 0 0 var(--color-primary);
 }
 
 .font-picker-empty {

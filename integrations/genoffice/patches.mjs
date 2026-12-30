@@ -1,5 +1,5 @@
 // [hwpx-cowork] GenOffice 원본(vendor/genoffice — 정한 커밋 그대로)을 고치지 않고 빌드할 때만 덧대는 고침(2026-12-02).
-// electron-host/build.mjs(esbuild — 메인 프로세스 묶음)·web-docs/build.mjs(vite — Docs 화면)가 같은 표를 쓴다.
+// electron-host/build.mjs(esbuild — 메인 프로세스 묶음 · 2026-12-30 부터 CLI 묶음 genoffice.cjs 도)·web-docs/build.mjs(vite — Docs 화면)·deploy/github-pages/build-office.mjs(웹판)가 같은 표를 쓴다.
 // 고침마다 찾을 글(find)이 그 파일에 정확히 한 번 있어야 한다 — GenOffice 판이 바뀌어 자리가 사라지면 빌드를 멈춘다(조용히 빠지지 않게).
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -192,6 +192,298 @@ export const PATCHES = [
       },
     ],
   },
+  // ── 2026-12-30 PPT 버그 고침(1.0.0 — 플러그인 실험에서 찾은 것 가운데 오류만). 서버 AI 도구(CLI)·편집 화면(slides)·쪽 그림(slide-render)·웹판이 모두 이 표로 짓는다
+  {
+    id: 'pptx-find-replace-element-ref',
+    file: 'packages/pptx-engine/src/index.ts',
+    summary: "글 바꾸기(findReplace) — elementId 로 읽기가 알려 준 요소 이름('e_6')도 받는다(엔진 안의 번호만 견줘 '찾을 글이 없다'고 답하던 것)",
+    // 다른 op 는 matchesElementRef 로 e_* 를 풀지만 이 함수만 열 때 매긴 번호(el.id)와 견줬다 → slides_read 가 준 id 를 그대로 주면 "was not found anywhere in the deck".
+    // 'e_<번호>' 는 장마다 다시 매겨지므로 장 번호(slideIndex)와 함께일 때만 푼다(안내도 'with slideIndex'). 묶음 안 요소도 그 요소만 바꾼다.
+    edits: [
+      {
+        find: '/**\n * Deck-wide replace (a match may span consecutive runs of a paragraph: the',
+        replace: [
+          "/** [hwpx-cowork] 2026-12-30 ReplaceOptions.elementId 가 가리키는 요소(묶음 안이면 child 도). 다른 op 와 같은 이름 규칙 — e_* 는 장을 정했을 때만 */",
+          'function hwpxReplaceTarget(',
+          '  slide: Slide,',
+          '  ref: string,',
+          '  onSlide: boolean,',
+          '): { el: SlideElement; child?: SlideElement } | null {',
+          '  const top = slide.elements.find((e) => e.id === ref || (onSlide && matchesElementRef(e, ref)))',
+          '  if (top) return { el: top }',
+          '  for (const el of slide.elements) {',
+          "    if (el.type !== 'group') continue",
+          '    const child = (el as GroupElement).children.find(',
+          '      (c) =>',
+          '        c.id === ref ||',
+          '        (onSlide && (groupChildDurableId(el, c) === ref || matchesElementRef(c, ref))),',
+          '    )',
+          '    if (child) return { el, child }',
+          '  }',
+          '  return null',
+          '}',
+          '',
+          '/**',
+          ' * Deck-wide replace (a match may span consecutive runs of a paragraph: the',
+        ].join('\n'),
+      },
+      {
+        find: "import { ensureCreationId, matchesElementRef } from './identity'",
+        replace: "import { ensureCreationId, groupChildDurableId, matchesElementRef } from './identity' // [hwpx-cowork] 2026-12-30 groupChildDurableId",
+      },
+      {
+        find: '    for (const el of slide.elements) {\n      if (budget <= 0) break\n      if (opts.elementId != null && el.id !== opts.elementId) continue\n',
+        replace: [
+          "    // [hwpx-cowork] 2026-12-30 elementId 를 다른 op 처럼 푼다('e_6')",
+          '    const only =',
+          '      opts.elementId == null',
+          '        ? null',
+          '        : hwpxReplaceTarget(slide, opts.elementId, opts.slideIndex != null)',
+          '    if (opts.elementId != null && !only) return',
+          '    for (const el of slide.elements) {',
+          '      if (budget <= 0) break',
+          '      if (only && el !== only.el) continue',
+          '',
+        ].join('\n'),
+      },
+      {
+        find: "        for (const child of (el as GroupElement).children) {\n          if (budget <= 0) break\n",
+        replace: "        for (const child of (el as GroupElement).children) {\n          if (budget <= 0) break\n          if (only?.child && child !== only.child) continue // [hwpx-cowork] 2026-12-30\n",
+      },
+    ],
+  },
+  {
+    id: 'pptx-layout-master-placeholder',
+    file: 'packages/pptx-engine/src/layout.ts',
+    summary: '레이아웃의 자리(개체 틀)에 좌표가 없으면 마스터의 자리를 쓴다 — PowerPoint 로 만든 덱에서 레이아웃으로 장을 더하면 제목·본문 자리가 사라지던 것',
+    // PowerPoint 의 '제목 및 내용'·'제목만' 레이아웃은 제목·본문에 <a:xfrm> 을 적지 않고 마스터를 잇는다. 이 함수는 좌표가 없는 자리를 버려 새 장에 제목 자리가 없었다.
+    // 읽을 때 쓰는 것과 같은 규칙(placeholder.ts resolvePlaceholderTransform — 종류·idx → idx → 종류 → 같은 무리)으로 마스터의 좌표를 얻는다. 좌표가 있는 레이아웃은 그대로다.
+    edits: [
+      {
+        find: "import type { SlideDeck } from './types'\n",
+        replace: "import type { SlideDeck } from './types'\nimport { parsePlaceholderMap, resolvePlaceholderTransform, type PlaceholderMap } from './placeholder' // [hwpx-cowork] 2026-12-30\n",
+      },
+      {
+        find: '/** Parse all placeholder geometry from the layout XML (only non-functional placeholders with an xfrm) */\nexport function parseLayoutPlaceholders(xml: string): LayoutPlaceholder[] {\n',
+        replace: [
+          '/** [hwpx-cowork] 2026-12-30 그 레이아웃이 잇는 마스터의 자리 — 좌표를 적지 않은 자리가 있을 때만 읽는다(cache: 마스터마다 한 번) */',
+          'export function hwpxMasterPlaceholders(',
+          '  archive: PackageArchive,',
+          '  layoutPath: string,',
+          '  cache: Map<string, PlaceholderMap> = new Map(),',
+          '): () => PlaceholderMap | undefined {',
+          '  return () => {',
+          "    const rel = [...archive.readRels(layoutPath).values()].find((r) => r.type.endsWith('/slideMaster'))",
+          '    if (!rel) return undefined',
+          '    const path = resolveTarget(layoutPath, rel.target)',
+          "    if (!cache.has(path)) cache.set(path, parsePlaceholderMap(archive.readText(path) ?? ''))",
+          '    return cache.get(path)',
+          '  }',
+          '}',
+          '',
+          '/** Parse all placeholder geometry from the layout XML (only non-functional placeholders with an xfrm; without one, the master placeholder\'s) */',
+          'export function parseLayoutPlaceholders(',
+          '  xml: string,',
+          '  master?: () => PlaceholderMap | undefined, // [hwpx-cowork] 2026-12-30',
+          '): LayoutPlaceholder[] {',
+          '',
+        ].join('\n'),
+      },
+      {
+        find: '    if (!xfrmM) continue\n',
+        replace: [
+          '    if (!xfrmM) {',
+          '      // [hwpx-cowork] 2026-12-30 좌표가 없는 자리는 마스터의 것(PowerPoint 와 같게)',
+          '      const at = resolvePlaceholderTransform(undefined, master?.(), type, idx)?.offset',
+          "      if (at?.cx && at.cy) results.push({ type, idx, x: at.x, y: at.y, cx: at.cx, cy: at.cy, hint: PH_HINT_MAP[type] ?? 'Click to add text' })",
+          '      continue',
+          '    }',
+          '',
+        ].join('\n'),
+      },
+      {
+        find: '  return paths.map((path) => {\n',
+        replace: '  const masters = new Map<string, PlaceholderMap>() // [hwpx-cowork] 2026-12-30\n  return paths.map((path) => {\n',
+      },
+      {
+        find: '    const placeholders = parseLayoutPlaceholders(xml)\n',
+        replace: '    const placeholders = parseLayoutPlaceholders(xml, hwpxMasterPlaceholders(archive, path, masters))\n',
+      },
+      {
+        find: '    placeholders: parseLayoutPlaceholders(layoutXml),\n',
+        replace: '    placeholders: parseLayoutPlaceholders(layoutXml, hwpxMasterPlaceholders(archive, layoutPath)),\n',
+      },
+    ],
+  },
+  {
+    id: 'pptx-set-layout-master-placeholder',
+    file: 'packages/pptx-engine/src/index.ts',
+    summary: '장의 레이아웃 바꾸기 — 레이아웃에 좌표가 없는 제목·본문 자리도 더한다(위와 같은 까닭)',
+    edits: [
+      {
+        find: "import { parseLayoutPlaceholders, placeholderSpXml, prepareInsertSlideWithLayout } from './layout'",
+        replace: "import { hwpxMasterPlaceholders, parseLayoutPlaceholders, placeholderSpXml, prepareInsertSlideWithLayout } from './layout' // [hwpx-cowork] 2026-12-30",
+      },
+      {
+        find: "  const layoutPhs = parseLayoutPlaceholders(opened.archive.readText(layoutPath) ?? '')\n",
+        replace: "  const layoutPhs = parseLayoutPlaceholders(\n    opened.archive.readText(layoutPath) ?? '',\n    hwpxMasterPlaceholders(opened.archive, layoutPath), // [hwpx-cowork] 2026-12-30\n  )\n",
+      },
+    ],
+  },
+  {
+    id: 'pptx-new-chart-defaults',
+    file: 'packages/pptx-engine/src/chart-insert.ts',
+    summary: '새 그래프 — 적지 않으면 PowerPoint 가 규격의 기본값으로 읽는 것(촘촘한 눈금 · 곡선 · 음수 막대는 흰색)을 PowerPoint 새 그래프의 값으로 적고, 색을 정한 선의 점도 그 색으로',
+    // 규격의 기본값: majorTickMark·minorTickMark = cross, smooth = 1, invertIfNegative = 1. 화면 미리보기는 그렇게 그리지 않아 파일을 PowerPoint 로 열어야 보였다.
+    // PowerPoint 가 새로 만드는 그래프는 눈금 없음 · 직선 · 음수도 제 색이다. 이 함수는 그래프 XML 을 새로 쓸 때(넣기 · 종류 바꾸기 · 편집 화면에서 고치기)만 쓴다 — 열기·읽기와 AI 의 setChart(원래 XML 을 지킨다 — office-objects.mjs)는 그대로다.
+    edits: [
+      {
+        find: '  /** Doughnut hole size (percent, c:holeSize, default 50) */\n  holeSizePct?: number\n}\n',
+        replace: '  /** Doughnut hole size (percent, c:holeSize, default 50) */\n  holeSizePct?: number\n  /** [hwpx-cowork] 2026-12-30 곡선으로 그릴 꺾은선 계열(있던 곡선 그래프를 다시 만들 때 — 기본은 모두 직선) */\n  hwpxSmooth?: boolean[]\n}\n',
+      },
+      {
+        find: '  // Per-point <c:dPt> fills (schema position: after tx/spPr, before dLbls/cat/val)\n',
+        replace: [
+          '  // [hwpx-cowork] 2026-12-30 막대 = 음수도 제 색(invertIfNegative 0), 꺾은선 = 직선(smooth 0) — 적지 않으면 PowerPoint 는 반대로 읽는다',
+          '  const hwpxLine = (i: number) =>',
+          "    opts.kind === 'line' || (opts.kind === 'comboBarLine' && opts.series.length >= 2 && i === opts.series.length - 1)",
+          "  const hwpxInvert = (i: number) => (/^(?:bar|combo)/.test(opts.kind) && !hwpxLine(i) ? '<c:invertIfNegative val=\"0\"/>' : '')",
+          '  // Per-point <c:dPt> fills (schema position: after tx/spPr, before dLbls/cat/val)',
+          '',
+        ].join('\n'),
+      },
+      {
+        find: '        `<c:dPt><c:idx val="${pi}"/><c:bubble3D val="0"/>` +\n',
+        replace: '        `<c:dPt><c:idx val="${pi}"/>${hwpxInvert(i)}<c:bubble3D val="0"/>` +\n',
+      },
+      {
+        find: "      txXml(ser.name, i) +\n      dPtXml(i) +\n",
+        replace: "      txXml(ser.name, i) +\n      hwpxInvert(i) +\n      dPtXml(i) +\n",
+      },
+      {
+        find: "`)}</c:val>` +\n      '</c:ser>'\n",
+        replace: "`)}</c:val>` +\n      (hwpxLine(i) ? `<c:smooth val=\"${opts.hwpxSmooth?.[i] ? 1 : 0}\"/>` : '') +\n      '</c:ser>'\n",
+      },
+      {
+        find: '  return injectSeriesColors(xml, opts)\n',
+        replace: "  // [hwpx-cowork] 2026-12-30 축 눈금 없음 — PowerPoint 새 그래프와 같게(적지 않으면 주·보조 눈금이 모두 교차로 나온다)\n  return injectSeriesColors(\n    xml.replaceAll('<c:crossAx ', '<c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:crossAx '),\n    opts,\n  )\n",
+      },
+      {
+        find: '          ? `<c:spPr><a:ln w="28575">${fill}</a:ln></c:spPr>`\n',
+        replace: '          ? // [hwpx-cowork] 2026-12-30 점에 색을 적지 않으면 점만 테마 색으로 남는다\n            `<c:spPr><a:ln w="28575">${fill}</a:ln></c:spPr><c:marker><c:spPr>${fill}<a:ln w="9525">${fill}</a:ln></c:spPr></c:marker>`\n',
+      },
+    ],
+  },
+  {
+    id: 'pptx-edit-chart-smooth',
+    file: 'packages/pptx-engine/src/index.ts',
+    summary: '그래프를 편집 화면에서 고쳐 다시 만들 때 곡선이던 꺾은선은 곡선으로 둔다(위 고침이 새 꺾은선을 직선으로 적으므로)',
+    edits: [
+      {
+        find: '    ...(holeSizePct != null ? { holeSizePct } : {}),\n  }\n  const workbookRId = writeChartWorkbook(opened, chartPath, opts)\n',
+        replace: [
+          '    ...(holeSizePct != null ? { holeSizePct } : {}),',
+          '    // [hwpx-cowork] 2026-12-30',
+          '    hwpxSmooth: series.map((_, i) =>',
+          '      patch.switchRowCol ? !!existing.series[0]?.smooth : !!(existing.series[i] ?? existing.series[0])?.smooth,',
+          '    ),',
+          '  }',
+          '  const workbookRId = writeChartWorkbook(opened, chartPath, opts)',
+          '',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'pptx-pie-palette',
+    file: 'packages/pptx-engine/src/chart-insert.ts',
+    summary: '새 원형·도넛 그래프의 colorScheme 을 조각마다 돌아가며 칠한다(계열 색 하나로 적어 PowerPoint 에서 모든 조각이 첫 색이던 것)',
+    // 원형은 계열이 하나라 계열 색(c:ser/c:spPr)을 적으면 varyColors 가 켜져 있어도 PowerPoint 가 조각을 모두 그 색으로 그린다. 조각 색은 c:dPt 로 적는다. 따로 정한 조각 색(pointColors)이 앞선다.
+    edits: [
+      {
+        find: "    const colors = opts.pointColors?.[i]\n    if (!colors) return ''\n",
+        replace: [
+          '    // [hwpx-cowork] 2026-12-30 원형·도넛의 팔레트는 조각마다',
+          '    const palette = hwpxPieKind(opts.kind) && opts.colorScheme?.length ? opts.colorScheme : null',
+          '    const colors = palette',
+          "      ? Array.from({ length: rows }, (_, pi) => opts.pointColors?.[i]?.[pi] ?? palette[pi % palette.length]!.replace('#', '').slice(0, 6))",
+          '      : opts.pointColors?.[i]',
+          "    if (!colors) return ''",
+          '',
+        ].join('\n'),
+      },
+      {
+        find: '/**\n * Per-series <c:spPr> solid colors, inserted at the CT_*Ser schema position\n',
+        replace: '/** [hwpx-cowork] 2026-12-30 조각마다 색을 주는 종류 */\nconst hwpxPieKind = (kind: NewChartKind): boolean => kind === \'pie\' || kind === \'pie3D\' || kind === \'doughnut\'\n\n/**\n * Per-series <c:spPr> solid colors, inserted at the CT_*Ser schema position\n',
+      },
+      {
+        find: '  const scheme = opts.colorScheme\n  if (!scheme?.length) return xml\n',
+        replace: '  const scheme = opts.colorScheme\n  if (!scheme?.length || hwpxPieKind(opts.kind)) return xml // [hwpx-cowork] 2026-12-30 원형은 위에서 조각마다\n',
+      },
+    ],
+  },
+  {
+    id: 'pptx-edit-pie-palette',
+    file: 'packages/pptx-engine/src/index.ts',
+    summary: '그래프를 고쳐 다시 만들 때도 원형·도넛의 색은 조각마다: 새로 준 팔레트가 전 조각 색보다 앞서고, 막대에서 바꾼 원형은 한 색이 되지 않게 테마 색으로',
+    edits: [
+      {
+        find: '  const colorScheme =\n    patch.colorScheme ??\n    (existingColors.every((c): c is string => !!c) ? existingColors : undefined)\n',
+        replace: [
+          "  // [hwpx-cowork] 2026-12-30 원형·도넛: 새 팔레트를 주면 전 조각 색 대신 그것(이번에 따로 준 조각 색만 앞선다), 안 주면 원형이던 그래프의 계열 색만 조각에 남긴다",
+          "  const hwpxPie = kind === 'pie' || kind === 'pie3D' || kind === 'doughnut'",
+          '  // 막대로 바꾼 원형처럼 막대마다 모두 제 색이 있는 계열도 새 팔레트가 앞선다(그 색이 남으면 새 색이 보이지 않는다). 몇 개만 강조한 색은 남긴다',
+          '  if (patch.colorScheme) {',
+          '    pointColors = series.map((_, si) => {',
+          '      const old = pointColors[si]',
+          '      if (!hwpxPie && !(old && categories.length > 0 && categories.every((_c, pi) => old[pi] != null))) return old',
+          '      const row: Array<string | undefined> = []',
+          '      for (const [pi, c] of Object.entries(patch.pointColors?.[si] ?? {})) row[Number(pi)] = c ?? undefined',
+          '      return row',
+          '    })',
+          "  } else if (hwpxPie && existing.kind === 'pie' && !patch.switchRowCol) {",
+          '    existing.series.forEach((s, si) => {',
+          '      if (!s.color) return',
+          '      const row = (pointColors[si] ??= [])',
+          '      categories.forEach((_, pi) => (row[pi] ??= s.color))',
+          '    })',
+          '  }',
+          '  const colorScheme =',
+          '    patch.colorScheme ??',
+          '    (!hwpxPie && existingColors.every((c): c is string => !!c) ? existingColors : undefined)',
+          '',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'pptx-pie-legend-size',
+    file: 'packages/pptx-render/src/build-chart.ts',
+    summary: '원형·도넛 그래프 그리기 — 범례에 준 글자 크기로 그린다(막대·꺾은선과 같게)',
+    // 원형만 범례를 그래프 기본 크기로 그렸다(막대·꺾은선은 model.legendPt). PowerPoint 는 어느 종류든 범례의 크기를 쓴다. 값 이름표의 기본 크기는 그대로 그래프 기본 크기다.
+    edits: [
+      {
+        find: '    wedges: [],\n  }\n\n  const labelSizePx = ptToPx(chartTextPt(model), vp.scale)\n',
+        replace: [
+          '    wedges: [],',
+          '  }',
+          '',
+          '  // [hwpx-cowork] 2026-12-30 범례의 글자 크기(c:legend/c:txPr sz) — 아래에서 labelSizePx 는 범례에만 쓴다',
+          '  const hwpxTextPx = ptToPx(chartTextPt(model), vp.scale)',
+          '  const labelSizePx = ptToPx(model.legendPt ?? chartTextPt(model), vp.scale)',
+          '',
+        ].join('\n'),
+      },
+      {
+        find: '      const dlSize = dlPt ? ptToPx(dlPt, vp.scale) : labelSizePx * 0.9\n      const dlBold = ov?.text != null',
+        replace: '      const dlSize = dlPt ? ptToPx(dlPt, vp.scale) : hwpxTextPx * 0.9 // [hwpx-cowork] 2026-12-30\n      const dlBold = ov?.text != null',
+      },
+      {
+        find: '  const node = emptyChartNode(id, sourceId, box)\n  const labelSizePx = ptToPx(chartTextPt(model), vp.scale)\n  const labelColor = model.valAxis?.labelColor ?? chartLabelDefault(model)\n',
+        replace: '  const node = emptyChartNode(id, sourceId, box)\n  const labelSizePx = ptToPx(model.legendPt ?? chartTextPt(model), vp.scale) // [hwpx-cowork] 2026-12-30 원형 대 원형의 범례도\n  const labelColor = model.valAxis?.labelColor ?? chartLabelDefault(model)\n',
+      },
+    ],
+  },
 ];
 
 /** 원본에 없는 새 파일(덧붙임) — overlays/<GenOffice 상대 경로> 가 그 자리에 있는 것처럼 묶는다(그 파일의 import 는 GenOffice 자리 기준으로 풀린다) */
@@ -243,9 +535,9 @@ export function assertApplied(applied, ids) {
   if (missing.length) throw new Error(`[hwpx-cowork] 적용되지 않은 고침: ${missing.join(', ')} — 묶음이 그 파일을 읽지 않았거나 경로가 바뀌었습니다`);
 }
 
-/** esbuild 플러그인 — 해당 .ts 파일을 읽을 때 고침을 넣는다 */
-export function esbuildPatchPlugin(goRoot, applied = new Set()) {
-  const files = new Set(PATCHES.map((p) => p.file));
+/** esbuild 플러그인 — 해당 .ts 파일을 읽을 때 고침을 넣는다. want = 이 묶음에 넣을 고침만 고르기(기본 모두) */
+export function esbuildPatchPlugin(goRoot, applied = new Set(), want = () => true) {
+  const files = new Set(PATCHES.filter(want).map((p) => p.file));
   return {
     name: 'hwpx-genoffice-patches',
     setup(b) {
@@ -264,7 +556,7 @@ export function esbuildPatchPlugin(goRoot, applied = new Set()) {
         const rel = norm(path.relative(goRoot, a.path));
         if (!files.has(rel)) return undefined;
         const fs = await import('node:fs/promises');
-        const ps = patchesFor(a.path, goRoot);
+        const ps = patchesFor(a.path, goRoot).filter(want);
         const contents = applyPatches(await fs.readFile(a.path, 'utf8'), ps);
         for (const p of ps) applied.add(p.id);
         return { contents, loader: a.path.endsWith('.tsx') ? 'tsx' : 'ts' };

@@ -98,6 +98,10 @@ export class HwpDocument {
      */
     applyCharFormatInCellEx(options_json: string): string;
     /**
+     * [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글에 글자 서식을 건다(자리 = 글자 번호).
+     */
+    applyCharFormatInFootnote(section_idx: number, para_idx: number, control_idx: number, start_para: number, start_offset: number, end_para: number, end_offset: number, props_json: string): string;
+    /**
      * 머리말/꼬리말 선택 범위에 글자 서식을 적용한다.
      */
     applyCharFormatInHeaderFooter(section_idx: number, is_header: boolean, apply_to: number, start_hf_para_idx: number, start_char_offset: number, end_hf_para_idx: number, end_char_offset: number, props_json: string): string;
@@ -1025,6 +1029,10 @@ export class HwpDocument {
      */
     getCharPropertiesAt(sec_idx: number, para_idx: number, char_offset: number): string;
     /**
+     * [hwpx-cowork] 2026-12-30 각주·미주 안 글자의 속성(자리 = 글자 번호).
+     */
+    getCharPropertiesInFootnote(section_idx: number, para_idx: number, control_idx: number, fn_para_idx: number, char_offset: number): string;
+    /**
      * 머리말/꼬리말 캐럿 위치의 글자 속성을 조회한다.
      */
     getCharPropertiesInHeaderFooter(section_idx: number, is_header: boolean, apply_to: number, hf_para_idx: number, char_offset: number): string;
@@ -1417,6 +1425,12 @@ export class HwpDocument {
      * 문단의 논리적 길이를 반환한다 (텍스트 문자 + 인라인 컨트롤 수).
      */
     getLogicalLength(section_idx: number, para_idx: number): number;
+    /**
+     * [hwpx-cowork] 2026-12-30 칸·글상자·캡션 문단(경로)의 논리 길이 — 본문 `getLogicalLength` 의 칸 판.
+     * 캐럿·누른 자리·선택은 글자처럼 취급한 개체를 한 칸으로 세는 논리 자리이고, 글을 넣고 지우고 서식을 거는 함수는
+     * 개체를 세지 않는 글자 번호를 받는다. 편집기가 이 넷으로 바꿔 넘긴다.
+     */
+    getLogicalLengthInCellByPath(section_idx: number, parent_para_idx: number, path_json: string): number;
     /**
      * 본문 형광펜 범위 목록(형광펜 이동용) `{ok, ranges:[{para,start,end,color}]}`.
      */
@@ -2355,6 +2369,10 @@ export class HwpDocument {
      */
     insertTextLogical(section_idx: number, para_idx: number, logical_offset: number, text: string): string;
     /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 글을 넣는다(`insertTextLogical` 의 칸 판) — 개체 뒤 자리면 개체 뒤에.
+     */
+    insertTextLogicalInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, logical_offset: number, text: string): string;
+    /**
      * [hwpx-cowork] 편집 중에 화면 조판을 동기 저장 장벽으로 바꾸지 않도록 구분한다.
      */
     interactiveLayoutPending(): boolean;
@@ -2399,6 +2417,10 @@ export class HwpDocument {
      * 논리적 오프셋 → 텍스트 오프셋 변환.
      */
     logicalToTextOffset(section_idx: number, para_idx: number, logical_offset: number): number;
+    /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리 → 글자 번호(`logicalToTextOffset` 의 칸 판).
+     */
+    logicalToTextOffsetInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, logical_offset: number): number;
     /**
      * [hwpx-cowork] 차례 만들기(한/글 '도구 > 차례/색인 > 차례 만들기') — 입력 `{"sec","para","options":{field,title,outline,level,
      * useStyles,styles,code,table,picture,equation,autoTab,leader,hyperlink}}` → `{"ok":true,"sec","start","end","entries","fieldId"?}`
@@ -2598,6 +2620,10 @@ export class HwpDocument {
      */
     pasteHtmlInCellEx(options_json: string): string;
     /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 HTML 을 붙인다(`pasteHtmlInCell…` 은 글자 번호를 받는다).
+     */
+    pasteHtmlLogicalInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, logical_offset: number, html: string): string;
+    /**
      * 순수 HTML 글을 본문 논리 캐럿의 누름틀 안팎 소속으로 붙인다.
      */
     pasteHtmlTextLogical(section_idx: number, para_idx: number, logical_offset: number, html: string): string;
@@ -2633,6 +2659,10 @@ export class HwpDocument {
      * 반환값: JSON `{"ok":true,"cellParaIdx":<idx>,"charOffset":<offset>}`
      */
     pasteInternalInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, char_offset: number): string;
+    /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 내부 클립보드를 붙인다(`pasteInternalInCell…` 은 글자 번호를 받는다).
+     */
+    pasteInternalLogicalInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, logical_offset: number): string;
     pasteInternalTextLogical(section_idx: number, para_idx: number, logical_offset: number): string;
     /**
      * 개체 모양 붙이기 — flags_json {line, fill, size, shadow, picEffect}. {applied:[…]}.
@@ -3523,6 +3553,10 @@ export class HwpDocument {
      */
     textToLogicalOffset(section_idx: number, para_idx: number, text_offset: number): number;
     /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 글자 번호 → 논리 자리(`textToLogicalOffset` 의 칸 판).
+     */
+    textToLogicalOffsetInCellByPath(section_idx: number, parent_para_idx: number, path_json: string, text_offset: number): number;
+    /**
      * 머리말/꼬리말 감추기를 토글한다 (현재 쪽만).
      *
      * 반환: JSON `{"hidden":true/false}` — 토글 후 상태
@@ -3767,6 +3801,7 @@ export interface InitOutput {
     readonly hwpdocument_applyCharFormatInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly hwpdocument_applyCharFormatInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly hwpdocument_applyCharFormatInCellEx: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly hwpdocument_applyCharFormatInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly hwpdocument_applyCharFormatInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly hwpdocument_applyEndnoteShape: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_applyFootnoteShape: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -3967,6 +4002,7 @@ export interface InitOutput {
     readonly hwpdocument_getCellTextDirection: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly hwpdocument_getCharIndexAtStreamPos: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_getCharPropertiesAt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly hwpdocument_getCharPropertiesInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_getCharPropertiesInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_getCharShapeRuns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly hwpdocument_getCharShapeRunsInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -4049,6 +4085,7 @@ export interface InitOutput {
     readonly hwpdocument_getLineInfoInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly hwpdocument_getLineStarts: (a: number, b: number, c: number) => [number, number];
     readonly hwpdocument_getLogicalLength: (a: number, b: number, c: number) => [number, number, number];
+    readonly hwpdocument_getLogicalLengthInCellByPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly hwpdocument_getMarkpenRanges: (a: number, b: number) => [number, number, number, number];
     readonly hwpdocument_getMemoList: (a: number) => [number, number];
     readonly hwpdocument_getMetafileFontRequests: (a: number) => [number, number, number, number];
@@ -4236,6 +4273,7 @@ export interface InitOutput {
     readonly hwpdocument_insertTextInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_insertTextInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_insertTextLogical: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly hwpdocument_insertTextLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_interactiveLayoutPending: (a: number) => number;
     readonly hwpdocument_isEmptyDocument: (a: number) => number;
     readonly hwpdocument_isObjectLockedH2022: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -4246,6 +4284,7 @@ export interface InitOutput {
     readonly hwpdocument_listCharts: (a: number) => [number, number, number, number];
     readonly hwpdocument_listTablesOfContents: (a: number) => [number, number];
     readonly hwpdocument_logicalToTextOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly hwpdocument_logicalToTextOffsetInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly hwpdocument_makeTableOfContents: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_measureWidthDiagnostic: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_mergeParagraph: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4284,6 +4323,7 @@ export interface InitOutput {
     readonly hwpdocument_pasteHtmlInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly hwpdocument_pasteHtmlInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_pasteHtmlInCellEx: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly hwpdocument_pasteHtmlLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_pasteHtmlTextLogical: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_pasteHwpJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_pasteHwpJsonFragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -4291,6 +4331,7 @@ export interface InitOutput {
     readonly hwpdocument_pasteInternalAtCodeGap: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly hwpdocument_pasteInternalInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly hwpdocument_pasteInternalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly hwpdocument_pasteInternalLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly hwpdocument_pasteInternalTextLogical: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_pasteObjectFormatH2022: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly hwpdocument_pasteTableCellsTransposed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -4488,6 +4529,7 @@ export interface InitOutput {
     readonly hwpdocument_tableOpByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly hwpdocument_takeLayoutPackage: (a: number, b: number, c: number) => [number, number];
     readonly hwpdocument_textToLogicalOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly hwpdocument_textToLogicalOffsetInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly hwpdocument_toggleHideHeaderFooter: (a: number, b: number, c: number) => [number, number, number, number];
     readonly hwpdocument_transposeTableCellsInPlace: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hwpdocument_tryDeleteWholeBodySelection: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

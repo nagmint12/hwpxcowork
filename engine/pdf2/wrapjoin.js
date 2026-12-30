@@ -1,5 +1,5 @@
 // [hwpx-cowork] 2026-12-29 한/글 문단의 줄 나눔 되살리기 — 줄 끝이 낱말 경계인지, 문단이 글자 단위로 나뉘는지.
-// ⚠ HWPX 의 breakNonLatinWord 는 이름과 뜻이 반대다(한/글 2022 실측 — artifacts/pdf-answer-20261229/tools/brk_make.mjs): KEEP_WORD = 글자 단위('연구|개발원'), BREAK_WORD = 어절 단위.
+// ⚠ HWPX 의 breakNonLatinWord 는 이름과 뜻이 반대다(한/글 2022 실측): KEEP_WORD = 글자 단위('연구|개발원'), BREAK_WORD = 어절 단위.
 //   예전에는 이름대로 써서, 글자 단위 문단을 바로 알아보고도 어절 단위로 나가 줄과 쪽이 밀렸다. 정답 HWPX 12개의 긴 문단 270개 가운데 249개가 KEEP_WORD(글자 단위)다.
 // 한/글 PDF 는 줄 끝 빈칸을 싣지 않는다. 글자 단위 문단의 줄 끝은 낱말 가운데일 수도 낱말 사이일 수도 있어 자리로는 가를 수 없다 — 그 문서에 나온 낱말과 조사·어미로 정한다.
 const strip = t => t.replace(/^[('"‘“「『<\[{]+|[)'"’”」』>\]},.;:!?]+$/g, '');
@@ -67,7 +67,7 @@ export function fitCondense(paras, { measure, wordWrap = false }) {
 /** 한/글이 줄 머리에 두지 않는 부호로 시작하는 줄 — 원본이 그렇게 나뉘었으면(마침표만 다음 줄) 자동 줄바꿈으로는 되살릴 수 없다 */
 export const orphanMark = (l, prev) => /^\s*(?:[.,](?!\d)|[)\]}!?:;%」』”’〉》】〕])/u.test(l.segs[0]?.text || '') ||
   (!!prev && /[A-Za-z]-$/.test(prev.segs.at(-1)?.text || '') && /^[A-Za-z]/.test(l.segs[0]?.text || ''));   // 붙임표에서 나뉜 영문 낱말('AI-' / 'generated') — 한/글은 낱말째 넘긴다
-export function wrapGuard(lines, { end, starts = null, joins, wordWrap, tight = 0, measure }) {
+export function wrapGuard(lines, { end, starts = null, joins, wordWrap, tight = 0, measure, ragged = false }) {   // ragged: 왼쪽 맞춤 — 늘어난 줄이 없어 자간을 바꾼 만큼 줄 길이가 달라 보이므로 가장 조금만 바꾼다
   // tight = 최소 공백: 양쪽 맞춤 문단은 빈칸을 이만큼 줄여서라도 넣는다
   const out = lines.map(() => 0); let sure = true; const sum = v => v.reduce((a, q) => a + q.w * (q.ch === ' ' ? 1 - tight : 1), 0);
   for (let k = 0; k + 1 < lines.length; k++) {
@@ -76,17 +76,19 @@ export function wrapGuard(lines, { end, starts = null, joins, wordWrap, tight = 
     const l = lines[k], size = l.size, tail = measure(lines[k + 1], 0), at = d => { const m = measure(l, d); return m && (starts ? end - starts[k] - sum(k ? trim(m) : m) : end - l.x0 - sum(trim(m))); }, room = at(0); if (room == null || !tail) { sure = false; continue; }
     if (joins[k + 1] === '\n') { const need0 = 0.12 * size; if (room < -1.5 * size) sure = false; else if (room < need0) { const d = [-0.01, -0.02, -0.03, -0.04].find(q => at(q) >= need0); if (d) out[k] = d; else sure = false; } continue; }   // 강제로 나눈 줄은 넘치지만 않으면 된다
     const next = trim(tail), u = next.slice(0, breakUnit(next.map(q => q.ch), wordWrap)), gap = joins[k + 1] ? measure({ ...l, segs: [{ runs: [{ ...l.segs.at(-1).runs.at(-1), text: ' ' }] }] }, 0)?.[0]?.w ?? 0 : 0, need = sum(u) + gap * (1 - tight);
-    const pad = Math.min(0.12 * size, 0.25 * need);                           // 이만큼 안쪽이면 원본과 같은 자리에서 나뉜다(한/글 인쇄 773줄에서 식과 다른 15줄이 모두 경계 0.1em 안이었다)
-    if (room >= pad && room < need - pad) continue;
+    // [hwpx-cowork] 2026-12-30 한/글은 줄 끝 글자를 음수 자간을 빼지 않은 제 폭으로 잰다 — 자간이 많이 좁으면(−12% 아래) 그만큼 더 남아야 한다('반려동물 친화시설' −15%: 6 HU 넘쳐 '설'이 다음 줄로 갔다)
+    const m0 = measure(l, 0)?.at(-1)?.w, m1 = measure(l, 0.01)?.at(-1)?.w, tuck = m0 > 0 && m1 > m0 ? Math.max(0, (m1 - m0) / 0.01 - m0) : 0;
+    const pad = Math.min(Math.max(0.12 * size, tuck > 0.11 * size ? tuck + 0.03 * size : 0), 0.25 * need);                           // 이만큼 안쪽이면 원본과 같은 자리에서 나뉜다(한/글 인쇄 773줄에서 식과 다른 15줄이 모두 경계 0.1em 안이었다)
+    if (room >= (ragged ? 0.02 * size : pad) && room < need - (ragged ? 0.02 * size : pad)) continue;   // 왼쪽 맞춤은 식이 넘친다고 할 때만 손댄다 — 넉넉히 잡으면 멀쩡한 줄이 1% 짧아진다
     if (room < -1.5 * size || room > need + 1.5 * size) { sure = false; continue; }             // 식이 이 줄에 맞지 않는다(탭·개체 등) — 건드리지 않는다
     // ±4% 안에서 창의 가운데에 가장 가까운 값(같으면 작은 쪽)
-    let best = null; for (const d of [0.01, -0.01, 0.02, -0.02, 0.03, -0.03, 0.04, -0.04]) { const r = at(d); if (r < pad || r >= need - pad) continue; const off = Math.abs(r - need / 2) + 20 * Math.abs(d) * size * 0.1; if (!best || off < best.off - 1) best = { d, off }; }
+    let best = null; for (const d of [0.01, -0.01, 0.02, -0.02, 0.03, -0.03, 0.04, -0.04]) { const r = at(d); if (r < pad || r >= need - pad) continue; const off = ragged ? Math.abs(d) * 1000 : Math.abs(r - need / 2) + 20 * Math.abs(d) * size * 0.1; if (!best || off < best.off - 1) best = { d, off }; if (tuck > 0.11 * size) break; }
     if (best) out[k] = best.d; else sure = false;
   }
   // 마지막 줄: 줄이 하나 늘지 않게 넘칠 때만 줄인다
   const z = lines.length - 1, l = lines[z], left = d => { const m = measure(l, d); return m && end - (starts ? starts[z] : l.x0) - sum(m.slice(m.findIndex(q => q.ch !== ' '))); }, r0 = left(0);
   if (r0 == null || r0 < -1.5 * l.size) sure = false;
-  else if (r0 < 0.12 * l.size) { const d = [-0.01, -0.02, -0.03, -0.04].find(q => left(q) >= 0.12 * l.size); if (d) out[z] = d; else sure = false; }
+  else if (r0 < (ragged ? 0.02 : 0.12) * l.size) { const d = [-0.01, -0.02, -0.03, -0.04].find(q => left(q) >= 0.12 * l.size); if (d) out[z] = d; else sure = false; }
   return { more: out, sure };
 }
 const HAN = /[가-힣]/, NOSTART = /^[),.:;!?\]}」』”’%·…]/;

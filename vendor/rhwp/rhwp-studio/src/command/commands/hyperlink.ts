@@ -18,7 +18,7 @@ export const hyperlinkCommand: CommandDef = {
     try {
       if (!ih.canEditHyperlink()) throw new Error('본문·표 셀·글상자의 글자에서 하이퍼링크를 편집해 주세요.');
       const selection = ih.hasSelection() ? structuredClone(ih.getSelection()) : null;
-      const range = hyperlinkRange(ih.getCursorPosition(), selection);
+      const range = hyperlinkRange(ih.getCursorPosition(), selection, services.wasm);
       const { target, pos, start, end } = range;
       const context = services.wasm.getHyperlinkContext(target);
       const generation = services.wasm.documentGeneration;

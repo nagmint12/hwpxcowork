@@ -1,4 +1,4 @@
-// [hwpx-cowork] 예시 문단의 실제 모양 → 스타일 정의 값(2026-12-03 — 기관 서식 skill 핵심판, artifacts/agency-skill-macro-20261203).
+// [hwpx-cowork] 예시 문단의 실제 모양 → 스타일 정의 값(2026-12-03 — 기관 서식 skill 핵심판).
 // 원칙: 수치는 AI 가 내지 않는다 — AI 는 '이 역할 = 예시의 이 문단(s0/p3)'만 고르고, 글꼴·크기·장평·자간·줄 간격·들여쓰기·글머리는 서버가 그 문단에서 읽는다.
 // 글자 모양은 글자 수가 가장 많은 모양(자간은 그 모양 안의 최빈값 — 줄 맞춤으로 run 마다 손댄 자간을 규칙으로 삼지 않는다).
 import { inspectFormatting, defineStyle, formattingCatalogReadOnly, styleDefinitions, charShapeProps, charFontSpace, charDeltaVariant, applyShapesKeepEmphasis, mainCharPr, charPrCounts, tightenedOnly, sameShapeValues, EMPHASIS_NAMES } from '../formatting.js';
@@ -8,7 +8,7 @@ import { attr } from '../xmlscan.js';
 import { withWhere, EngineError, quote } from '../errors.js';
 import { expandPeerRefs, roleEvidence, paragraphEvidence, pickSameLook } from './same-look.js';
 
-// [hwpx-cowork] 2026-12-03(교육부 기본계획 실행 분석 — 사용자 지시 'skill 을 더 정확히'): 역할 하나를 예시 문단 하나로만 배우면
+// [hwpx-cowork] 2026-12-03(시험 문서 기본계획 실행 분석 — 사용자 지시 'skill 을 더 정확히'): 역할 하나를 예시 문단 하나로만 배우면
 //   ① 핵심어만 굵게 쓴 문단에서 굵은 글자가 많으면 역할 전체가 굵게(◦ 2수준), 적으면 보통(□ 1수준)으로 갈렸고
 //   ② 괄호 안 작은 고딕 주석이 섞인 문단을 고르면 3수준이 맑은 고딕 13pt 가 됐다(본문 '-' 줄은 모두 휴먼명조 15pt).
 // 그래서 같은 글머리(앞 빈칸 수 + 첫 기호)의 본문 문단을 모두 모아 글자 수로 바탕 모양을 고르고, 굵게 섞임은 '강조'로 따로 적는다.
@@ -164,7 +164,7 @@ function wrappedIndent(doc, seen, selected) {
 /**
  * 예시 문단 ref(와 같은 글머리 문단들 — peers) → { format: defineStyle 의 format, text, empty, charPrId, emphasis?, peers, spacingShare }.
  * 바탕 모양 = 글꼴·크기·기울임·밑줄·장평·색이 같은 묶음 가운데 글자 수가 가장 많은 것. 그 안에서 굵은 글자가 15~85% 면 바탕은 보통, emphasis:'bold'(핵심어 굵게).
- * 자간 = 그 묶음 안 다수(60% 이상)일 때만 그 값, 아니면 0(줄 맞춤으로 문단마다 손댄 자간은 규칙이 아니다)
+ * 자간 = 그 묶음 안 다수(60% 이상)일 때 그 값, 대부분이 한쪽(좁힘·넓힘)이면 그 가운데 가장 많은 값, 아니면 0(줄 맞춤으로 문단마다 손댄 자간은 규칙이 아니다)
  */
 export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
   const f = inspectFormatting(doc, ref, { fingerprint: false });
@@ -208,7 +208,11 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
   const spTotal = [...sp.values()].reduce((a, b) => a + b, 0);
   const [spTop, spN] = [...sp].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0] || [0, 0];
   const spacingShare = spTotal ? spN / spTotal : 1;
-  const spacing = spacingShare >= 0.6 ? Number(spTop) : 0;
+  // [hwpx-cowork] 2026-12-30 다수 값이 없어도 글의 대부분(60% 이상)이 같은 쪽(좁힘 또는 넓힘)으로 손댄 자간이면 0 이 아니라 그 가운데 가장 많은 값이다 —
+  // 본문이 -8~-14% 로 갈린 보고서를 0 으로 배워 새 문서의 본문이 예시보다 넓어졌다(클라우드 실험). 0 이 섞인 줄 맞춤은 예전처럼 0
+  const side = (sign) => [...sp].filter(([v]) => Math.sign(v) === sign);
+  const leaning = spacingShare >= 0.6 ? null : [side(-1), side(1)].find((list) => list.reduce((a, [, n]) => a + n, 0) >= spTotal * 0.6);
+  const spacing = spacingShare >= 0.6 ? Number(spTop) : leaning ? Number(leaning.sort((a, b) => b[1] - a[1] || Math.abs(a[0]) - Math.abs(b[0]))[0][0]) : 0;
   const c = top ? { ...top.char, bold: baseBold } : null;
   // [hwpx-cowork] 2026-12-22 글꼴에 어울리는 빈칸도 대표 묶음의 글자 수가 많은 쪽
   const fontSpace = (top?.runs || []).reduce((s, r) => s + (charFontSpace(doc, r.id) ? r.n : -r.n), 0) > 0;
@@ -334,9 +338,11 @@ export function markRoleParagraphs(doc, roles, { heads = null, ambiguous = null,
     edits.get(sec).push({ start: para.start, end: para.start + open.length, text: next }); n++;
   }
   for (const [sec, list] of edits) {
-    let xml = sec.xml;
-    for (const e of list.sort((a, b) => b.start - a.start)) xml = xml.slice(0, e.start) + e.text + xml.slice(e.end);
-    sec.load(xml);
+    // [hwpx-cowork] 2026-12-30 앞에서부터 조각을 모아 한 번에 잇는다 — 문단마다 구역 XML 을 통째로 다시 이으면 문단 수 × 문서 크기라, 표 458개 보고서의 서식 저장이 4분 17초
+    // 걸렸다(클라우드 실험. 표 102개 지어낸 문서로 재면 저장 37.6초 가운데 이 줄이 35초)
+    const xml = sec.xml; const parts = []; let at = 0;
+    for (const e of list.sort((a, b) => a.start - b.start)) { parts.push(xml.slice(at, e.start), e.text); at = e.end; }
+    sec.load(parts.join('') + xml.slice(at));
   }
   return n;
 }
@@ -394,7 +400,7 @@ export function defineRoleStyles(doc, styles) {
 
 /**
  * [hwpx-cowork] 2026-12-03 언어별 글꼴·장평·크기 비율·위치(fontRef·ratio·relSz·offset)를 예시 글자 모양 그대로 — 서식 값(format.char.font)은 글꼴 하나라
- * 모든 언어에 한글 글꼴을 넣었다(교육부 보도자료 실행: 예시 한자 글꼴 '바탕' → 결과 '함초롬바탕'). 자간은 최빈값(위)이 예시 글자 모양과 같을 때만 언어별 값째.
+ * 모든 언어에 한글 글꼴을 넣었다(시험 문서 보도자료 실행: 예시 한자 글꼴 '바탕' → 결과 '함초롬바탕'). 자간은 최빈값(위)이 예시 글자 모양과 같을 때만 언어별 값째.
  * 스타일의 글자 모양은 다른 스타일과 함께 쓸 수 있으므로 고친 것을 새 글자 모양으로 더해 그 스타일만 가리키게 한다
  */
 function alignLanguageShapes(doc, styleId, srcCharPrId, spacingPct, langs = null) {

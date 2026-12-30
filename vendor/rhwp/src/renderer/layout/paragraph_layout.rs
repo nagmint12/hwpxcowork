@@ -8087,7 +8087,10 @@ impl LayoutEngine {
                     fit,
                     available_width,
                     self.dpi,
-                    self.record_lines_on(cell_ctx.as_ref()),
+                    // [hwpx-cowork] 2026-12-30 본문 줄도 한/글 격자 글꼴의 빈칸을 줄인다. 한/글 2022 PDF 실측(왼쪽·오른쪽 맞춤 × 공백 최소값 0·25·50,
+                    // 함초롬바탕 11pt, 문단 36개 · 180줄): 줄 나눔은 같고 줄 끝은 모두 본문 폭 안(-0.4~0.0mm)인데 우리는 왼쪽 맞춤이 최대 5.1mm 넘고
+                    // 오른쪽 맞춤은 그만큼 왼쪽으로 덜 채워졌다.
+                    true,
                 );
                 if prepared.is_some() {
                     leading_space_plan = candidate;

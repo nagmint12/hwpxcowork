@@ -1,6 +1,6 @@
 /**
- * [hwpx-cowork] 2026-12-03 한/글 2022 메뉴 대조 후속(쪽·보기·캡션·고치기) — 다른 세션의 메뉴 대조(artifacts/menu-parity-20261202,
- * docs/HANGUL2022_MENU_PARITY_2026-12-02.md)가 남긴 것. 목록·근거·남은 계획: artifacts/followup-20261203/menus/REPORT.md.
+ * [hwpx-cowork] 2026-12-03 한/글 2022 메뉴 대조 후속(쪽·보기·캡션·고치기).
+ * 앞선 메뉴 대조가 남긴 것.
  * 한/글 메뉴·단축키 근거는 한/글 2022 화면의 메뉴·단축키 표(research/hangul2022-features-20261111/data/hangul2022_menu.json).
  *
  * - `insert:caption`(캡션 넣기, 한/글 InsertCaption Ctrl+N,C → Ctrl+M,C): 그림·도형을 골랐으면 `insert:caption-toggle`,
@@ -92,7 +92,7 @@ function caretInHyperlink(services: CommandServices): boolean {
   const ih = services.getInputHandler();
   if (!ih || !ih.canEditHyperlink()) return false;
   try {
-    const { target, start, end } = hyperlinkRange(ih.getCursorPosition(), null);
+    const { target, start, end } = hyperlinkRange(ih.getCursorPosition(), null, services.wasm);
     return !!selectedHyperlink(services.wasm.getHyperlinkContext(target).links, start, end);
   } catch { return false; }
 }

@@ -84,11 +84,11 @@ test('메모 입력 시연은 다른 답글이나 새 단계로 이동하면 중
   assert.deepEqual(input.events, ['input']);
 });
 
-test('복사는 한/글 붙여넣기 그림 장면과 따라하기 안내, 연결은 읽기 전용 입력 예시를 제공한다', () => {
+test('복사는 한/글 붙여넣기 그림 장면과 따라하기 안내, 연결은 앱의 실제 화면 그림을 제공한다', () => {
   const clipboard = buildTutorialSteps('clipboard', environment());
   const connections = buildTutorialSteps('ai-connect', environment());
   assert.equal(typeof clipboard.find(step => step.title === '한/글에 붙여넣기').example, 'function');
   assert.equal(clipboard.find(step => step.title === '한/글에 붙여넣는 흐름').scene, 'hangul-paste');
-  assert.equal(typeof connections.find(step => step.title === 'ChatGPT 웹 — 주소와 OAuth').example, 'function');
+  assert.equal(typeof connections.find(step => step.title === 'AI 추가하고 켜기').example, 'function');
   assert.equal(clipboard.find(step => step.title === '선택한 내용을 실제로 복사하기').quick, undefined);
 });

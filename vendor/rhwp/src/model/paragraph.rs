@@ -1975,7 +1975,17 @@ impl Paragraph {
         char_offset: usize,
         source: &Paragraph,
     ) -> usize {
-        let inserted_at = self.insert_text_at(char_offset, &source.text);
+        self.insert_text_from_paragraph_at_caret(char_offset, source, false)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 위와 같되 같은 글자 번호에 놓인 개체의 뒤에 넣을 수 있다(`insert_text_at_caret`).
+    pub(crate) fn insert_text_from_paragraph_at_caret(
+        &mut self,
+        char_offset: usize,
+        source: &Paragraph,
+        after_inline_control: bool,
+    ) -> usize {
+        let inserted_at = self.insert_text_at_caret(char_offset, &source.text, after_inline_control);
         self.inherit_inserted_text_controls(source, inserted_at);
         inserted_at
     }

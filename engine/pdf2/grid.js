@@ -134,15 +134,33 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     cells.push({ r, c, rs: r1 - r, cs: c1 - c, x0: xs[c], y0: ys[r], x1: xs[c1], y1: ys[r1], fill: fo?.b.fill || null, alpha: fo?.b.alpha ?? 1, owner: o?.b || null, filler: fo?.b || null, texts: [], borders: {} });
   }
   // 칸 변의 선: 그 변의 바탕 변이 모두 선이면 그 선(가장 굵은 것)
-  const side = list => (list.length && list.every(Boolean) ? list.reduce((a, b) => (b.lw > a.lw ? b : a)) : null);
+  // [hwpx-cowork] 2026-12-30 변의 일부에만 있는 선: 가는 테두리의 한쪽 끝에 얹은 짧은 굵은 띠(시험 문서 9쪽 참고자료 상자 — 482pt 변 위의 27pt 띠)가 변 전체의 굵은 선이 되었다.
+  //   가장 굵은 선이 변의 절반도 못 덮고 나머지보다 1.5배 넘게 굵으면 가장 길게 덮은 선이 테두리이고, 굵은 토막은 g.strokes 로 돌려준다(page.js 가 선 개체로). 끄기: PDF2_PART_EDGE=0
+  const partEdge = process.env.PDF2_PART_EDGE !== '0', len = (at, k) => at[k + 1] - at[k];
+  const side = (list, at, k0) => {
+    if (!list.length || !list.every(Boolean)) return null;
+    const top = list.reduce((a, b) => (b.lw > a.lw ? b : a)); if (!partEdge || list.length < 2) return top;
+    const by = new Map(); let all = 0, thick = 0;
+    list.forEach((e, i) => { const n = len(at, k0 + i), k = Math.round(e.lw / 5) + e.color; all += n; if (e.lw > 0.8 * top.lw) thick += n; const o = by.get(k); if (o) o.n += n; else by.set(k, { e, n }); });
+    const base = [...by.values()].filter(o => o.e.lw <= 0.8 * top.lw).sort((a, b) => b.n - a.n)[0];
+    return base && thick < 0.5 * all && top.lw > 1.5 * base.e.lw && !white(base.e) ? base.e : top;
+  };
   for (const cell of cells) {
     const cols = [], rows = [];
     for (let k = cell.c; k < cell.c + cell.cs; k++) cols.push(k);
     for (let k = cell.r; k < cell.r + cell.rs; k++) rows.push(k);
     cell.borders = {
-      t: side(cols.map(k => hEdge[cell.r][k])), b: side(cols.map(k => hEdge[cell.r + cell.rs][k])),
-      l: side(rows.map(k => vEdge[k][cell.c])), r: side(rows.map(k => vEdge[k][cell.c + cell.cs])),
+      t: side(cols.map(k => hEdge[cell.r][k]), xs, cell.c), b: side(cols.map(k => hEdge[cell.r + cell.rs][k]), xs, cell.c),
+      l: side(rows.map(k => vEdge[k][cell.c]), ys, cell.r), r: side(rows.map(k => vEdge[k][cell.c + cell.cs]), ys, cell.r),
     };
+  }
+  // 어느 칸의 테두리로도 나타나지 않은 선(칸보다 짧은 선 — 같은 문서 표지의 제목 아래 가는 선이 사라졌다). 흰 선은 지우개라 두지 않는다(시험 문서 12·42쪽에서 글자 끝을 덮었다)
+  const strokes = [];
+  if (partEdge) {
+    const shown = (e, ...bs) => bs.some(b => b && b.lw >= 0.8 * e.lw), cellAt = (r, c) => (r >= 0 && c >= 0 && r < R && c < C ? cells[cellOf[r][c]] : null);
+    const put = (e, h, k, a, b) => { const o = strokes.at(-1); if (o && o.e === e && o.h === h && o.k === k && Math.abs(o.b - a) < 1) o.b = b; else strokes.push({ e, h, k, a, b }); };
+    for (let r = 0; r <= R; r++) for (let c = 0; c < C; c++) { const e = hEdge[r][c], u = cellAt(r - 1, c), d = cellAt(r, c); if (e && u !== d && !shown(e, u?.borders.b, d?.borders.t) && !white(e)) put(e, true, r, xs[c], xs[c + 1]); }
+    for (let c = 0; c <= C; c++) for (let r = 0; r < R; r++) { const e = vEdge[r][c], u = cellAt(r, c - 1), d = cellAt(r, c); if (e && u !== d && !shown(e, u?.borders.r, d?.borders.l) && !white(e)) put(e, false, c, ys[r], ys[r + 1]); }
   }
   // 글 조각 → 칸
   const at = (x, y) => {
@@ -186,5 +204,12 @@ export function buildGrid({ boxes, rules, texts = [], diags = [], hatches = [], 
     for (const c of cells) { if (c.c > k) c.c--; else if (c.c + c.cs > k) c.cs--; }
     xs.splice(k, 1);
   }
-  return { x0: xs[0], y0: ys[0], x1: xs.at(-1), y1: ys.at(-1), xs, ys, cells, loose, used };
+  // 선 개체의 자리는 그린 그대로(격자에 맞추기 전). 15pt 보다 짧은 토막은 글머리 네모의 모서리 같은 것이라 두지 않는다
+  const parts = strokes.map(({ e, h, a, b }) => {
+    const at = e.h != null ? (h ? e.y0 : e.x0) : null, p = e.h != null ? (h ? [e.x0, e.x1] : [e.y0, e.y1]) : null;
+    if (at == null) return null;
+    const lo = Math.max(p[0], a - TOL), hi = Math.min(p[1], b + TOL);
+    return hi - lo > 1500 ? { h, x0: h ? lo : at, x1: h ? hi : at, y0: h ? at : lo, y1: h ? at : hi, lw: e.lw, color: e.color, dash: e.dash, z: e.z } : null;
+  }).filter(Boolean);
+  return { x0: xs[0], y0: ys[0], x1: xs.at(-1), y1: ys.at(-1), xs, ys, cells, loose, used, ...(parts.length ? { parts } : {}) };
 }

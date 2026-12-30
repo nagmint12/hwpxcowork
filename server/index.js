@@ -63,7 +63,7 @@ import { installLocalRoutes } from './routes/local.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug, createAiDebug, debugServiceState } from './ai-debug.js';
 import { createTelemetry } from './telemetry.js';
 import { pdfConvertAvailable, pdfOcrAvailable } from './pdf-convert.js';
-import { pdfPptxEngines } from './pdf-pptx.js';   // [hwpx-cowork] 2026-12-29 PDF → PPTX
+import { pdfPptxEngines, pdfToPptx } from './pdf-pptx.js';   // [hwpx-cowork] 2026-12-29 PDF → PPTX
 import { attachmentBody, UPLOAD_TIMEOUT_MS, attachMaxBytes } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정] — 재시작 없이)·받기 예산
 import { startHangulProbe } from './format-check-hangul.js';   // [hwpx-cowork] 2026-12-10 서식 점검의 한/글 대조 — 한/글이 있는지 시작 때 뒤에서 잰다
 
@@ -99,7 +99,7 @@ service.personalAi = personalAi;
 const chat = createChat({ config: cfg, service });
 service.chat = chat;
 // 튜토리얼: 임시 연습 문서·완료 저장·관리자 API 공유(server/tutorial.js)
-const tutorial = createTutorial({ service, config: cfg });
+const tutorial = createTutorial({ service, config: cfg, pdf: { hwpxOn: pdfConvertAvailable, pptx: pdfPptxEngines().length ? pdfToPptx : null } });
 // 연결별 모델·추론 강도(웹에서 정하고 내 PC 실행기·채널 에이전트가 읽는다 — server/ai-run.js)
 const aiRun = createAiRun({ config: cfg });
 service.aiRun = aiRun;

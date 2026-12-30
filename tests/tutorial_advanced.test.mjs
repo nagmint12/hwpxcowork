@@ -116,12 +116,12 @@ test('내 AI 키·채널이 있어도 튜토리얼 6은 늘 예시 답변 — �
   assert.deepEqual(s.seen, [], '개인 키로 부르지 않는다'); assert.deepEqual(s.deliveries, [], '채널로 보내지 않는다');
 });
 
-test('튜토리얼 메뉴: AI 활용 심화(AI 연결 뒤, 관리자 참고 문서는 끝) — 시작하면 본인 연결 문서(tutorial 표시 없음)에 설문 엑셀·예시 skill이 첨부된다', async (t) => {
+test('튜토리얼 메뉴: AI 활용 심화(AI 연결 뒤, 관리자 참고는 기본 구성에 없음 — 2026-12-30) — 시작하면 본인 연결 문서(tutorial 표시 없음)에 설문 엑셀·예시 skill이 첨부된다', async (t) => {
   const s = setup(t);
   const tut = createTutorial({ service: s.service, config: s.config });
   const status = tut.status(learner);
   const item = status.items.find((x) => x.id === 'ai-advanced');
-  assert.ok(item); assert.equal(item.number, status.items.findIndex((x) => x.id === 'ai-connect') + 2); assert.equal(status.items.at(-1).id, 'admin'); assert.ok(!('attachments' in item) && !('file' in item));
+  assert.ok(item); assert.equal(item.number, status.items.findIndex((x) => x.id === 'ai-connect') + 2); assert.ok(!status.items.some((x) => x.id === 'admin')); assert.ok(!('attachments' in item) && !('file' in item));
   const started = await tut.start(learner, { tutorialId: 'ai-advanced' });
   const meta = s.store.readMeta(started.docId);
   assert.equal(meta.tutorialOwnAi, true); assert.ok(!meta.tutorial); assert.equal(meta.tutorialId, 'ai-advanced');

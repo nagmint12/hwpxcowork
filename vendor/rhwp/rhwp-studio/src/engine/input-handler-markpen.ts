@@ -1,13 +1,14 @@
 /**
  * [hwpx-cowork] 형광펜을 한/글 형광펜(markpen)으로 (2026-11-12, h2022-format 2·3차).
  *
- * 한/글 2022 MarkPenShape 실측(artifacts/h2022-format/com/result_mp.json): 고른 범위에 `hp:markpenBegin color/markpenEnd` 를 단다.
+ * 한/글 2022 MarkPenShape 실측: 고른 범위에 `hp:markpenBegin color/markpenEnd` 를 단다.
  * 덧칠은 나중 색이 이기고, '색 없음' = 그 범위의 형광펜 지우기, 문단을 넘으면 문단마다, 변경 추적 중에도 추적 없이 칠한다.
  * MarkPenDelete = 블록 범위만 지우고 블록이 없으면 아무것도 안 한다. MarkPenNext/Prev(result_nav.json) = 다음/이전 형광펜 범위를
  * 블록으로 고르고 캐럿은 그 끝, 끝에 닿으면 처음으로 돌아간다(문단마다 따로 단 표지는 따로 센다).
  *
  * 다루는 자리: 본문 블록(구역 넘기), 표 칸 안 블록(중첩 표·글상자 — 경로), 셀 블록(F5, 고른 칸 전부), 머리말·꼬리말, 각주·미주.
  */
+import { caretLength } from './caret-offset';
 import type { DocumentPosition, CellPathEntry } from '@/core/types';
 import type { WasmBridge } from '@/core/wasm-bridge';
 import { withCellPathTarget } from './cell-block-format';
@@ -126,7 +127,7 @@ export function planMarkpenJobs(host: MarkpenHost): MarkpenJob[] {
       { sec: start.sectionIndex, para: start.paragraphIndex, offset: start.charOffset },
       { sec: end.sectionIndex, para: end.paragraphIndex, offset: end.charOffset },
       (s) => wasm.getParagraphCount(s),
-      (s, p) => wasm.getParagraphLength(s, p),
+      (s, p) => caretLength(wasm as never, { sectionIndex: s, paragraphIndex: p, charOffset: 0 }, () => wasm.getParagraphLength(s, p)), // [hwpx-cowork] 형광펜은 논리 자리를 받는다
     ).map((span) => ({ kind: 'body' as const, span }));
   }
   // 표 칸·글상자 안: 같은 묶음(같은 칸·같은 글상자) 안의 블록만

@@ -14,7 +14,7 @@
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[0.9.10 APK `HwpxCowork-Android-0.9.10-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.10-20261230)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Android 휴대폰(64비트 ARM) | **[1.0.0 APK `HwpxCowork-Android-1.0.0-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX와 PPTX를 열어 편집하고 저장, PDF를 HWPX나 PPTX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 | Claude 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서를 고치고, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
 | ChatGPT·Codex 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-codex-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서를 고치고 새로 만들기([방법](#chatgptcodex에서-쓰기)) |
@@ -93,7 +93,7 @@ PPT도 기관 서식을 배웁니다. 예시 발표자료 하나로 서식을 �
 
 <img src="docs/assets/readme-ppt-apply.webp" width="100%" alt="빈 발표자료에서 AI 제안의 [반영]을 누르자 표지의 제목이 써지고 뒤 장이 차례로 지나가며 슬라이드 12장이 채워지는 화면">
 
-PDF를 PPTX로도 바꿉니다. 글과 표를 고칠 수 있는 슬라이드가 됩니다.
+PDF를 PPTX로도 바꿉니다. 글과 표를 고칠 수 있는 슬라이드가 됩니다. 카드뉴스나 인포그래픽처럼 꾸민 쪽은 그림과 글 상자를 제자리에 놓습니다. 글이 사진이나 스캔 그림으로만 든 쪽은 글을 고칠 수 없고, 원본 글꼴이 PC에 없으면 다른 글꼴로 바뀝니다.
 
 설치 없이 쓰는 웹 브라우저판에서도 PPTX 편집, AI 제안, 기관 서식, PDF를 PPTX로 바꾸기가 됩니다. DOCX·XLSX·PDF·Markdown·HTML 편집과 글자가 그림인 PDF의 글자 읽기(OCR)는 설치 앱에서 씁니다.
 
@@ -226,7 +226,7 @@ node scripts/package-windows-desktop.mjs   # → artifacts/windows-desktop-<날�
 ## 6. 라이선스
 
 Apache License 2.0 — [`LICENSE`](LICENSE) (Copyright 2026 nagmint12). 고치거나 다시 배포할 때는 [`NOTICE`](NOTICE) 의 원작자 표기를 함께 실어야 합니다. 제3자 고지: [`NOTICE.md`](NOTICE.md).
-제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
+제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), PDF의 JPEG 2000 그림을 푸는 OpenJPEG(BSD 2-Clause, `engine/pdf2/openjpeg.LICENSE.txt`), npm 의존성(각 패키지 라이선스).
 
 **저작자와 출처 표시**
 
@@ -256,7 +256,7 @@ office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML)은 [GenOffice](https
 ### (3) 글꼴
 
 문서가 쓰는 글꼴이 PC 에 설치돼 있으면 그 글꼴을 쓰고, 없을 때만 함께 실린 공개 라이선스 글꼴로 대신 그립니다. HWPX 편집기는 문서가 쓰는 글꼴이 PC 에 있으면 그 글꼴로 그리고, 없으면(예: 한/글이 없는 PC 의 함초롬·HY 글꼴) 함께 실린 공개 라이선스 웹 글꼴(`studio/dist/fonts/` — Noto·나눔·Pretendard 등)로 대신 그립니다.
-줄·쪽 나눔은 엔진에 든 글자 폭 표로 계산하므로 글꼴이 대신 그려져도 같습니다(글자 모양만 달라집니다).
+줄·쪽 나눔은 엔진에 든 글자 폭 표로 계산하므로 글꼴이 대신 그려져도 같습니다(글자 모양만 달라집니다). 이 표와 PDF 변환의 글꼴 표에는 글꼴에서 잰 수치와 이름만 있고, 글꼴 파일이나 글자 윤곽은 없습니다([`NOTICE.md`](NOTICE.md)).
 office 편집기(GenOffice)는 문서가 쓰는 글꼴이 PC 에 없으면 GenOffice 가 원본에 넣어 둔 공개 라이선스 글꼴(Word 기본 글꼴과 폭이 같은 Liberation·Carlito·Caladea, GenOffice 한글 폭 맞춤 글꼴, Noto CJK 일부, 수식용 KaTeX, PDF 표준 글꼴)로 대신 그립니다(글꼴을 고르는 차례는 GenOffice 규칙 그대로).
 이 글꼴들은 Windows 앱에 고치지 않은 그대로 들어 있고(목록 `scripts/genoffice-approved-fonts.json`), 저장소에서 쓸 때는 `scripts/prepare-genoffice.mjs` 가 GenOffice 와 함께 받습니다.
 

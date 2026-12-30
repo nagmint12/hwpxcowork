@@ -25,8 +25,12 @@ const args = process.argv.slice(2);
 // The former Korean/common-Latin filter silently omitted decorative and symbol faces.
 const all = !args.includes('--common-only');
 const extraDirs = args.flatMap((a, i) => (a === '--dir' ? [args[i + 1]] : [])).filter(Boolean);
+// [hwpx-cowork] 2026-12-30 `--pin-faces --add <글꼴 파일> [--add …]`: 지금 표의 글꼴·차례·이름은 그대로 두고 새 글꼴만 맨 뒤에 붙인다
+// (--pin-faces 만으로는 새 글꼴이 표에 오르지 않는다).
+const addFiles = args.flatMap((a, i) => (a === '--add' ? [args[i + 1]] : [])).filter(Boolean);
+if (addFiles.length && !args.includes('--pin-faces')) throw new Error('--add 는 --pin-faces 와 함께 쓴다');
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--dir' || args[i] === '--rhwp') { i++; continue; }
+  if (args[i] === '--dir' || args[i] === '--rhwp' || args[i] === '--add') { i++; continue; }
   if (!['--all', '--common-only', '--with-default', '--pin-faces'].includes(args[i])) throw new Error(`모르는 인자: ${args[i]}`);
 }
 if (rhwpArgAt > 0 && !fs.existsSync(path.join(RHWP_ROOT, 'src', 'renderer'))) throw new Error(`--rhwp 에 src/renderer 가 없음: ${RHWP_ROOT}`);
@@ -102,7 +106,7 @@ function readNames(buf, t) {
     } else if (platform === 1 && encoding === 0) {
       s = buf.toString('latin1', o, o + len);
     }
-    if (s && s.trim()) out.push({ nameId, lang, s: s.replace(/\0/g, '').trim() });
+    if (s && s.trim()) out.push({ nameId, lang, platform, s: s.replace(/\0/g, '').trim() });
   }
   return out;
 }
@@ -214,6 +218,22 @@ if (pinned) {
     let hangul = 0;
     for (let c = 0xAC00; c <= 0xD7A3; c++) if (f.map.has(c)) hangul++;
     faces.push({ ...f, hangul, pinnedNames: pf.names });
+  }
+  const pinnedFiles = new Set(pinned.faces.map((f) => path.resolve(f.file).toLowerCase()));
+  const taken = new Set(pinned.faces.flatMap((f) => f.names.map(norm)));
+  for (const file of addFiles) {
+    if (pinnedFiles.has(path.resolve(file).toLowerCase())) throw new Error(`--add: 이미 표에 있음 ${file}`);
+    for (const f of readFontFile(file)) {
+      let hangul = 0;
+      for (let c = 0xAC00; c <= 0xD7A3; c++) if (f.map.has(c)) hangul++;
+      // Windows 이름 기록만 — GDI(한/글)는 Macintosh 기록을 읽지 않는다(나눔스퀘어 네오의 다섯 굵기는 Mac 이름 1 이 모두 'NanumSquare Neo').
+      const win = f.names.filter((n) => n.platform === 3);
+      const own = (win.length ? win : f.names).filter((n) => n.nameId === 1 || n.nameId === 4).map((n) => n.s);
+      const names = [];
+      for (const n of own) if (!taken.has(norm(n))) { taken.add(norm(n)); names.push(n); }
+      if (!names.length) throw new Error(`--add: 새 이름이 없음 ${file}#${f.index} (${own.join(', ')})`);
+      faces.push({ ...f, hangul, pinnedNames: names });
+    }
   }
 }
 for (const dir of pinned ? [] : fontDirs()) {

@@ -480,9 +480,18 @@ function autoCuts(items, bodySize) {
   const headKey = (it) => it.mark || '(글머리 없음)';
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 굵지 않아도 본문보다 큰 제목 꼴 줄(16pt 보통 제목 셋 등)을 맨 위 제목 무리로 받는다(예전: 굵은 줄만 세어 영역이 하나였다).
   // 굵은 제목 무리(되풀이 2번 넘게)가 있으면 예전 그대로 그 무리를 쓰고, 없을 때만 굵지 않은 큰 줄을 글머리·글자 크기마다 무리로 센다(크기가 다른 큰 줄은 다른 수준)
-  const boldHead = (it) => headingLike(it, bodySize) && it.lead_n === 0 && boldShare(it.f) > 0.85;
-  const bigHead = (it) => headingLike(it, bodySize) && it.lead_n === 0 && boldShare(it.f) <= 0.85;   // headingLike 가 굵지 않은 줄은 본문보다 큰 것만 받는다
+  // [hwpx-cowork] 2026-12-30 글로 친 표·그림 제목('<표 1-2> …'·'[그림 3] …')은 제목 꼴이어도 영역의 머리가 아니다
+  const captionLine = (it) => /^[<\[(〈【]?\s*(?:표|그림|Table|Figure)\s*[-–#ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d]/iu.test(it.text.trim());
+  const boldHead = (it) => headingLike(it, bodySize) && it.lead_n === 0 && boldShare(it.f) > 0.85 && !captionLine(it);
+  const bigHead = (it) => headingLike(it, bodySize) && !captionLine(it) && it.lead_n === 0 && boldShare(it.f) <= 0.85;   // headingLike 가 굵지 않은 줄은 본문보다 큰 것만 받는다
   const bigKey = (it) => `${headKey(it)}|${dominantChar(it.f)?.sizePt ?? 0}pt`;
+  // [hwpx-cowork] 2026-12-30 글머리 없는 굵은 줄 무리에 글자 크기가 섞여 있으면(장 제목 18pt · 절 제목 15pt · 굵은 표 제목 10pt) 두 번 넘게 나온 가장 큰 크기만 0수준 머리다.
+  // 예전에는 굵기만 보아 233쪽 보고서의 초안이 58개 영역으로 갈리고 표 제목이 영역 이름이 됐다(클라우드 실험)
+  const onlyLargest = (g, accept, keyOf) => {
+    const sizes = new Map(); for (const it of items) if (accept(it) && keyOf(it) === g.k) { const s = dominantChar(it.f)?.sizePt ?? 0; sizes.set(s, (sizes.get(s) || 0) + 1); }
+    const max = [...sizes].filter(([, n]) => n >= 2).map(([s]) => s).sort((a, b) => b - a)[0];
+    return sizes.size > 1 && max != null ? max : null;
+  };
   const pickHead = (accept, keyOf) => {
     const groups = new Map();
     items.forEach((it, i) => {
@@ -493,7 +502,8 @@ function autoCuts(items, bodySize) {
     });
     return [...groups.values()].filter((g) => g.n >= 2).sort((a, b) => Math.round(b.numbered / b.n) - Math.round(a.numbered / a.n) || b.size - a.size || a.first - b.first)[0] || null;
   };
-  let head = pickHead(boldHead, headKey); let headOf = (it) => boldHead(it) && headKey(it) === head.k;
+  let head = pickHead(boldHead, headKey); const largest = head && head.k === '(글머리 없음)' ? onlyLargest(head, boldHead, headKey) : null;
+  let headOf = (it) => boldHead(it) && headKey(it) === head.k && (largest == null || (dominantChar(it.f)?.sizePt ?? 0) >= largest - 0.05);
   if (!head) { head = pickHead(bigHead, bigKey); headOf = (it) => bigHead(it) && bigKey(it) === head.k; }
   // [hwpx-cowork] 2026-12-14 굵거나 큰 제목 꼴이 없는 문서(제목·본문이 모두 같은 꼴): 본문과 같은 꼴의 제목 꼴 줄(앞 공백 없음·글머리 없음 또는 번호 '1.'·40자 이하·
   // 문장 끝 부호 없음·뒤에 문장이나 글머리 줄 — 문서의 첫 글은 빼고, 두 번 넘게)을 0수준 영역의 머리로 고른다(학습 초안 draft.js 의 '장 제목' 가르기와 같은 근거)
@@ -517,7 +527,12 @@ function autoCuts(items, bodySize) {
   const bands = new Map();
   const bandKey = (it) => { const firstText = nestedOf(it.p).map((n) => Section.text(n, 'final').trim()).find(Boolean) || ''; return `${it.objects.sig}|${firstText.replace(/\d+/gu, '#').slice(0, 12)}`; };
   items.forEach((it, i) => { if (!it.objects || it.text.trim()) return; const k = bandKey(it); const g = bands.get(k) || { n: 0, starts: 0, at: [] }; g.n++; if (it.pageBreak || it.lead) g.starts++; g.at.push(i); bands.set(k, g); });
-  const bandAt = new Set([...bands.values()].filter((g) => g.n >= 2 && g.starts >= 1).flatMap((g) => g.at));
+  // [hwpx-cowork] 2026-12-30 자료 표(넉 줄 넘거나 글이 많은 표)가 같은 꼴로 여러 번(9번 넘게) 되풀이되는 것은 부록의 표 모음이지 영역의 머리가 아니다 — 233쪽 보고서의 부록 표마다
+  // 영역이 생겨 57개가 됐다(클라우드 실험). 참고 1·참고 2 같은 작은 띠와, 몇 번뿐인 큰 양식은 예전대로
+  const bulky = (it) => { const cells = nestedOf(it.p); return (it.objects.tables || 0) > 0 && (cells.length > 12 || cells.reduce((n, x) => n + [...Section.text(x, 'final').trim()].length, 0) > 160); };
+  const manyBulky = items.filter((it) => it.objects && !it.text.trim() && !it.blank && it.pageBreak && bulky(it)).length > 8;
+  const bandAt = new Set([...bands.values()].filter((g) => g.n >= 2 && g.starts >= 1 && !(g.n > 8 && bulky(items[g.at[0]]))).flatMap((g) => g.at));
+  let lastBulky = false;   // 잇따르는 큰 표 가운데 첫 표에서만 자른다
   const cuts = []; let inBand = false;
   items.forEach((it, i) => {
     let why = null;
@@ -527,7 +542,8 @@ function autoCuts(items, bodySize) {
     else if (inBand) why = null;
     else if (head && !it.objects && headOf(it)) why = '맨 위 제목 꼴';   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 고른 무리(굵은 줄 또는 굵지 않은 큰 줄)와 같은 꼴
     else if (plainHead.has(i)) why = '본문과 같은 꼴의 제목 줄';
-    else if (it.pageBreak && it.objects && !it.text.trim()) why = '쪽 나눔으로 시작하는 개체';
+    else if (it.pageBreak && it.objects && !it.text.trim() && !(manyBulky && bulky(it) && lastBulky)) why = '쪽 나눔으로 시작하는 개체';
+    if (why) lastBulky = !!it.objects && !it.text.trim() && bulky(it);
     if (why) cuts.push({ index: i, ref: it.ref, why });
   });
   return cuts;
@@ -738,7 +754,8 @@ export function buildFrame(doc, { roles = [], regions = null, asSaved = false, s
     const auto = firstTextOf(list);
     const first = list[0];
     out.push({
-      n: k + 1, name: clip(spec.name || auto || `영역 ${k + 1}`, NAME_MAX), ...(spec.name ? { named: true } : cut.page ? { named: false, added: '쪽 설정' } : {}), from: first.ref, to: list.at(-1).ref, section: first.si,
+      n: k + 1, name: clip(spec.name || (cut.page && cut.inherit?.name ? `${cut.inherit.name} — 쪽 설정이 바뀌는 뒤쪽` : auto) || `영역 ${k + 1}`, NAME_MAX),   // [hwpx-cowork] 2026-12-30 서버가 더한 조각의 이름에 예시 글을 쓰지 않는다
+      ...(spec.name ? { named: true } : cut.page ? { named: false, added: '쪽 설정' } : {}), from: first.ref, to: list.at(-1).ref, section: first.si,
       start: first.lead ? 'section' : first.pageBreak ? 'page' : null,
       ...(cut.why ? { why: cut.why } : {}),
       ...(spec.note ? { note: String(spec.note) } : {}), ...(spec.optional ? { optional: true } : {}), ...(spec.varies ? { varies: true } : {}), ...(spec.repeat ? { repeat: true } : {}),

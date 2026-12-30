@@ -20,7 +20,7 @@ export const READERS: readonly string[] = [
   'getCellParaPropertiesAt', 'getCellParaPropertiesAtByPath', 'getCellParagraphCount', 'getCellParagraphCountByPath',
   'getCellParagraphLength', 'getCellParagraphLengthByPath', 'getCellPicturePropertiesByPath', 'getCellProperties',
   'getCellPropertiesByPath', 'getCellShapePropertiesByPath', 'getCellShapeSet', 'getCellStyleAt', 'getCellTextDirection',
-  'getCharIndexAtStreamPos', 'getCharPropertiesInHeaderFooter', 'getChartData', 'getChartDataByIndex', 'getChartFormatByIndex',
+  'getCharIndexAtStreamPos', 'getCharPropertiesInFootnote', 'getCharPropertiesInHeaderFooter', 'getChartData', 'getChartDataByIndex', 'getChartFormatByIndex',
   'getClickHereProps', 'getClipboardText', 'getCodeControlAt', 'getCodeControls', 'getCodeDeleteTarget', 'getCodeGap',
   'getCodeGapCaret', 'getCodeGapCaretAt', 'getCodeNavigationOffset', 'getColumnDef', 'getColumnDefAt', 'getComposeControl',
   'getComposeControlAt', 'getComposeControlByPath', 'getComposeControlInFootnote', 'getControlImageData', 'getControlImageMime',
@@ -34,7 +34,7 @@ export const READERS: readonly string[] = [
   'getHeaderFooter', 'getHeaderFooterEditPage', 'getHeaderFooterEditTarget', 'getHeaderFooterList', 'getHeaderFooterParaInfo',
   'getHeaderFooterPictureProperties', 'getHeaderFooterPreviewPage', 'getHmlOpenMetadata', 'getHmlSaveState',
   'getHyperlinkContext', 'getLayoutDecisions', 'getLayoutTrace', 'getLineInfo', 'getLineInfoByPath', 'getLineStarts',
-  'getLogicalLength', 'getMarkpenRanges', 'getMemoList', 'getMetafileFontRequests', 'getNestedParagraphTexts', 'getNativeOtfFontRequests',
+  'getLogicalLength', 'getLogicalLengthInCellByPath', 'getMarkpenRanges', 'getMemoList', 'getMetafileFontRequests', 'getNestedParagraphTexts', 'getNativeOtfFontRequests',
   'getNativePuaFontRequests', 'getNoteEditInfo', 'getNoteEquationProperties', 'getNumberingDetail', 'getNumberingList',
   'getObjectCycle', 'getObjectFormatClipH2022', 'getObjectInfoH2022', 'getObjects', 'getOutlineNavigation', 'getPageBorderFill',
   'getPageCaretStarts', 'getPageDef', 'getPageFlowImageOps', 'getPageFootnoteInfo', 'getPageHide', 'getPageInfo',
@@ -54,13 +54,13 @@ export const READERS: readonly string[] = [
   'getTitleMark', 'getValidationWarnings', 'getWordEnd', 'getWordStarts', 'hasInternalClipboard', 'hasTableTransposeClipboard',
   'hitTestBodyFootnoteMarker', 'hitTestFootnote', 'hitTestHeaderFooter', 'hitTestInFootnote', 'hitTestInHeaderFooter',
   'hitTestInHeaderFooterTarget', 'hwpJsonToHwpx', 'interactiveLayoutPending', 'onlyTypesetTailPending', 'isEmptyDocument', 'isObjectLockedH2022',
-  'layoutMemoStats', 'layoutPackageStats', 'layoutWorkRequest', 'listCharts', 'listTablesOfContents', 'logicalToTextOffset',
+  'layoutMemoStats', 'layoutPackageStats', 'layoutWorkRequest', 'listCharts', 'listTablesOfContents', 'logicalToTextOffset', 'logicalToTextOffsetInCellByPath',
   'measureWidthDiagnostic', 'moveVertical', 'moveVerticalByPath', 'moveVerticalEx', 'navigateHeaderFooterByPage',
   'navigateNextEditable', 'ordinaryTextFontProgram', 'pageCount', 'pageHasFootnoteFootholds', 'placementRecordStats',
   'progressiveOpenState', 'renderEquationPreview', 'renderHeaderFooterEditPreviewToCanvas', 'renderPageToCanvasLegacy',
   'resetPlacementRecordStats', 'searchAllText', 'searchAllTextEx', 'searchText', 'searchTextEx', 'searchTextFromEx',
   'snapshotCapacity', 'supportsBodyRangeStyle', 'supportsCellRangeStyle', 'supportsDateCodeFormat', 'supportsFormatSteps',
-  'takeLayoutPackage', 'textToLogicalOffset', 'typesetResumeStats', 'typesetTailPending',
+  'takeLayoutPackage', 'textToLogicalOffset', 'textToLogicalOffsetInCellByPath', 'typesetResumeStats', 'typesetTailPending',
 ];
 
 /**

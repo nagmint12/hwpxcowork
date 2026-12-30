@@ -10,6 +10,7 @@ export const TUTORIAL_SOURCES = [
   { id: 'example-doc', title: '예시 문서 작성 연습 문서(빈 문서)' },
   { id: 'agency-skill', title: '기관 서식 기능 연습 문서(빈 문서 — 기관 서식 기능이 켜진 서버)' },
   { id: 'agency-pptx', title: 'PPT 기관 서식 기능 연습 문서(빈 발표자료 — 기관 서식과 PowerPoint 문서가 켜진 서버)' },
+  { id: 'pdf-convert', title: 'PDF 변환 연습 문서(PDF 변환이 켜진 서버)' },
   { id: 'admin', title: '관리자 참고 문서' },
 ];
 
@@ -36,7 +37,7 @@ export const TUTORIAL_MODULES = [
   { id: 'clipboard-transfer', title: '한글과 복사·붙여넣기', description: '표·그림을 포함한 영역을 복사하고 붙여넣은 결과를 확인합니다.', sourceId: 'clipboard', version: 2, ai: 'none' },
   { id: 'editing-commands', title: '편집 명령', description: '표·그림, 조판 부호, 글자·문단 모양, 표 단축키와 모양 복사를 익힙니다.', sourceId: 'clipboard', version: 1, ai: 'none' },
   { id: 'ai-review', title: 'AI 요청과 제안 검토', description: '준비된 제안을 반영·거절·되돌리며 판단을 연습합니다.', sourceId: 'ai-requests', version: 1, ai: 'prepared' },
-  { id: 'ai-connections', title: '내 AI 연결', description: '내 PC의 Codex·Claude Code를 MCP로 먼저 연결하고, 필요하면 ChatGPT 웹(고급)·API 키(유료)를 고릅니다.', sourceId: 'ai-connect', version: 2, ai: 'connect' },
+  { id: 'ai-connections', title: '내 AI 연결', description: '앱의 실행기 관리에서 구독하는 AI(Codex·Claude Code·Gemini CLI·Antigravity)를 켜는 순서를 봅니다.', sourceId: 'ai-connect', version: 3, ai: 'connect' },
   { id: 'image-create', title: '그림 생성', description: '분석 기준 표를 바탕으로 그림을 생성하는 요청과 반영을 연습합니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
   { id: 'image-replace', title: '그림 변경', description: '기존 그림의 값과 위치를 유지하며 색을 바꾸는 연습입니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
   { id: 'table-format', title: '표 서식과 오탈자', description: '표 서식을 맞추고 문서의 오탈자를 고칩니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
@@ -55,6 +56,8 @@ export const TUTORIAL_MODULES = [
   { id: 'agency-skill', title: '기관 서식 기능', description: '누리집의 기관 문서를 기관 서식 skill 로 배우고, 그 서식으로 새 문서를 쓰는 흐름을 봅니다(학습 지시 → 학습 → 작성 지시 → 예시 답변).', sourceId: 'agency-skill', version: 1, ai: 'example' },
   // 2026-12-29 사용자 지시: 발표자료(PPTX) 하나를 기관 서식 skill 로 배우고(P1) 그 서식으로 새 발표자료를 써 [반영]까지(P2). 답은 앱에 실리는 예시 묶음 server/examples/tutorial-agency-pptx
   { id: 'agency-pptx', title: 'PPT 기관 서식 기능', description: '발표자료를 기관 서식 skill 로 배우고, 그 서식으로 새 발표자료를 만들어 [반영]하는 흐름을 봅니다(학습 지시 → 학습 → 작성 지시 → 제안 → 반영).', sourceId: 'agency-pptx', version: 1, ai: 'example' },
+  // 2026-12-30 사용자 지시: 연습용 PDF 를 [파일 열기] → PDF 열기 창에서 HWPX 나 PPTX 로 실제로 바꿔 고쳐 본다(변환은 서버 엔진 — AI 없음)
+  { id: 'pdf-convert', title: 'PDF를 한글 문서·PPT로 바꾸기', description: '연습용 PDF를 한글 문서(HWPX)나 프레젠테이션(PPTX)으로 바꾸고, 바뀐 글과 표를 고쳐 봅니다.', sourceId: 'pdf-convert', version: 1, ai: 'none' },
   { id: 'admin-reference', title: '관리자 참고', description: '관리자 문서의 내용을 확인합니다.', sourceId: 'admin', version: 1, ai: 'none' },
   { id: 'guide', title: '직접 작성한 안내', description: '어느 위치에나 제목과 설명을 직접 작성해 넣습니다.', sourceId: null, version: 1, ai: 'none' },
   { id: 'custom', title: '직접 구성한 행동', description: '클릭·입력·글 선택·등록된 custom 동작을 단계별로 조합합니다.', sourceId: null, version: 1, ai: 'example' },
@@ -70,17 +73,19 @@ export const DEFAULT_TUTORIAL_DEFINITION = {
     { id: 'ai-work', title: 'AI로 보고서 만들기 — 조사·엑셀·검토', description: '주제 조사, 엑셀로 절 쓰기, 문서 교정, 내 skill로 결론 쓰기를 AI에게 맡기고 반영해 한/글 파일로 가져갑니다. 작업마다 [보내기]·[남은 n건 반영] 두 번이면 됩니다(약 5분).', sourceId: 'ai-advanced', enabled: true, modules: refs('ai-place', 'topic-research', 'excel-report', 'document-proofread', 'skill-conclusion', 'hangul-export', 'own-ai') },
     { id:'motion-themes', title:'AI 적용 방식과 반영 효과', description:'문단·제목·서식에 두 가지 적용 방식과 반영 효과를 체험합니다.', sourceId:'ai-advanced', enabled:true, modules:refs('motion-themes') },
     { id: 'ai-requests', title: 'AI 작업 맡기기', description: 'AI 요청, 제안 검토와 반영, 메모와 답글을 연습합니다.', sourceId: 'ai-requests', enabled: true, modules: refs('ai-review') },
-    // 2026-11-13: 연결 우선순위 — 내 PC의 구독 에이전트(Codex·Claude Code) 먼저, ChatGPT 웹(고급)·API 키(유료)는 선택
-    { id: 'ai-connect', title: 'AI 연결 — 내 PC의 Codex·Claude Code', description: '내 PC에서 쓰는 Codex·Claude Code를 연결해 요청을 바로 처리하게 합니다. 구독 요금제 그대로라 추가 비용이 없습니다. ChatGPT 웹(고급)과 API 키(유료)는 필요할 때만 고릅니다.', sourceId: 'ai-connect', enabled: true, modules: refs('ai-connections') },
+    // 2026-12-30 사용자 지시: Windows 앱을 혼자 쓰는 기준으로 다시 씀(web/tutorial-connect.js)
+    { id: 'ai-connect', title: 'AI 연결 — 내가 구독하는 AI 쓰기', description: 'ChatGPT·Claude·Google 가운데 구독하는 AI를 앱에 연결합니다. 설정 파일이나 명령어 없이 앱에서 누르기만 하면 됩니다(약 3분).', sourceId: 'ai-connect', enabled: true, modules: refs('ai-connections') },
     { id: 'ai-advanced', title: 'AI 활용 심화 — 시각화·표·보고서', description: '그림 만들기·그림 바꾸기·표 서식과 오탈자·문서 교정·결론 쓰기 5가지를 준비된 AI 답변으로 맡기고 반영해 봅니다.', sourceId: 'ai-advanced', enabled: true, modules: refs('image-create', 'image-replace', 'table-format', 'document-proofread', 'conclusion') },
     // 2026-12-15 사용자 지시: 빈 문서에 지시 하나 → 5쪽 예시 문서(개인용 앱 구성에서는 결과보고서 다음 — server/tutorial.js APP_TUTORIAL_COURSES)
     { id: 'example-doc', title: '예시 문서 작성', description: '빈 문서에 지시 하나를 보내 5쪽 예시 논문(표·그림·참고문헌)이 만들어지는 흐름을 봅니다 — 지시 입력 → 진행 → 예시 답변(약 1분).', sourceId: 'example-doc', enabled: true, modules: refs('example-doc') },
     { id: 'agency-skill', title: '기관 서식 기능', description: '누리집의 기관 문서를 기관 서식 skill 로 배우고, 그 서식으로 가상의 업무보고를 쓰는 흐름을 봅니다 — 학습 지시 → 학습 → 작성 지시 → 예시 답변(약 2분).', sourceId: 'agency-skill', enabled: true, modules: refs('agency-skill') },
     { id: 'agency-pptx', title: 'PPT 기관 서식 기능', description: '우리 기관의 발표자료를 기관 서식 skill 로 배우고, 그 서식으로 가상의 추진계획 12장을 만들어 반영해 봅니다(2~3분).', sourceId: 'agency-pptx', enabled: true, modules: refs('agency-pptx') },
+    { id: 'pdf-convert', title: 'PDF를 한글 문서·PPT로 바꾸기', description: 'PDF를 열어 고칠 수 있는 한글 문서(HWPX)나 프레젠테이션(PPTX)으로 바꾸고, 바뀐 글과 표를 고쳐 봅니다(약 2분).', sourceId: 'pdf-convert', enabled: true, modules: refs('pdf-convert') },
     // 한/글 편집 기능 소개는 AI 튜토리얼 뒤(부록)로 옮겼다(2026-11-12)
     { id: 'overview', title: '처음 쓰기 — 화면부터', description: '문서 열기와 편집, 메모, 저장을 둘러봅니다.', sourceId: 'overview', enabled: true, modules: refs('editor-basics') },
     { id: 'clipboard', title: '한글과 복사·붙여넣기', description: '한글과 복사·붙여넣기, 표와 그림 편집을 연습합니다.', sourceId: 'clipboard', enabled: true, modules: refs('clipboard-transfer', 'editing-commands') },
-    { id: 'admin', title: '관리자 참고', description: '관리자 앱, 계정과 문서함 관리를 알아봅니다.', sourceId: 'admin', enabled: true, modules: refs('admin-reference') },
+    // 2026-12-30 사용자 지시: 기본 구성(앱·서버)의 메뉴에서 뺐다 — 관리자가 [튜토리얼 구성]에서 켤 수 있게 목록에만 둔다
+    { id: 'admin', title: '관리자 참고', description: '관리자 앱, 계정과 문서함 관리를 알아봅니다.', sourceId: 'admin', enabled: false, modules: refs('admin-reference') },
   ],
 };
 

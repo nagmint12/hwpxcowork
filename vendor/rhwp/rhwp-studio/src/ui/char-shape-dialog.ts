@@ -1,3 +1,4 @@
+import { fontIdsOf } from '../core/font-ids.ts';
 import { compareFontNames } from '../core/font-name-order.ts';
 /**
  * 글자 모양 대화상자 (CharShapeDialog)
@@ -39,16 +40,17 @@ const LANG_NAMES = [i18nText('dialog.charShape.label'), i18nText('dialog.charSha
 
 /**
  * [hwpx-cowork] 2026-12-02 글자 모양 창의 글꼴 이름을 엔진이 받는 글꼴 ID 로 바꾼다(창 결과를 쓰는 곳 공용 — 글자 모양·스타일 편집).
- * fontName(7개 언어 같은 글꼴) → fontId, fontNames(언어마다 다른 글꼴, 7칸) → 언어별 fontIds(도구 막대와 같은 길).
+ * fontName(7개 언어 같은 글꼴)·fontNames(언어마다 다른 글꼴, 7칸) → 언어별 fontIds(도구 막대와 같은 길).
+ * [hwpx-cowork] 2026-12-30 글꼴 번호는 언어마다 제 목록의 번호라 같은 글꼴도 일곱 번호를 따로 구한다(`fontIdsOf`).
  * 종전에는 언어를 골라 바꿔도 fontName 하나로 7개 언어가 모두 바뀌었다(감사 format-page-review.md D4).
  */
 export function resolveCharDialogFonts(
-  wasm: { findOrCreateFontId(name: string): number; findOrCreateFontIdForLang(lang: number, name: string): number },
+  wasm: { findOrCreateFontIdForLang(lang: number, name: string): number },
   mods: Partial<CharProperties>,
 ): void {
   if (mods.fontName) {
-    const fontId = wasm.findOrCreateFontId(mods.fontName);
-    if (fontId >= 0) mods.fontId = fontId;
+    const ids = fontIdsOf(wasm, mods.fontName);
+    if (ids) mods.fontIds = ids;
     delete mods.fontName;
   }
   const bag = mods as { fontNames?: string[] };

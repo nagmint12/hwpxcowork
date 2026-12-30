@@ -68,8 +68,32 @@ export function sortDocs(docs, sort = DEFAULT_SORT) {
   return [...(docs || [])].sort((a, b) => sign * cmp(a, b) || byName(a.title, b.title) || String(a.id).localeCompare(String(b.id)));
 }
 
-/** 폴더 차례: 이름 역순일 때만 거꾸로(그 밖에는 이름순 — 폴더는 늘 문서 위) */
-export const sortFolders = (folders, sort = DEFAULT_SORT) => (sort === 'name-desc' ? [...folders].reverse() : folders);
+/** 폴더 id → 그 폴더(하위 폴더까지) 안 문서의 가장 나중 수정 시각(글 그대로). 보이는 문서만으로 세고, 문서가 없는 폴더는 담지 않는다 */
+export function folderTimes(lib) {
+  const byId = new Map((lib?.folders || []).map((f) => [f.id, f])); const out = new Map();
+  for (const d of lib?.docs || []) {
+    const ms = timeOf(d.updatedAt); if (!ms) continue;
+    const seen = new Set();
+    for (let id = d.folderId; id && byId.has(id) && !seen.has(id); id = byId.get(id).parentId) {
+      seen.add(id);
+      if (timeOf(out.get(id)) < ms) out.set(id, d.updatedAt);
+    }
+  }
+  return out;
+}
+
+/**
+ * 폴더 차례(새 배열, 폴더는 늘 문서 위 — 폴더끼리만 정렬한다. 2026-12-30 사용자 지시: 날짜로 골라도 이름순이던 것).
+ * folders 는 이름순(foldersAt), times 는 folderTimes. 시각이 같으면 이름순, 시각이 없는 폴더(빈 폴더)는 방향과 관계없이 맨 뒤.
+ */
+export function sortFolders(folders, sort = DEFAULT_SORT, times = new Map()) {
+  const [field, dir] = String(sortOk(sort) ? sort : DEFAULT_SORT).split('-');
+  const list = [...(folders || [])];
+  if (field === 'name') return dir === 'desc' ? list.reverse() : list;
+  const at = (f) => timeOf(field === 'created' ? f.createdAt : times.get(f.id));
+  const sign = dir === 'desc' ? -1 : 1;
+  return list.sort((a, b) => { const x = at(a); const y = at(b); return !x || !y ? (x ? -1 : 0) + (y ? 1 : 0) : sign * (x - y); });
+}
 
 /** 표 머리를 누른 다음 열쇠: 같은 기준이면 방향만 바꾸고, 새 기준이면 이름은 오름·날짜는 최근 먼저 */
 export function nextSort(cur, field) {

@@ -1,5 +1,5 @@
 // 웹 편집기의 브라우저 안 서버(서비스 워커) 묶기. 원본 server/·engine/ 은 고치지 않는다: 브라우저에 없는 것만 묶을 때 바꿔 끼운다.
-// 바꿀 자리가 정확히 맞지 않으면 빌드를 멈춘다. 결과는 파일 둘 — personal-worker.js(서버)와 personal-worker-lib-<지문>.js(큰 라이브러리).
+// 바꿀 자리가 정확히 맞지 않으면 빌드를 멈춘다. 결과는 파일 셋 — personal-worker.js(서버) · personal-worker-lib-<지문>.js(큰 라이브러리) · personal-pdf-<지문>.js(PDF 변환 엔진).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +16,7 @@ const posix = p => p.split(path.sep).join('/');
 // 2026-12-21: Chrome 시크릿 창(디스크 대신 메모리 캐시)은 6.25MiB 넘는 항목을 담지 못해 서비스 워커 등록이 'Failed to access storage' 로 실패한다
 // (0.8.9 첫 빌드 6,609,102 B — 시크릿 창·Pages 워크플로의 글꼴 확인에서 앱이 열리지 않았다). 파일마다 6MiB 를 넘으면 빌드를 멈춘다.
 // 2026-12-23: AI 연결(MCP)을 넣으며 넘게 되어, 큰 라이브러리를 따로 묶어 importScripts 로 읽는다.
+// 2026-12-30: PDF 엔진의 글꼴 표·JPEG 2000 해독기로 또 넘어(7,126,568 B) PDF 엔진을 따로 묶는다 — 함수 하나로 싣고 처음 바꿀 때 켠다(browser/pdf-engine.js).
 const LIMIT = 6 * 1024 * 1024;
 const LIBS = { unpdf: 'unpdf', exceljs: 'exceljs/dist/exceljs.min.js', jszip: 'jszip' };
 
@@ -156,6 +157,35 @@ function adaptOffice(relative, contents) {
   return contents;
 }
 
+/** PDF 변환 엔진 → 함수 하나(self.hwpxPdfEngine). Node 모듈·그림 엔진은 부르는 쪽(browser/pdf-engine.js)이 준다 */
+const PDF_HOST = ['fs', 'crypto', 'zlib', 'path', 'os', 'url', 'module', 'child_process'];   // browser/pdf-engine.js 의 HOST 와 같게
+async function buildPdf(output, office) {
+  const temporary = path.join(path.dirname(output), 'personal-pdf.js');
+  await build({ ...common, inject: [], format: 'cjs', outfile: temporary,
+    stdin: { resolveDir: root, sourcefile: 'pdf-engine-entry.js', loader: 'js', contents: "export { pdfToHwpx } from './engine/pdf2/index.js';" + (office ? "\nexport { pdfToPptx } from './engine/pdf2/pptx.js';" : '') },
+    banner: { js: 'self.hwpxPdfEngine=function(require,Buffer,process){const module={exports:{}},exports=module.exports;' }, footer: { js: 'return module.exports};' },
+    plugins: [{ name: 'pdf-engine', setup(b) {
+      b.onResolve({ filter: /.*/ }, args => {
+        if (Object.hasOwn(LIBS, args.path)) return { path: args.path, namespace: 'library' };
+        if (args.path === 'onnxruntime-web') return { path: args.path, namespace: 'platform' };
+        if (args.path === 'cowork:resvg') return { path: args.path, external: true };
+        const spec = args.path.replace(/^node:/, '');
+        if (PDF_HOST.includes(spec)) return { path: spec, external: true };
+        if (args.path.startsWith('node:')) throw Error('PDF 엔진이 새 Node 모듈을 부릅니다 — browser/pdf-engine.js HOST 에 더하세요: ' + args.path);
+      });
+      b.onLoad({ filter: /.*/, namespace: 'library' }, args => ({ contents: `module.exports = self.hwpxWorkerLib[${JSON.stringify(args.path)}];`, loader: 'js' }));
+      b.onLoad({ filter: /.*/, namespace: 'platform' }, args => ({ contents: virtual[args.path], loader: 'js' }));
+      b.onLoad({ filter: /[\\/]browser[\\/]resvg\.js$/ }, () => ({ contents: "export { resvg } from 'cowork:resvg';", loader: 'js' }));
+      b.onLoad({ filter: /[\\/]engine[\\/].*\.js$/ }, args => {
+        const relative = posix(path.relative(root, args.path));
+        return { contents: adapt(relative, fs.readFileSync(args.path, 'utf8')).replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)), resolveDir: path.dirname(args.path), loader: 'js' };
+      });
+    } }] });
+  const name = 'personal-pdf-' + crypto.createHash('sha256').update(fs.readFileSync(temporary)).digest('hex').slice(0, 12) + '.js';
+  fs.renameSync(temporary, path.join(path.dirname(output), name));
+  return name;
+}
+
 export async function buildWorker(output, { office = null } = {}) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'), 'utf8')).version;
   // 1) 큰 라이브러리
@@ -167,8 +197,10 @@ export async function buildWorker(output, { office = null } = {}) {
     } }] });
   const libName = path.basename(output, '.js') + '-lib-' + crypto.createHash('sha256').update(fs.readFileSync(libFile)).digest('hex').slice(0, 12) + '.js';
   fs.renameSync(libFile, path.join(path.dirname(output), libName));
-  // 2) 서버
-  const result = await build({ ...common, entryPoints: [shim('service.js')], outfile: output, metafile: true, banner: { js: `importScripts('./${libName}'${office ? `,'./${office.script}'` : ''});` },
+  // 2) PDF 변환 엔진
+  const pdfName = await buildPdf(output, !!office);
+  // 3) 서버
+  const result = await build({ ...common, entryPoints: [shim('service.js')], outfile: output, metafile: true, banner: { js: `importScripts('./${libName}','./${pdfName}'${office ? `,'./${office.script}'` : ''});` },
     define: { ...common.define, APP_VERSION: JSON.stringify(version), WITH_OFFICE: String(!!office) },
     plugins: [{ name: 'personal-browser', setup(b) {
       b.onResolve({ filter: /^office:/ }, args => {
@@ -202,6 +234,7 @@ export async function buildWorker(output, { office = null } = {}) {
         if (args.path.endsWith('/ai-debug.js')) return { path: 'debug', namespace: 'platform' };
         if (args.path === './local.js' && args.importer.endsWith('library.js')) return { path: 'machine', namespace: 'platform' };
         if (!office && /[\\/]integrations[\\/]genoffice[\\/]pptx-[\w-]+\.mjs$/.test(args.path)) return { path: path.posix.basename(args.path), namespace: 'office' };
+        if (args.path === 'pdf:engine') return { path: shim('pdf-engine.js') };
         // 2026-12-18 user request: PDF → HWPX on Pages too — server/pdf-convert.js (worker threads + WASM fallback) is replaced by the in-place pdf2 engine
         if (args.path === './pdf-convert.js' && /[\\/]server[\\/]service\.js$/.test(args.importer)) return { path: shim('pdf-convert.js') };
       });
@@ -229,5 +262,5 @@ export async function buildWorker(output, { office = null } = {}) {
   // 이 저장소의 Pages 워크플로는 server·engine·web·studio 만 받는다 — 다른 폴더의 소스가 섞이면 그쪽 빌드가 깨진다
   const stray = Object.keys(result.metafile.inputs).map(posix).filter(f => !f.includes('node_modules/') && !/^[\w-]+:/.test(f) && !(office && /(?:^|\/)integrations\/genoffice\//.test(f)) && /^(?:\.\.\/)*(?:[\w.-]+\/)*(?:integrations|scripts|cli|agent|office-tabs)\//.test(posix(path.relative(root, path.resolve(f)))));
   if (stray.length) throw Error('서비스 워커에 다른 폴더의 소스가 섞였습니다: ' + stray.join(', '));
-  return { worker: size(output), library: size(path.join(path.dirname(output), libName)), libName };
+  return { worker: size(output), library: size(path.join(path.dirname(output), libName)), libName, pdf: size(path.join(path.dirname(output), pdfName)), pdfName };
 }

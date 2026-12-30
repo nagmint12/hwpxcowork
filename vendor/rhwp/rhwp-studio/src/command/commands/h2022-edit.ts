@@ -2,6 +2,7 @@
  * [hwpx-cowork] 한/글 2022 편집·입력 명령(2026-11-11) — 덧말 넣기, 글자 겹치기, 글자 바꾸기(대/소문자·전각/반각),
  * 날짜/시간 문자열·형식. 근거·남은 차이는 `research/hangul2022-features-20261111/impl/ledger_edit.md`.
  */
+import { toCaretOffsetBeforeObjects, toTextOffset } from '../../engine/caret-offset';
 import type { CommandDef, CommandServices } from '../types';
 import { showToast } from '@/ui/toast';
 import { insertTextAtPlace } from '@/engine/insert-target';
@@ -56,7 +57,7 @@ function insertDateCodeAtCaret(services: CommandServices, format = dateFormatSta
   cursor.clearSelection?.();
   const text = formatDate(new Date(), format);
   if (inCell) {
-    const at = findAtFromCaret(pos);
+    const at = findAtFromCaret(services.wasm, pos);
     const run = () => {
       const doc = rawDoc(services.wasm);
       if (!doc || !at.cellPath?.length) return null;
@@ -66,7 +67,7 @@ function insertDateCodeAtCaret(services: CommandServices, format = dateFormatSta
       services, label: 'insertDateCode', operationType: 'insertDateCode',
       operation: () => {
         const r = run();
-        return r?.ok ? { ...pos, charOffset: r.charOffset + r.length, codeGap: undefined } : pos;
+        return r?.ok ? { ...pos, charOffset: toCaretOffsetBeforeObjects(services.wasm, pos, r.charOffset + r.length), codeGap: undefined } : pos;
       },
       fallback: () => { run(); services.eventBus.emit('document-changed'); },
     });
@@ -75,10 +76,10 @@ function insertDateCodeAtCaret(services: CommandServices, format = dateFormatSta
   applyThroughRouter({
     services, label: 'insertDateCode', operationType: 'insertDateCode',
     operation: () => {
-      const r = insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text, format);
-      return r?.ok ? { ...pos, charOffset: r.charOffset + r.length, codeGap: undefined } : pos;
+      const r = insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, toTextOffset(services.wasm, pos), text, format);
+      return r?.ok ? { ...pos, charOffset: toCaretOffsetBeforeObjects(services.wasm, pos, r.charOffset + r.length), codeGap: undefined } : pos;
     },
-    fallback: () => { insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text, format); services.eventBus.emit('document-changed'); },
+    fallback: () => { insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, toTextOffset(services.wasm, pos), text, format); services.eventBus.emit('document-changed'); },
   });
 }
 

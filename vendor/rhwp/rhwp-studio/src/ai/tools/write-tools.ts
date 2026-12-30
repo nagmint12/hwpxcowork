@@ -9,6 +9,7 @@
  * `host.transaction` 한 번으로 적용한다 — undo 한 단계다. 적용 경로는 찾기/바꾸기 대화상자와 같다
  * (본문 `replaceText`, 표 칸은 칸 전용 삭제·삽입, #3865).
  */
+import { fontIdsOf } from '../../core/font-ids.ts';
 import type { AiToolCall, AiToolDef } from '../provider/types.ts';
 import { validateToolInput, type ToolSchema } from './schema-validate.ts';
 import { cleanDocumentText } from './untrusted.ts';
@@ -73,7 +74,7 @@ export interface DocumentWriter {
   applyParaFormatInCell(
     section: number, parentPara: number, controlIndex: number, cellIndex: number, cellPara: number, propsJson: string,
   ): string;
-  findOrCreateFontId(name: string): number;
+  findOrCreateFontIdForLang(lang: number, name: string): number;
   createTable(section: number, paragraph: number, offset: number, rows: number, columns: number): string;
   deleteParagraph(section: number, paragraph: number): string;
   deleteText(section: number, paragraph: number, offset: number, count: number): string;
@@ -1131,9 +1132,9 @@ function prepareFormatText(host: WriteHost, input: Record<string, unknown>): Wri
         if (format.charRatio !== undefined) props.ratios = Array(7).fill(format.charRatio);
         if (format.charSpacing !== undefined) props.spacings = Array(7).fill(format.charSpacing);
         if (format.fontName !== undefined) {
-          const fontId = target.findOrCreateFontId(format.fontName as string);
-          if (fontId < 0) throw new WriteRefused(`Font "${format.fontName}" could not be used.`);
-          props.fontId = fontId;
+          const fontIds = fontIdsOf(target, format.fontName as string); // [hwpx-cowork] 2026-12-30 번호는 언어마다 다르다
+          if (!fontIds) throw new WriteRefused(`Font "${format.fontName}" could not be used.`);
+          props.fontIds = fontIds;
         }
         const json = JSON.stringify(props);
         const cell = hit.cellContext;

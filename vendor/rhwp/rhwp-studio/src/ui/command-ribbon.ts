@@ -60,6 +60,9 @@ export function fitRibbonLabel(label: string, max = DYNAMIC_LABEL_LINE): string[
   return [first, rest.length > max ? rest.slice(0, max - 1).join('') + '…' : rest.join('')];
 }
 
+/** 두 번·세 번 누르기의 다음 누르기를 기다리는 시간(Windows 기본값) */
+const NEXT_CLICK_MS = 500;
+
 // [hwpx-cowork] 같은 메뉴 제목에서 리본과 전체 명령 목록을 각각 열 수 있다.
 export class CommandRibbon {
   private readonly bar = document.getElementById('icon-toolbar')!;
@@ -74,6 +77,9 @@ export class CommandRibbon {
   private returnTab = '';
   private contextTab = '';
   private restoreCollapsed = false;
+  /** [hwpx-cowork] 2026-12-30 문서를 누르고 있는가 · 마지막으로 뗀 때와 누른 자리(화면 y) */
+  private readonly pointer = { down: false, upAt: -Infinity, y: 0 };
+  private settleTimer = 0;
   private readonly tableTools: TableRibbonTools;
   private styleList: HTMLSelectElement | null = null;
   private hasReviewHost = false;
@@ -120,6 +126,7 @@ export class CommandRibbon {
     bus.on('history-jumped', () => { this.loadStyles(); this.scheduleRefresh(); });
     document.addEventListener(MODAL_DIALOG_CLOSED_EVENT, () => { this.loadStyles(); this.scheduleRefresh(); });
     this.viewport.addEventListener('pointerenter', () => this.refresh());
+    this.watchPointer();
     this.viewport.addEventListener('focusin', () => this.scheduleRefresh());
   }
 
@@ -476,28 +483,96 @@ export class CommandRibbon {
     });
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-30 접어 둔 도구 상자는 표 칸·그림을 고르면 펼쳐지고 벗어나면 접힌다. 누르고 끄는 사이에 그 높이만큼 글이
+   * 밀리면 다른 줄이 선택되므로, 문서를 누르고 있는지를 여기서 본다.
+   */
+  private watchPointer(): void {
+    const area = document.getElementById('scroll-container');
+    const up = (): void => {
+      if (!this.pointer.down) return;
+      this.pointer.down = false;
+      this.pointer.upAt = performance.now();
+      this.scheduleRefresh();
+    };
+    window.addEventListener('pointerdown', event => {
+      if (!(event.target instanceof Node) || !area?.contains(event.target)) return;
+      this.pointer.down = true;
+      this.pointer.y = event.clientY;
+    }, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    // 창 밖에서 떼면 뗀 알림이 오지 않는다.
+    window.addEventListener('pointermove', event => { if (!event.buttons) up(); }, true);
+    window.addEventListener('blur', up);
+  }
+
+  /** 도구 상자를 펼치거나 접는 일을 미뤄야 하는가 — 미뤘으면 때가 될 때 다시 부르게 해 둔다. */
+  private holdToolbox(reveal: boolean): boolean {
+    if (this.pointer.down) return true;
+    const left = this.pointer.upAt + NEXT_CLICK_MS - performance.now();
+    const area = document.getElementById('scroll-container');
+    if (left <= 0 || !area) return false;
+    // 방금 뗐다: 누른 글이 화면의 제자리에 남으면 바로 바꾼다. 펼친 도구 상자가 그 글을 덮거나(문서 창 맨 위) 접은 만큼
+    // 되감을 글이 없으면(문서 맨 위) 두 번 누르기가 다른 것을 누르게 되므로 다음 누르기를 기다린다.
+    const height = reveal ? this.measureToolbox() : this.bar.offsetHeight;
+    if (reveal ? this.pointer.y >= area.getBoundingClientRect().top + height : area.scrollTop >= height) return false;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => this.scheduleRefresh(), left);
+    return true;
+  }
+
+  private measureToolbox(): number {
+    const { dataset } = document.documentElement;
+    const shown = dataset.toolboxBasic;
+    dataset.toolboxBasic = 'shown';
+    const height = this.bar.offsetHeight;
+    dataset.toolboxBasic = shown;
+    return height;
+  }
+
+  /** 도구 상자의 높이가 바뀐 프레임에 스크롤을 맞추고, 펼친 도구 상자가 캐럿(개체면 누른 자리)을 덮었으면 드러낸다. */
+  private settleToolbox(objectSelected: boolean): void {
+    this.services.eventBus.emit('viewport-chrome-changed');
+    const area = document.getElementById('scroll-container');
+    if (!area) return;
+    const y = objectSelected ? this.pointer.y : this.services.getInputHandler()?.caretScreenTop();
+    const covered = area.getBoundingClientRect().top + 8 - (y ?? Infinity);
+    if (covered > 0 && covered <= this.bar.offsetHeight + 8) area.scrollTop -= covered;
+  }
+
   private refresh(): void {
     const ctx = this.services.getContext();
     const inTableCell = ctx.inTable && !this.services.getInputHandler()?.getCursorPosition().isTextBox;
     const context = ctx.inPictureObjectSelection ? 'picture'
       : inTableCell || ctx.inCellSelectionMode || ctx.inTableObjectSelection ? 'table' : '';
     if (this.contextTab !== context) {
+      const entering = !!context && this.tabs.has(context);
+      const reveal = entering && !this.returnTab && document.documentElement.dataset.toolboxBasic === 'hidden';
+      const collapse = !entering && !!this.returnTab && this.restoreCollapsed;
+      if ((reveal || collapse) && this.holdToolbox(reveal)) {
+        this.updateStates(ctx);
+        return;
+      }
+      clearTimeout(this.settleTimer);
       this.contextTab = context;
-      if (context && this.tabs.has(context)) {
+      if (entering) {
         if (!this.returnTab) {
           this.returnTab = this.active;
-          this.restoreCollapsed = document.documentElement.dataset.toolboxBasic === 'hidden';
-          if (this.restoreCollapsed) revealContextToolbox(true);
+          this.restoreCollapsed = reveal;
+          if (reveal) revealContextToolbox(true);
         }
         this.select(context);
+        if (reveal) this.settleToolbox(ctx.inPictureObjectSelection || ctx.inTableObjectSelection);
         return;
       }
       if (this.returnTab) {
         const previous = this.returnTab;
         this.returnTab = '';
-        if (this.restoreCollapsed) revealContextToolbox(false);
+        if (collapse) revealContextToolbox(false);
         this.restoreCollapsed = false;
         this.select(previous);
+        if (collapse) this.services.eventBus.emit('viewport-chrome-changed');
         return;
       }
     }

@@ -25,7 +25,7 @@ function fixture(body,cell=null){
     splitParagraphInCellByPath(_s,_p,path,offset){const cp=JSON.parse(path)[0].cellParaIndex;cell.splice(cp,1,cpSlice(cell[cp],0,offset),cpSlice(cell[cp],offset));},
     insertTextInCellByPath(_s,_p,path,offset,text){const cp=JSON.parse(path)[0].cellParaIndex;cell[cp]=cpSlice(cell[cp],0,offset)+text+cpSlice(cell[cp],offset);},
   };
-  const c=Object.create(CoworkController.prototype);c.geo={toPosition:p=>p};c.align={invalidate(){}};c.host={transaction(_label,fn){fn({deferPagination(){},doc:()=>doc});}};
+  const c=Object.create(CoworkController.prototype);c.geo={toPosition:p=>p,caretPosition:p=>p};c.align={invalidate(){}};c.host={transaction(_label,fn){fn({deferPagination(){},doc:()=>doc});}};
   return{events,commit:edits=>c.commit('test',edits,{},true,true)};
 }
 const text=(para,s,e,value,cell)=>({op:'text',cur:{sec:0,para,...(cell?{cell}:{})},s,e,text:value});

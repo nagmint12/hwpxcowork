@@ -52,8 +52,8 @@ export function exampleBase(dir, exampleId) {
 /**
  * [hwpx-cowork] 2026-12-15 사용자 지시('Pages 나 Windows 최초 설치 때 반영을 눌러 보기 직전 문서 2개'): 처음 넣을 예시와 차례.
  * config.examples.ids(배열)가 있으면 그것, 없으면 묶음 폴더의 seed.json {seed:[…]}, 그것도 없으면 폴더의 모든 예시(이름 차례).
- * 운영 묶음은 seed.json = '[튜토리얼] 예시 문서 작성'·'[튜토리얼] 기관서식기능'·'[예시] HWPX Cowork 소개 논문'(2026-12-21 사용자 지시 — 셋째) —
- * '[예시] 5페이지 논문작성'(paper-5p)은 묶음에 남지만 넣지 않는다.
+ * 배포하는 seed.json(2026-12-30) = '[튜토리얼] 예시 문서 작성'·'[튜토리얼] 기관서식기능'·'[예시] HWPX Cowork 소개 논문'·
+ * '[예시] 데이터로 읽는 대학과 AI (가상보고서)'·'[튜토리얼] PPT 기관서식기능'(office 가 켜진 앱만) — '[예시] 5페이지 논문작성'(paper-5p)은 묶음에 남지만 넣지 않는다.
  * 넣는 차례 = 표지 파일의 차례 — Pages 첫 방문에 여는 문서(/api/pages/example)는 그 첫 것.
  */
 export function seedIds(dir = EXAMPLES_DIR, config = null) {
@@ -65,6 +65,33 @@ export function seedIds(dir = EXAMPLES_DIR, config = null) {
   if (!pick) return all;
   const have = new Set(all);
   return [...new Set(pick.map(String))].filter((id) => have.has(id));
+}
+
+/**
+ * [hwpx-cowork] 2026-12-30 사용자 지시('hwpx 는 표준서식이 기본세팅이고 보고서서식이 추가된다'): seed.json 의 formats [{id, name, file}] = 표준서식과 나란히 기본으로 들어 있는 기관 서식.
+ * 새 저장소를 두지 않고 지금 있는 서식 보관함(server/chat.js importSkill)에 공용 기관 서식으로 한 번 넣는다 — 새 문서의 서식 고르기·문서의 서식 지정·관리 창에 보통 서식처럼 나온다.
+ * 새 문서의 기본은 표준서식 그대로다. config.examples.formats 가 참일 때만(설치 앱 server/config.js·웹판 — 중앙 서버는 넣지 않는다), 표지 formats 에 적어 지운 뒤에는 다시 넣지 않는다.
+ * 같은 이름의 기관 서식이 이미 보이면 넣지 않는다. file 은 이 폴더 안의 .skill(예시 묶음의 첨부를 함께 쓴다 — 파일을 두 벌 두지 않는다)
+ */
+export function seedFormats(dir = EXAMPLES_DIR) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(dir, 'seed.json'), 'utf8'));
+    return (Array.isArray(m?.formats) ? m.formats : []).filter((f) => f && /^[a-z0-9-]{1,40}$/.test(f.id) && typeof f.name === 'string' && /^[a-z0-9-]{1,40}\/attachments\/[A-Za-z0-9_-]{1,64}\.skill$/.test(f.file));
+  } catch { return []; }
+}
+async function addSeedFormats({ service, config, owner, dir, now, mark, out }) {
+  if (config.examples.formats !== true || !agencySkillOn() || !service.chat?.importSkill) return false;
+  let changed = false; out.formats = [];
+  for (const f of seedFormats(dir)) {
+    if (mark.formats?.[f.id]) continue;
+    try {
+      const had = service.chat.formatBundles(owner).find((k) => k.name === f.name);
+      const id = had?.id || (await service.chat.importSkill(owner, { name: `${f.name}.skill`, bytes: fs.readFileSync(path.join(dir, f.file)), scope: 'shared' })).id;
+      mark.formats = { ...(mark.formats || {}), [f.id]: { at: new Date(now).toISOString(), id } }; changed = true;
+      if (!had) out.formats.push({ id: f.id, skill: id, name: f.name });
+    } catch (e) { out.errors.push(`서식 「${f.name}」: ${e.message}`); }
+  }
+  return changed;
 }
 
 /** 묶음 폴더에 있는 예시 id(폴더 이름 차례) */
@@ -292,6 +319,7 @@ export async function seedExampleDocs({ service, config, dir = EXAMPLES_DIR, now
       out.errors.push(`${exampleId}: ${e.message}`);
     }
   }
+  if (kinds !== 'office' && await addSeedFormats({ service, config, owner, dir, now, mark, out })) changed = true;
   if (changed) {
     try { fs.mkdirSync(config.dataDir, { recursive: true }); writeFileAtomic(markFile, `${JSON.stringify(mark, null, 1)}\n`); }
     catch (e) { out.errors.push(`표지 파일을 쓰지 못했습니다: ${e.message}`); }

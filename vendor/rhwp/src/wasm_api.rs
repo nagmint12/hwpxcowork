@@ -2018,6 +2018,72 @@ impl HwpDocument {
         ) as u32)
     }
 
+    /// [hwpx-cowork] 2026-12-30 칸·글상자·캡션 문단(경로)의 논리 길이 — 본문 `getLogicalLength` 의 칸 판.
+    /// 캐럿·누른 자리·선택은 글자처럼 취급한 개체를 한 칸으로 세는 논리 자리이고, 글을 넣고 지우고 서식을 거는 함수는
+    /// 개체를 세지 않는 글자 번호를 받는다. 편집기가 이 넷으로 바꿔 넘긴다.
+    #[wasm_bindgen(js_name = getLogicalLengthInCellByPath)]
+    pub fn get_logical_length_in_cell_by_path(&self, section_idx: u32, parent_para_idx: u32, path_json: &str) -> Result<u32, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        let para = self.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
+        Ok(crate::document_core::helpers::logical_paragraph_length(para) as u32)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리 → 글자 번호(`logicalToTextOffset` 의 칸 판).
+    #[wasm_bindgen(js_name = logicalToTextOffsetInCellByPath)]
+    pub fn logical_to_text_offset_in_cell_by_path(&self, section_idx: u32, parent_para_idx: u32, path_json: &str, logical_offset: u32) -> Result<u32, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        let para = self.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
+        Ok(crate::document_core::helpers::logical_to_text_offset(para, logical_offset as usize).0 as u32)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 칸 문단의 글자 번호 → 논리 자리(`textToLogicalOffset` 의 칸 판).
+    #[wasm_bindgen(js_name = textToLogicalOffsetInCellByPath)]
+    pub fn text_to_logical_offset_in_cell_by_path(&self, section_idx: u32, parent_para_idx: u32, path_json: &str, text_offset: u32) -> Result<u32, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        let para = self.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
+        Ok(crate::document_core::helpers::text_to_logical_offset(para, text_offset as usize) as u32)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 내부 클립보드를 붙인다(`pasteInternalInCell…` 은 글자 번호를 받는다).
+    #[wasm_bindgen(js_name = pasteInternalLogicalInCellByPath)]
+    pub fn paste_internal_logical_in_cell_by_path(&mut self, section_idx: u32, parent_para_idx: u32, path_json: &str, logical_offset: u32) -> Result<String, JsValue> {
+        let (sec, para) = (section_idx as usize, parent_para_idx as usize);
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        let (offset, after) = crate::document_core::helpers::logical_to_text_offset(self.resolve_paragraph_by_path(sec, para, &path)?, logical_offset as usize);
+        if let &[(control, cell, cell_para)] = path.as_slice() {
+            self.core.resolve_cell_format_at(sec, para, control, cell);
+            return self.paste_internal_in_cell_at_caret_native(sec, para, control, cell, cell_para, offset, after).map_err(|e| e.into());
+        }
+        self.paste_internal_in_cell_by_path_at_caret_native(sec, para, &path, offset, after).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 HTML 을 붙인다(`pasteHtmlInCell…` 은 글자 번호를 받는다).
+    #[wasm_bindgen(js_name = pasteHtmlLogicalInCellByPath)]
+    pub fn paste_html_logical_in_cell_by_path(&mut self, section_idx: u32, parent_para_idx: u32, path_json: &str, logical_offset: u32, html: &str) -> Result<String, JsValue> {
+        let (sec, para) = (section_idx as usize, parent_para_idx as usize);
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        let (offset, after) = crate::document_core::helpers::logical_to_text_offset(self.resolve_paragraph_by_path(sec, para, &path)?, logical_offset as usize);
+        self.paste_html_in_cell_by_path_at_caret_native(sec, para, &path, offset, after, html).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 글을 넣는다(`insertTextLogical` 의 칸 판) — 개체 뒤 자리면 개체 뒤에.
+    #[wasm_bindgen(js_name = insertTextLogicalInCellByPath)]
+    pub fn insert_text_logical_in_cell_by_path(&mut self, section_idx: u32, parent_para_idx: u32, path_json: &str, logical_offset: u32, text: &str) -> Result<String, JsValue> {
+        let (sec, para) = (section_idx as usize, parent_para_idx as usize);
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        if let &[(control, cell, _)] = path.as_slice() {
+            self.core.resolve_cell_format_at(sec, para, control, cell); // 표 칸 범위 서식의 처음 방문(`insertTextInCell` 과 같다)
+        }
+        let target = self.resolve_paragraph_by_path(sec, para, &path)?;
+        let (offset, after_control) = crate::document_core::helpers::logical_to_text_offset(target, logical_offset as usize);
+        let edited = self.insert_text_in_cell_at_caret_by_path(sec, para, &path, offset, after_control, text)?;
+        Ok(if path.len() > 1 {
+            self.h2022_recalc_formulas_after_path_edit(sec, para, &path, true, edited)
+        } else {
+            edited
+        })
+    }
+
     /// 문단에서 텍스트를 삭제한다.
     ///
     /// 삭제 후 구역을 재구성하고 재페이지네이션한다.
@@ -6545,6 +6611,21 @@ impl HwpDocument {
             props_json,
         )
         .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글에 글자 서식을 건다(자리 = 글자 번호).
+    #[wasm_bindgen(js_name = applyCharFormatInFootnote)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_char_format_in_footnote(&mut self, section_idx: u32, para_idx: u32, control_idx: u32, start_para: u32, start_offset: u32, end_para: u32, end_offset: u32, props_json: &str) -> Result<String, JsValue> {
+        self.apply_char_format_in_footnote_native(section_idx as usize, para_idx as usize, control_idx as usize, (start_para as usize, start_offset as usize), (end_para as usize, end_offset as usize), props_json)
+            .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-30 각주·미주 안 글자의 속성(자리 = 글자 번호).
+    #[wasm_bindgen(js_name = getCharPropertiesInFootnote)]
+    pub fn get_char_properties_in_footnote(&self, section_idx: u32, para_idx: u32, control_idx: u32, fn_para_idx: u32, char_offset: u32) -> Result<String, JsValue> {
+        self.get_char_properties_in_footnote_native(section_idx as usize, para_idx as usize, control_idx as usize, fn_para_idx as usize, char_offset as usize)
+            .map_err(|e| e.into())
     }
 
     /// 본문 인라인 각주 마커 히트테스트

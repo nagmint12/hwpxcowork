@@ -1,17 +1,18 @@
 // [hwpx-cowork] GenOffice 앱(Slides·PDF·Sheets·Markdown·HTML)의 메인 프로세스 코드를 Node 서버용으로 묶는다(GenOffice 코드는 고치지 않음, 2026-11-30).
-//   runtime\node.exe integrations/genoffice/electron-host/build.mjs [slides] [pdf] [sheets] [markdown] [html] [blank] [fonts] [pivot] [pptx-transfer] [slide-render] [--out <폴더>]
+//   runtime\node.exe integrations/genoffice/electron-host/build.mjs [slides] [pdf] [sheets] [markdown] [html] [blank] [fonts] [pivot] [pptx-transfer] [slide-render] [cli] [--out <폴더>]
 // --out <폴더>: 결과를 그 폴더에(시험용 — 운영 하위 프로세스가 읽는 dist/ 를 건드리지 않는다. 시험 서버는 HWPX_GENOFFICE_HOST_DIST=<폴더>)
 // GenOffice 원본은 고치지 않는다 — 빌드할 때만 덧대는 고침은 ../patches.mjs 한 곳(2026-12-02 PC 글꼴 찾기)
 // 'electron' 은 electron.cjs(대역)로, electron-vite 의 '?asset' 은 실제 파일 경로 글로 바꾼다. 결과 dist/<앱>-main.cjs(생성물 — 손으로 고치지 않음)
 import { createRequire } from 'node:module';
-import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { assertApplied, esbuildPatchPlugin } from '../patches.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertApplied, esbuildPatchPlugin, PATCHES } from '../patches.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..', '..');
-const GO = path.join(ROOT, 'vendor', 'genoffice');
+// 작업용 나무의 vendor 는 접합일 수 있다 — 고침 표(../patches.mjs)는 파일의 실제 경로로 견준다
+const GO = realpathSync(path.join(ROOT, 'vendor', 'genoffice'));
 const require = createRequire(path.join(GO, 'package.json'));
 const esbuild = require('esbuild');
 
@@ -39,8 +40,12 @@ const TRANSFER = 'pptx-transfer';
 // 'slide-render' = PPT 쪽 그림 미리보기(read(view='preview')) — 슬라이드 앱의 배치(buildRenderSlide)와 PDF 내보내기의 SVG 길(renderSlideToSvg)을
 // 브라우저 없이(../slide-render-entry.mjs, 2026-12-16). 결과 dist/slide-render.cjs — 서버 작업자 스레드(server/pptx-preview.js)가 읽는다
 const SLIDE_RENDER = 'slide-render';
-const bad = args.filter((a) => !APPS[a] && ![BLANK, FONTS, PIVOT, TRANSFER, SLIDE_RENDER].includes(a));
-if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), BLANK, FONTS, PIVOT, TRANSFER, SLIDE_RENDER].join(' ')} --out <폴더>)`); process.exit(1); }
+// 'cli' = GenOffice CLI 묶음(genoffice.cjs — 서버의 office AI 도구가 부르는 'genoffice mcp')에 PPT 고침(packages/pptx-*)을 넣어 다시 짓는다(2026-12-30).
+// GenOffice 의 packages/cli/build.mjs 가 만든 것과 같은 설정이라 다른 것은 고침뿐이다. 자리도 그 자리(vendor/genoffice/packages/cli/dist — git 이 따르지 않는 생성물)
+const CLI = 'cli';
+const EXTRA = [BLANK, FONTS, PIVOT, TRANSFER, SLIDE_RENDER, CLI];
+const bad = args.filter((a) => !APPS[a] && !EXTRA.includes(a));
+if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), ...EXTRA].join(' ')} --out <폴더>)`); process.exit(1); }
 const all = !args.length;
 const want = all ? Object.keys(APPS) : args.filter((a) => APPS[a]);
 
@@ -63,6 +68,8 @@ const assetPlugin = {
   },
 };
 
+// PPT 엔진의 고침(2026-12-30) — 편집 화면·CLI 묶음에 모두 들어가야 한다
+const PPTX_FIXES = PATCHES.filter((p) => /^packages\/pptx-(?:engine|ops|render)\//.test(p.file)).map((p) => p.id);
 mkdirSync(DIST, { recursive: true });
 // 셸 채널 'ai:get-settings' 의 기본값 = GenOffice 자체 defaultAiSettings()(host-process.cjs 가 클라우드 도구를 끄고 돌려준다)
 if (want.length) {
@@ -97,7 +104,7 @@ for (const name of want) {
     loader: { '.node': 'file', '.wasm': 'file', '.ttf': 'file', '.woff2': 'file', '.png': 'file' },
   });
   if (r.errors.length) process.exit(1);
-  if (name === 'slides') assertApplied(applied, ['slides-system-family-index', 'slides-text-styles-main', 'overlay:apps/slides/src/main/hwpx-text-styles.ts']);
+  if (name === 'slides') assertApplied(applied, ['slides-system-family-index', 'slides-text-styles-main', 'overlay:apps/slides/src/main/hwpx-text-styles.ts', ...PPTX_FIXES]);
   writeFileSync(path.join(DIST, `${name}-main.json`), JSON.stringify({ entry: APPS[name].entry, builtAt: new Date().toISOString(), ms: Date.now() - t0, patches: [...applied] }, null, 1));
   console.log(`[electron-host] ${name} → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
 }
@@ -150,6 +157,39 @@ if (all || args.includes(FONTS)) {
   console.log(`[electron-host] fonts → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
 }
 
+// GenOffice CLI(MCP stdio) — 설정은 GenOffice packages/cli/build.mjs bundle() 그대로이고 고침 표만 더한다(고침 없이 지으면 그 도구가 만든 파일과 바이트까지 같다 — 2026-12-30 확인).
+// 넣는 고침은 PPT 엔진 것만(packages/pptx-*) — Docs 화면의 글꼴 고침 같은 것은 CLI 의 Word 결과를 바꾸므로 넣지 않는다
+if (all || args.includes(CLI)) {
+  const cliDir = realpathSync(path.join(GO, 'packages', 'cli')), dist = path.join(cliDir, 'dist');
+  const linked = outAt < 0 && (existsSync(dist) ? realpathSync(dist) : dist) !== path.join(realpathSync(ROOT), 'vendor', 'genoffice', 'packages', 'cli', 'dist');
+  if (linked && !all) { console.error('vendor/genoffice 가 다른 폴더를 가리킵니다 — 그 폴더의 CLI 를 덮어쓰지 않게 --out 을 주세요'); process.exit(1); }
+  if (linked) console.log('[electron-host] cli 는 짓지 않음 — vendor/genoffice 가 다른 폴더를 가리킨다(--out 을 주면 짓는다)');
+  else {
+    const out = path.join(outAt >= 0 ? DIST : dist, 'genoffice.cjs');
+    const t0 = Date.now(); const applied = new Set();
+    const { cliVersionBanner, findElectronRequires, resolveCliVersion } = await import(pathToFileURL(path.join(cliDir, 'build.mjs')).href);
+    const version = resolveCliVersion(process.env, JSON.parse(readFileSync(path.join(cliDir, 'package.json'), 'utf8')).version);
+    const r = await esbuild.build({
+      absWorkingDir: cliDir, entryPoints: [path.join(cliDir, 'src', 'cli.ts')], outfile: out,
+      bundle: true, platform: 'node', target: 'node22', format: 'cjs', logLevel: 'error',
+      define: { 'import.meta.url': '__cliImportMetaUrl', __GENOFFICE_VERSION__: JSON.stringify(version) },
+      banner: { js: ["const __cliImportMetaUrl = require('node:url').pathToFileURL(__filename).href;", cliVersionBanner(version)].join('\n') },
+      jsx: 'automatic', external: ['electron', 'jsdom', 'mermaid', '@rhwp/core'],
+      loader: { '.css': 'empty', '.ttf': 'empty', '.woff': 'empty', '.woff2': 'empty', '.svg': 'empty', '.png': 'empty' },
+      plugins: [{ name: 'raw-text', setup(b) {
+        b.onResolve({ filter: /\?raw$/ }, (a) => ({ path: path.resolve(a.resolveDir, a.path.replace(/\?raw$/, '')), namespace: 'raw-text' }));
+        b.onLoad({ filter: /.*/, namespace: 'raw-text' }, (a) => ({ contents: readFileSync(a.path, 'utf8'), loader: 'text' }));
+      } }, esbuildPatchPlugin(GO, applied, (p) => PPTX_FIXES.includes(p.id))],
+    });
+    if (r.errors.length) process.exit(1);
+    const electron = findElectronRequires(readFileSync(out, 'utf8'));
+    if (electron.length) { console.error(`CLI 묶음이 electron 을 부릅니다: ${electron.join(', ')}`); process.exit(1); }
+    assertApplied(applied, PPTX_FIXES);
+    writeFileSync(path.join(path.dirname(out), 'genoffice.json'), JSON.stringify({ entry: 'packages/cli/src/cli.ts', version, builtAt: new Date().toISOString(), ms: Date.now() - t0, patches: [...applied] }, null, 1));
+    console.log(`[electron-host] cli → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
+  }
+}
+
 // 피벗 정의 읽기: GenOffice 가 피벗 새로 고침에 쓰는 해석기(xlsx-pivot.ts parsePivotDefinition — 필드·축·값 집계·보기 방식·필터·그룹,
 // 다시 계산할 수 없는 설정은 unsupported 이유로)와 값 머리글 기본 이름. 피벗 고치기(../xlsx-pivot.mjs)가 읽는다 — GenOffice CLI 의
 // 피벗 편집(refresh_pivot·delete_visual)은 편집기 안에서만 되므로 지우고 add_pivot 으로 다시 만든다. 모델 호출·네트워크 없음
@@ -184,7 +224,7 @@ if (all || args.includes(TRANSFER)) {
     },
     bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: out,
     // [2026-12-16] 장 옮기기의 그림 종류(patches.mjs pptx-transfer-default-ct-order)가 이 묶음에도 들어가게
-    plugins: [esbuildPatchPlugin(realpathSync(GO), new Set())],   // 작업 나무의 vendor 가 이은 폴더여도 같은 파일로(slide-render 와 같게)
+    plugins: [esbuildPatchPlugin(GO, new Set())],   // 작업 나무의 vendor 가 이은 폴더여도 같은 파일로(slide-render 와 같게)
     logLevel: 'warning', sourcemap: false, legalComments: 'none',
   });
   console.log(`[electron-host] pptx-transfer → ${path.relative(ROOT, out)}`);
@@ -201,14 +241,14 @@ if (all || args.includes(SLIDE_RENDER)) {
     nodePaths: [path.join(GO, 'node_modules')],
     alias: { electron: path.join(HERE, 'electron.cjs') },
     // 작업용 사본 나무(vendor 가 접합)에서도 고침이 들도록 GenOffice 실제 경로로 견준다
-    plugins: [assetPlugin, esbuildPatchPlugin(realpathSync(GO), applied)],
+    plugins: [assetPlugin, esbuildPatchPlugin(GO, applied)],
     define: { 'import.meta.url': '__hwpxImportMetaUrl', 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'import.meta.env.MODE': '"production"' },
     banner: { js: "const __hwpxImportMetaUrl = require('node:url').pathToFileURL(__filename).href;" },
     logLevel: 'warning', sourcemap: false, legalComments: 'none',
     loader: { '.node': 'file', '.wasm': 'file', '.ttf': 'file', '.woff2': 'file', '.png': 'file' },
   });
   if (r.errors.length) process.exit(1);
-  assertApplied(applied, ['slides-system-family-index']);
+  assertApplied(applied, ['slides-system-family-index', 'pptx-pie-legend-size']);
   writeFileSync(path.join(DIST, 'slide-render.json'), JSON.stringify({ entry: 'integrations/genoffice/slide-render-entry.mjs', builtAt: new Date().toISOString(), ms: Date.now() - t0, patches: [...applied] }, null, 1));
   console.log(`[electron-host] slide-render → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
 }

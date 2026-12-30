@@ -251,7 +251,11 @@ export function patchedStudioSource(studioSrc, file, patches = patchesForStudio(
 /** 실제 빌드(scripts/build-studio.mjs)와 같은 패치 선택 — 0.9.0 원본이면 0.9 덮어쓰기(rhwp090-patches.mjs)를 얹는다.
  * [hwpx-cowork] 2026-11-10: 시험이 기본값(0.8.7 PATCHES)으로 0.9.0 원본을 묶어 실제 번들과 다른 글을 시험하던 것을 막는다. */
 export function patchesForStudio(studioSrc, base = PATCHES) {
-  return studioSourceVersion(studioSrc) === '0.9.0' ? adaptRhwp090Patches(base) : base;
+  if (studioSourceVersion(studioSrc) !== '0.9.0') return base;
+  const patches = adaptRhwp090Patches(base);
+  // [hwpx-cowork] 2026-12-30 캐럿 자리 → 글자 번호를 원본이 직접 바꾸는 판에는 같은 일을 하던 덧대기를 뺀다(두 번 바꾸면 어긋난다)
+  return fs.existsSync(path.join(studioSrc, 'src/engine/caret-offset.ts'))
+    ? patches.filter(p => p.id !== 'rhwp090-body-range-format-text-offsets') : patches;
 }
 
 /** 스냅샷에 패치 기준 글이 그대로 있는지 확인(파일은 바꾸지 않음).

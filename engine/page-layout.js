@@ -1580,14 +1580,16 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       if (!t) throw fail('NO_TABLE', `본보기 표가 원본에 없습니다: ${want}(원본의 표 문단 주소 's0/p13' 또는 표 열쇠 's0/p13#t0') — ${src.tables().length ? `원본의 표: ${someOf(src.tables().map((x) => x.key))}` : '원본에 표가 없습니다'}`);
       const before = doc.sections[si].bodyParas.length;
       // [hwpx-cowork] 2026-12-10 단위 줄·주석·병합도(§39.1 — 보통 표 넣기 server/service.js 와 같은 차례: 단위 줄 → 표 → 병합·고치기 → 주석, 넣은 표라 변경 추적 없이)
-      const unitAt = op.unit ? (insertUnitParagraph(doc, si, pi, op.unit), rebuild(doc), 1) : 0;
+      const putBlanks = (at, list) => { list.forEach((b, k) => { const id = b.style ? styleDefinitions(doc).find((s) => s.name === b.style && s.type === 'PARA')?.id : null; doc.insertParagraphAfter(si, at + k, '', { format: { ...(b.format || {}), ...(id != null ? { styleId: String(id) } : {}) }, skipSpacerModel: true }); }); if (list.length) rebuild(doc); return list.length; };
+      const leadAt = putBlanks(pi, op.page_break_before ? [] : op.blanks?.before || []);
+      const unitAt = leadAt + (op.unit ? (insertUnitParagraph(doc, si, pi + leadAt, op.unit), rebuild(doc), 1) : 0);
       // [hwpx-cowork] 2026-12-13 사례 e4-cx-1(사용자 규칙 'AI 실수는 엔진·지시 문제 — 서버가 받아 맞춘다'): AI 병합끼리 겹치면 합이 직사각형일 때 하나로(planMerges),
       // 본보기 표에서 따라온 합친 칸이 AI 병합과 겹치면 본보기 것을 빼고 AI 것을 따른다(같은 문서 표의 like 와 같은 규칙 — AI merges 가 본보기 병합을 대신한다).
       // 바꾼 것은 이 op 의 이름표 끝에 한 줄씩(영수증 structure.labels). 합이 직사각형이 아닌 겹침만 TABLE_RANGE
       const planned = op.merges?.length ? planMerges(op.merges) : null;
       if (planned?.conflict) throw fail('TABLE_RANGE', `merges: ${planned.conflict.text}`);
       const likeInfo = {};
-      const key = insertTableLikeExternal(doc, si, pi + unitAt, src, t.key, op.rows, { headerRows: op.header_rows ?? 1, caption: op.caption || '', avoidMerges: planned?.merges || [], info: likeInfo });
+      const key = insertTableLikeExternal(doc, si, pi + unitAt, src, t.key, op.rows, { headerRows: op.header_rows ?? 1, caption: op.caption || '', avoidMerges: planned?.merges || [], info: likeInfo, totalRow: op.total_row ?? null });
       const mergeOps = (planned?.merges || []).map((m) => { const [row_from, col_from, row_to, col_to] = m.match(/\d+/g).map(Number); return { op: 'merge', range: { row_from, row_to, col_from, col_to } }; });
       const widened = mergeOps.length ? (doc.editTable(key, mergeOps).labels || []).filter((l) => /^합칠 범위 .* 로 넓힘/.test(l)) : [];
       const mergeNotes = [...(planned?.notes || []), ...(likeInfo.dropped?.length ? [`예시 표의 합친 칸 ${likeInfo.dropped.length}개(${someOf(likeInfo.dropped, 4)})는 merges 와 겹쳐 merges 를 따름`] : []), ...widened];
@@ -1597,6 +1599,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       rebuild(doc);
       // [hwpx-cowork] 2026-12-11 page_break_before = 넣은 첫 문단(단위 줄 또는 표 문단) 앞 쪽 나눔 — 보통 표 op 와 같게
       if (op.page_break_before) { setParagraphPageBreak(doc.sections[si], pi + 1); rebuild(doc); }
+      putBlanks(pi + doc.sections[si].bodyParas.length - before, op.blanks?.after || []);
       const count = doc.sections[si].bodyParas.length - before;
       move((s, i) => (s === si && i > pi ? [s, i + count] : [s, i]));
       placed(op, si, pi + 1, pi + count);

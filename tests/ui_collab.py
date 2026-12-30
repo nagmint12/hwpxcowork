@@ -1606,9 +1606,8 @@ def main():
             pb.evaluate("() => window.dispatchEvent(new Event('focus'))")
             wait_until(lambda: newrow.count() == 1, timeout=10, msg='창으로 돌아옴 → 목록 다시 읽음')
             ok(True, '창으로 돌아오면(focus) 목록을 다시 읽어 새 문서가 보임(보이는 동안은 30초마다)')
-            inf11 = rest(f'/api/docs/{did}')
-            dv = pb.locator('.listpage tr.doc', has_text='협업시험').locator('.doc-ver').inner_text().strip()
-            ok(dv == f"v{inf11['milestone']['v']}" and inf11['version'] != inf11['milestone']['v'], f"문서 목록의 버전 = 사람용 {dv}(기록 번호 {inf11['version']} 아님)")
+            heads = [h.strip() for h in pb.locator('.listpage .libtable thead th .th-full').all_inner_texts()]
+            ok(heads == ['마지막 수정', '제안(대기/적용)', 'AI 작업 대기'] and pb.locator('.listpage .doc-ver').count() == 0, f'문서 목록의 열 = 문서 · {" · ".join(heads)}(버전 열 없음 — 2026-12-30 사용자 지시)')
             shot(pb, '20_doclist')
 
             v031_jobs(pa, pb, tmp)

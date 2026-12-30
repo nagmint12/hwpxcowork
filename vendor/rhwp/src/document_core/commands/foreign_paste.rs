@@ -232,12 +232,9 @@ impl crate::document_core::DocumentCore {
         path: &[(usize, usize, usize)], char_offset: usize, data: &[u8],
     ) -> Result<String, HwpError> {
         let target = self.resolve_control_para(section_idx, para_idx, path)?;
-        // [hwpx-cowork] 2026-12-15 본문 캐럿은 논리 위치(글자처럼 취급한 개체 = 한 칸) — 글자 수로 재면 개체가 든 문단 끝에서 거절했다
-        let limit = if path.is_empty() {
-            crate::document_core::helpers::logical_paragraph_length(target)
-        } else {
-            target.text.chars().count()
-        };
+        // [hwpx-cowork] 캐럿은 논리 위치(글자처럼 취급한 개체 = 한 칸)다 — 글자 수로 재면 개체가 든 문단 끝에서 거절했다
+        // (2026-12-15 본문, 2026-12-30 칸·글상자·캡션도).
+        let limit = crate::document_core::helpers::logical_paragraph_length(target);
         if char_offset > limit {
             crate::model::code_gaps::set_pending_paste_gap(None);
             return Err(HwpError::RenderError("붙여넣기 글자 위치 범위 초과".to_string()));
@@ -338,7 +335,12 @@ impl crate::document_core::DocumentCore {
         let result = if path.is_empty() {
             self.paste_internal_native(section_idx, para_idx, char_offset)
         } else {
-            self.paste_internal_in_cell_by_path_native(section_idx, para_idx, path, char_offset)
+            // [hwpx-cowork] 2026-12-30 칸도 본문처럼 논리 자리를 받는다. 돌려주는 charOffset 은 글자 번호다(편집기가 캐럿 자리로 바꾼다).
+            self.resolve_control_para(section_idx, para_idx, path)
+                .map(|p| crate::document_core::helpers::logical_to_text_offset(p, char_offset))
+                .and_then(|(offset, after)| {
+                    self.paste_internal_in_cell_by_path_at_caret_native(section_idx, para_idx, path, offset, after)
+                })
         };
         self.clipboard = previous;
         result

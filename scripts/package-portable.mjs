@@ -24,7 +24,7 @@ import { removeFile } from '../server/fs-safe.js';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionBundle } from './rhwp-original-font-policy.mjs';
 import { isGenofficeFont } from './font-distribution-policy.mjs';
-import { inspectPublicBytes, publicOnboardingText } from './public-export-safety.mjs';
+import { inspectPublicBytes, publicOnboardingText, findPrivateTerm } from './public-export-safety.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoots = new Map();
@@ -425,9 +425,15 @@ function checkExampleBundles(stage) {
     // 2026-12-15 '[튜토리얼] 기관서식기능'(기관 서식이 켜진 앱에만 넣는다)과 튜토리얼 「기관 서식 기능」
     'server/examples/tutorial-agency-skill/example.json', 'server/examples/tutorial-agency-skill/base.hwpx', 'tutorial/기관 서식 기능.hwpx', 'tutorial/agency-skill-answers.json',
     'tutorial/agency-skill/[0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx',
+    // 2026-12-30 튜토리얼 「PDF를 한글 문서·PPT로 바꾸기」의 첫 화면과 연습용 PDF
+    'tutorial/PDF 변환 연습.hwpx', 'tutorial/데이터로 읽는 대학과 AI(가상보고서).pdf',
     // 2026-12-21 '[예시] HWPX Cowork 소개 논문'(튜토리얼 과정 없음 — 묶음만, 만드는 예시 답 scripts/example-sources/ 는 싣지 않는다)
     'server/examples/example-cowork-paper/example.json', 'server/examples/example-cowork-paper/base.hwpx',
-    // 2026-12-15 처음 넣는 예시 목록(seed.json — 빠지면 예시 셋을 모두 넣는다)
+    // 2026-12-30 '[예시] 데이터로 읽는 대학과 AI (가상보고서)'(기관 서식 묶음을 붙인 요청 — 첨부 a1 이 없으면 반영되지 않는다)
+    'server/examples/example-data-ai-report/example.json', 'server/examples/example-data-ai-report/base.hwpx', 'server/examples/example-data-ai-report/attachments/a1.skill', 'server/examples/example-data-ai-report/attachments/a2.png',
+    // 2026-12-29 '[튜토리얼] PPT 기관서식기능'(PowerPoint 문서 — office 가 켜진 앱에만 넣는다)
+    'server/examples/tutorial-agency-pptx/example.json', 'server/examples/tutorial-agency-pptx/base.pptx', 'server/examples/tutorial-agency-pptx/attachments/a1.skill', 'server/examples/tutorial-agency-pptx/attachments/a2.pptx', 'server/examples/tutorial-agency-pptx/preview/p1.pptx',
+    // 2026-12-15 처음 넣는 예시 목록(seed.json — 빠지면 폴더의 예시를 모두 넣는다)
     'server/examples/seed.json'];
   // 2026-12-15 tutorial/ 는 묶음 나무(stage)가 아니라 personalOnboardingEntries 가 원본에서 app/tutorial/ 로 따로 싣는다 — 원본에 있는지 본다
   // (stage 에서 찾으면 0.8.3 첫 앱 빌드처럼 늘 '빠졌습니다'로 멈춘다)
@@ -512,7 +518,8 @@ async function auditPrivateBytes(where, bytes, depth = 0) {
   // 우리 LICENSE·NOTICE 의 저작권자 줄(공개 계정 이름)도 같은 뜻으로 그 두 파일에서만 뺀다
   let text = bytes.toString('utf8').replace(PUBLIC_PROJECT_URL, '');
   if (depth === 0 && /^NOTICES\/hwpx-cowork-(LICENSE|NOTICE)\.txt$/.test(where)) text = text.replace(/(?<![A-Za-z0-9])nagmint12(?![A-Za-z0-9])/g, '');
-  for (const [label, re] of PRIVATE_TERMS) if (re.test(text)) throw new Error(`배포물에 ${label} 흔적이 있습니다: ${where} (${re.exec(text)[0]})`);
+  const found = findPrivateTerm(text, PRIVATE_TERMS);   // 짧은 영문 약자가 부호화된 자료(engine/pdf2/otfshapes.js 의 글꼴 모양 표)에 우연히 나온 것은 거른다
+  if (found) throw new Error(`배포물에 ${found.label} 흔적이 있습니다: ${where} (${found.word})`);
 }
 async function auditPrivate(entries) {
   for (const e of entries) await auditPrivateBytes(e.path, e.data || fs.readFileSync(e.src));
@@ -826,6 +833,8 @@ async function main() {
     { path: 'NOTICES/onnxruntime-web-LICENSE.txt', src: path.join(root, 'vendor/paddleocr/onnxruntime-web-LICENSE.txt') },
     // 2026-12-28 PDF 변환의 한국어 cMap(Adobe, BSD 꼴 — engine/pdf2/cmaps.js): 서버를 한 파일로 묶을 때 주석이 걷혀 파일 머리의 고지를 따로 싣는다
     { path: 'NOTICES/adobe-korea1-cmap-LICENSE.txt', data: Buffer.from(`${fs.readFileSync(path.join(root, 'engine/pdf2/cmaps.js'), 'utf8').split('\nexport const')[0].split(/\r?\n/).slice(1).map((l) => l.replace(/^\/\/ ?(%%Copyright: ?)?/, '')).join('\n')}\n`, 'utf8') },
+    // 2026-12-30 PDF 변환의 JPEG 2000 해독기(OpenJPEG, BSD 2-Clause — engine/pdf2/openjpeg.js): 서버를 한 파일로 묶으면 engine/ 의 고지 파일이 앱에 남는지에 기대지 않고 따로 싣는다
+    { path: 'NOTICES/openjpeg-LICENSE.txt', src: path.join(root, 'engine/pdf2/openjpeg.LICENSE.txt') },
     ...(withOffice ? genofficeNotices() : []),
   ];
 

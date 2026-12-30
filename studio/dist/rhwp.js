@@ -488,6 +488,38 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글에 글자 서식을 건다(자리 = 글자 번호).
+     * @param {number} section_idx
+     * @param {number} para_idx
+     * @param {number} control_idx
+     * @param {number} start_para
+     * @param {number} start_offset
+     * @param {number} end_para
+     * @param {number} end_offset
+     * @param {string} props_json
+     * @returns {string}
+     */
+    applyCharFormatInFootnote(section_idx, para_idx, control_idx, start_para, start_offset, end_para, end_offset, props_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(props_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_applyCharFormatInFootnote(this.__wbg_ptr, section_idx, para_idx, control_idx, start_para, start_offset, end_para, end_offset, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * 머리말/꼬리말 선택 범위에 글자 서식을 적용한다.
      * @param {number} section_idx
      * @param {boolean} is_header
@@ -5118,6 +5150,33 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-30 각주·미주 안 글자의 속성(자리 = 글자 번호).
+     * @param {number} section_idx
+     * @param {number} para_idx
+     * @param {number} control_idx
+     * @param {number} fn_para_idx
+     * @param {number} char_offset
+     * @returns {string}
+     */
+    getCharPropertiesInFootnote(section_idx, para_idx, control_idx, fn_para_idx, char_offset) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.hwpdocument_getCharPropertiesInFootnote(this.__wbg_ptr, section_idx, para_idx, control_idx, fn_para_idx, char_offset);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * 머리말/꼬리말 캐럿 위치의 글자 속성을 조회한다.
      * @param {number} section_idx
      * @param {boolean} is_header
@@ -7043,6 +7102,24 @@ export class HwpDocument {
      */
     getLogicalLength(section_idx, para_idx) {
         const ret = wasm.hwpdocument_getLogicalLength(this.__wbg_ptr, section_idx, para_idx);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * [hwpx-cowork] 2026-12-30 칸·글상자·캡션 문단(경로)의 논리 길이 — 본문 `getLogicalLength` 의 칸 판.
+     * 캐럿·누른 자리·선택은 글자처럼 취급한 개체를 한 칸으로 세는 논리 자리이고, 글을 넣고 지우고 서식을 거는 함수는
+     * 개체를 세지 않는 글자 번호를 받는다. 편집기가 이 넷으로 바꿔 넘긴다.
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @returns {number}
+     */
+    getLogicalLengthInCellByPath(section_idx, parent_para_idx, path_json) {
+        const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_getLogicalLengthInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -11608,6 +11685,37 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 글을 넣는다(`insertTextLogical` 의 칸 판) — 개체 뒤 자리면 개체 뒤에.
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} logical_offset
+     * @param {string} text
+     * @returns {string}
+     */
+    insertTextLogicalInCellByPath(section_idx, parent_para_idx, path_json, logical_offset, text) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_insertTextLogicalInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, logical_offset, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
      * [hwpx-cowork] 편집 중에 화면 조판을 동기 저장 장벽으로 바꾸지 않도록 구분한다.
      * @returns {boolean}
      */
@@ -11747,6 +11855,23 @@ export class HwpDocument {
      */
     logicalToTextOffset(section_idx, para_idx, logical_offset) {
         const ret = wasm.hwpdocument_logicalToTextOffset(this.__wbg_ptr, section_idx, para_idx, logical_offset);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리 → 글자 번호(`logicalToTextOffset` 의 칸 판).
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} logical_offset
+     * @returns {number}
+     */
+    logicalToTextOffsetInCellByPath(section_idx, parent_para_idx, path_json, logical_offset) {
+        const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_logicalToTextOffsetInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, logical_offset);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -12712,6 +12837,37 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 HTML 을 붙인다(`pasteHtmlInCell…` 은 글자 번호를 받는다).
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} logical_offset
+     * @param {string} html
+     * @returns {string}
+     */
+    pasteHtmlLogicalInCellByPath(section_idx, parent_para_idx, path_json, logical_offset, html) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(html, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_pasteHtmlLogicalInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, logical_offset, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
      * 순수 HTML 글을 본문 논리 캐럿의 누름틀 안팎 소속으로 붙인다.
      * @param {number} section_idx
      * @param {number} para_idx
@@ -12902,6 +13058,34 @@ export class HwpDocument {
             const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
             const ret = wasm.hwpdocument_pasteInternalInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, char_offset);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 논리 자리에 내부 클립보드를 붙인다(`pasteInternalInCell…` 은 글자 번호를 받는다).
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} logical_offset
+     * @returns {string}
+     */
+    pasteInternalLogicalInCellByPath(section_idx, parent_para_idx, path_json, logical_offset) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_pasteInternalLogicalInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, logical_offset);
             var ptr2 = ret[0];
             var len2 = ret[1];
             if (ret[3]) {
@@ -17398,6 +17582,23 @@ export class HwpDocument {
      */
     textToLogicalOffset(section_idx, para_idx, text_offset) {
         const ret = wasm.hwpdocument_textToLogicalOffset(this.__wbg_ptr, section_idx, para_idx, text_offset);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * [hwpx-cowork] 2026-12-30 칸 문단의 글자 번호 → 논리 자리(`textToLogicalOffset` 의 칸 판).
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} text_offset
+     * @returns {number}
+     */
+    textToLogicalOffsetInCellByPath(section_idx, parent_para_idx, path_json, text_offset) {
+        const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_textToLogicalOffsetInCellByPath(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, text_offset);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }

@@ -38,7 +38,7 @@ export const MUTATING_METHODS: readonly string[] = [
   // 셀 텍스트/문단
   'insertTextInCell', 'insertTextInCellDeferredPagination', 'deleteTextInCell',
   'deleteTextInCellDeferredPagination', 'replaceTextInCellDeferredPagination',
-  'deleteRangeInCell', 'insertTextInCellByPath', 'deleteTextInCellByPath', 'deleteRangeInCellByPath',
+  'deleteRangeInCell', 'insertTextLogicalInCellByPath', 'pasteInternalLogicalInCellByPath', 'pasteHtmlLogicalInCellByPath', 'insertTextInCellByPath', 'deleteTextInCellByPath', 'deleteRangeInCellByPath',
   'splitParagraphInCell', 'mergeParagraphInCell', 'splitParagraphInCellByPath',
   'mergeParagraphInCellByPath',
   // 표 구조/속성
@@ -71,7 +71,7 @@ export const MUTATING_METHODS: readonly string[] = [
   // 각주/미주
   'insertFootnote', 'insertEndnote', 'deleteFootnote', 'applyEndnoteShape', 'swapNoteShape',
   'insertTextInFootnote', 'deleteTextInFootnote', 'splitParagraphInFootnote',
-  'mergeParagraphInFootnote', 'applyParaFormatInFootnote',
+  'mergeParagraphInFootnote', 'applyParaFormatInFootnote', 'applyCharFormatInFootnote',
   // 붙여넣기
   'pasteInternal', 'pasteInternalInCell', 'pasteInternalInCellByPath', 'pasteControl',
   'pasteHtml', 'pasteHtmlInCell', 'pasteHtmlInCellByPath', 'pasteHwpJson', 'pasteDocumentFragment', 'pasteHwpJsonFragment', 'pasteCells', // [hwpx-cowork]

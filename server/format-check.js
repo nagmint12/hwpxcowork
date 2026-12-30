@@ -163,7 +163,7 @@ export function formatCheck(doc, ctx = {}) {
   // ── 넘침 ──
   // [hwpx-cowork] 2026-12-18 지정 서식 예시에도 같은 넘침(같은 종류·같은 폭·같은 본문 폭 — ctx.wideLooks, exampleWideLooks)이면 서식대로 옮긴 것이다 — 세지 않는다.
   // 기관서식 샘플 30개 평가: 막는 넘침 7건이 모두 예시를 그대로 옮긴 표·그림이었고(예시도 본문보다 1~10mm 넓다) 한/글 인쇄에서 넘친 글이 없었는데,
-  // 막는 종류라 끝맺음을 한 번 미루고 '막는 점검이 남은 채 완료'로 보였다(artifacts/check-wide-example-20261218)
+  // 막는 종류라 끝맺음을 한 번 미루고 '막는 점검이 남은 채 완료'로 보였다
   const wideLooks = ctx.wideLooks instanceof Set && ctx.wideLooks.size ? ctx.wideLooks : null;
   const addOverflow = (kind, o) => { if (wideLooks && wideLooks.has(wideKey(kind, o.text))) return; add('overflow', kind, o); };
   for (const t of tables) {
@@ -322,6 +322,7 @@ export function formatCheck(doc, ctx = {}) {
     doc.sections.forEach((sec, si) => {
       const want = cs.share[si]; const got = now[si];
       if (want == null || want < CELL_SHARE_MIN || !got || got.body + got.cell < CELL_SHARE_CHARS) return;
+      if (cs.chars?.[si] > 0 && got.body + got.cell < cs.chars[si] * 0.4) return;   // 예시의 40% 도 안 되는 분량 — 예시의 큰 표 묶음을 쓰지 않은 문서
       const share = got.cell / (got.body + got.cell);
       if (share > want - CELL_SHARE_GAP) return;
       const list = textParas.filter((b) => b.sec === sec);
@@ -592,7 +593,8 @@ export function exampleCellShare(doc) {
   const captionRefs = new Set();
   try { for (const sec of doc.sections) for (const t of scanTables(sec).tables) for (const p of t.captionParas) captionRefs.add(p.ref); } catch { /* 캡션을 못 읽으면 빼지 않는다 */ }
   const share = sectionCellShares(doc, captionRefs, tocRefsOf(doc)).map((x) => (x.body + x.cell >= CELL_SHARE_CHARS ? Math.round((x.cell / (x.body + x.cell)) * 1000) / 1000 : null));
-  return share.some((v) => v != null && v >= CELL_SHARE_MIN) ? { sections: doc.sections.length, share } : null;
+  // [hwpx-cowork] 2026-12-30 글자 수도 — 쓴 문서가 예시보다 훨씬 짧으면(부록의 표 모음을 뺀 보고서 등) 몫을 견주지 않는다
+  return share.some((v) => v != null && v >= CELL_SHARE_MIN) ? { sections: doc.sections.length, share, chars: sectionCellShares(doc, captionRefs, tocRefsOf(doc)).map((x) => x.body + x.cell) } : null;
 }
 
 // [hwpx-cowork] 2026-12-10 뼈대 줄 꼴(레인 K — 측정 S1 재측정: 표지·인준지 줄 4~9개가 '역할 스타일 없음'으로 잡혔다).

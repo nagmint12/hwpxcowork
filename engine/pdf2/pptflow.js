@@ -4,11 +4,14 @@
 //  3) 줄 위 ~ 기준선: 고정 간격은 0.75 × 간격(글자 크기 ÷ 간격이 0.8 을 넘으면 글꼴마다 다르다), 비율 간격은 0.9 × 크기 × %. KoPubWorld 만 다르다(아래 표).
 //  4) 줄바꿈: 문단 속성 latinLnBrk 가 0 이면 낱말(빈칸)에서만, 1 이면 한글 글자 사이에서도 나눈다. 실제 문단 279개의 줄 나눔을 아래 breakLines 가 88% 그대로 맞힌다.
 import { targetAdvance } from './fontfit.js';
+import { EXTRA_BOLD } from './fontnames.js';
 
 const R8 = [.4, .5, .55, .6, .65, .7, .75, .8, .85, .9, .95, 1.0, 1.1];
 const flat = (...t) => R8.map((r, i) => [r, i < 8 ? .75 : t[i - 8]]);
 const WORLD = R8.map((r, i) => [r, [.718, .710, .706, .702, .697, .733, .715, .696, .681, .676, .673, .669, .661][i]]);
 const BASE = [
+  // [hwpx-cowork] 2026-12-30 실측(글자 'H' 의 아래끝 − 그 글꼴의 H 가 기준선 아래로 내려간 몫): 내림이 큰 글꼴은 1.2배 이하에서도 비율이 그대로다
+  [/^Courier New/, R8.map(r => [r, .735])], [/^나눔바른고딕/, R8.map(r => [r, .737])], [/^나눔스퀘어/, flat(.765, .75, .75, .75, .75)],
   [/^KoPubWorld/, WORLD], [/^KoPub/, flat(.768, .756, .75, .75, .75)], [/^(Pretendard|나눔|Noto Sans)/, flat(.796, .784, .772, .76, .75)],
   [/^함초롬/, flat(.82, .81, .798, .789, .768)], [/^맑은 고딕/, flat(.816, .804, .792, .783, .76)], [/^휴먼/, flat(.81, .801, .789, .777, .756)],
   [/^(바탕|돋움|굴림|궁서|HY)/, flat(.855, .846, .84, .831, .813)],
@@ -18,7 +21,12 @@ const PCT_WORLD = [[60, .48], [90, .727], [100, .817], [107, .9], [113, .974], [
 const PCT = [[60, .55], [90, .85], [100, .97], [107, .972], [113, 1.02], [300, 2.7]];
 const lerp = (t, x) => { if (x <= t[0][0]) return t[0][1]; for (let i = 1; i < t.length; i++) if (x <= t[i][0]) return t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (x - t[i - 1][0]) / (t[i][0] - t[i - 1][0]); return t.at(-1)[1]; };
 /** 고정 줄 간격 L(pt)에서 줄 위 ~ 기준선(pt) */
-export const baseFixed = (face, size, L) => L * lerp((BASE.find(([re]) => re.test(face)) || [0, OTHER])[1], size / L);
+// [hwpx-cowork] 2026-12-30 두 규칙의 경계는 간격 = 글자 크기 × 1.2 이고 이어지지 않는다: 1.2배 이하이면 간격 − 글꼴마다의 내림 × 크기, 넘으면 0.75 × 간격(글꼴 11가지 × 크기 3 × 간격 5 를 그림으로 내보내 잼 — tools/basecal.py).
+//   표의 .8 과 .85 사이를 이어 읽으면 경계 바로 위(303pt 글자에 364pt 간격)에서 6% 틀려 포스터의 큰 제목이 20pt 떠 앞줄과 겹쳤다. 경계는 내보내는 크기(0.01pt)로 가른다. KoPubWorld 는 경계가 다른 자리라 표 그대로
+export const baseFixed = (face, size, L) => {
+  const t = (BASE.find(([re]) => re.test(face)) || [0, OTHER])[1], r = size / L; if (t === WORLD || r <= 0.8 || r >= 0.85) return L * lerp(t, r);
+  return L * (L > 1.2 * Math.round(size * 100) / 100 + 1e-6 ? lerp(t, 0.8) : 2 * lerp(t, 0.85) - lerp(t, 1.7 - r));
+};
 export const basePercent = (face, size, pct) => size * lerp(/^KoPubWorld/.test(face) ? PCT_WORLD : PCT, pct);
 
 /**
@@ -26,36 +34,50 @@ export const basePercent = (face, size, pct) => size * lerp(/^KoPubWorld/.test(f
  * 돌려줌 { top(첫 줄 위), H(글 높이), list: [{ xml(간격 XML), before }] }. room 이 있으면 글 높이가 그 안에 들게 간격을 비율로 줄인다(표 칸 — 넘치면 PowerPoint 가 행을 키운다)
  */
 export function stack(paras, { room = Infinity, trim = false } = {}) {
-  const lay = q => {
-    let top = 0, H = 0, sim = 0, tail = 0; const list = [];
+  const lay = (q, even = false) => {
+    let top = 0, H = 0, sim = 0, tail = 0, was = 0; const list = [], rate = [];   // rate = 줄 사이마다 우리 간격 ÷ 원본 간격
     paras.forEach((p, i) => {
+      const y0 = even ? paras[0].y0 + (p.y0 - paras[0].y0) * q : p.y0;
       const nat = p.n > 1 ? p.pitch : 1.2 * p.size, pct = Math.round(nat * q / (1.2 * p.size) * 100); let L, b, sp;
       if (p.even && pct >= 60 && pct <= 300 && (q < 1 || p.n > 1 && Math.abs(p.pitch - Math.round(p.pitch)) * (p.n - 1) > 0.5)) {
         const v = q < 1 ? Math.max(60, Math.floor(nat * q / (1.2 * p.size) * 100)) : pct;
         L = 1.2 * p.size * v / 100; b = basePercent(p.face, p.size, v); sp = `<a:spcPct val="${v * 1000}"/>`;
       } else {
         L = Math.max(1, q < 1 ? Math.floor(nat * q) : Math.round(nat));
-        const d = p.y0 - sim - tail; if (i && p.n === 1) while (L > 0.85 * p.size && d - baseFixed(p.face, p.size, L) < -0.5) L--;
+        const d = y0 - sim - tail; if (i && p.n === 1) while (L > 0.85 * p.size && d - baseFixed(p.face, p.size, L) < -0.5) L--;
         // 칸 아래 변에 바짝 붙은 마지막 줄: 줄 간격의 남는 아래쪽만 줄인다(기준선은 앞 간격으로 지킨다)
         if (trim && i === paras.length - 1 && p.n === 1) while (L > p.size && Math.round(L) > 1 && H + (i ? Math.max(0, Math.round(d - baseFixed(p.face, p.size, L))) : 0) + L > room) L--;
         b = baseFixed(p.face, p.size, L); sp = `<a:spcPts val="${L * 100}"/>`;
       }
-      const gap = i ? p.y0 - sim - tail - b : 0, before = i ? Math.max(0, q < 1 ? Math.floor(gap * q) : Math.round(gap)) : 0;
-      if (!i) { top = p.y0 - b; sim = p.y0; } else sim += tail + before + b;
+      const gap = i ? y0 - sim - tail - b : 0, before = i ? Math.max(0, q < 1 ? Math.floor(even ? gap : gap * q) : Math.round(gap)) : 0;
+      if (!i) { top = p.y0 - b; sim = p.y0; } else { const old = sim; sim += tail + before + b; if (p.y0 - was > 1) rate.push((sim - old) / (p.y0 - was)); }
+      if (p.n > 1) rate.push(L / p.pitch); was = p.y0 + (p.n > 1 ? p.pitch * (p.n - 1) : 0);
       sim += L * (p.n - 1); tail = L - b; H += before + L * p.n; list.push({ xml: sp, before });
     });
-    return { top, H, list };
+    return { top, H, list, rate };
   };
   let r = lay(1);
   if (trim) return r;
-  for (let k = 0, q = 1; r.H > room && k < 6; k++) { q *= Math.max(0.6, room / r.H) * (k ? 0.985 : 1); const t = lay(q); t.top = r.top; r = t; r.squeezed = true; }
-  return r;
+  const fit = even => { let v = r; for (let k = 0, q = 1; v.H > room && k < 6; k++) { q *= Math.max(0.6, room / v.H) * (k ? 0.985 : 1); const t = lay(q, even); t.top = r.top; v = t; v.squeezed = true; } return v; };
+  const near = fit(false);
+  // [hwpx-cowork] 2026-12-30 문단마다 원래 자리를 따라잡게 줄이면 앞줄은 좁고 뒤 문단 앞에 틈이 몰리는 칸이 있다(시험 문서 27쪽: 32·31·31·46px). 간격 비가 0.25 넘게 갈리면 문단 자리도 같은 비율로 줄여 고르게 한다
+  return near.squeezed && near.rate.length > 1 && Math.max(...near.rate) - Math.min(...near.rate) > 0.25 ? fit(true) : near;
 }
 
 // Pretendard 굵은체는 보통체와 숫자·영문 폭이 다르다(글꼴 파일의 값) — 폭 표(fontwidths.js)에는 보통체만 있다
 const PRET_BOLD = { ' ': 230, 0: 628, 1: 469, 2: 610, 3: 640, 4: 648, 5: 622, 6: 638, 7: 574, 8: 635, 9: 638, '.': 280, ',': 280, '%': 890 };
+// [hwpx-cowork] 2026-12-30 맑은 고딕 굵은체의 영문·숫자·기호(글자 32~126 — 글꼴 파일의 값, tools/bold_widths.py). 보통체로 셈하면 'Instruction Tuning' 이 5% 짧아 한 줄에 든다고 보고 이어 흐르게 두었다가
+//   PowerPoint 에서 한 줄이 더 접혀 아래 글과 겹쳤다(시험 문서 26쪽). 함초롬바탕·함초롬돋움·나눔고딕·나눔명조는 굵은체와 보통체의 폭이 같다(같은 도구로 잼)
+const MAL_BOLD = [352,323,476,608,580,875,857,282,358,358,456,719,262,414,262,439,580,580,580,580,580,580,580,580,580,580,262,262,719,719,719,452,979,704,637,639,746,539,524,722,770,310,431,645,512,964,798,776,615,776,654,566,583,731,671,1010,653,606,611,358,764,358,719,426,309,543,626,487,626,550,373,626,607,274,279,555,274,923,608,620,626,626,394,462,384,608,537,795,539,536,483,358,309,358,719];
+/** 굵은체의 폭을 아는 글꼴인가(보통체와 폭이 다른데 표가 없는 글꼴이면 거짓) */
+export const boldKnown = face => !/^(나눔바른고딕|나눔스퀘어$|Noto Sans|Calibri|Cambria|Georgia|Segoe UI|Tahoma|Verdana)/.test(face);
 /** 대상 글꼴에서 글자의 진행 폭(1000 = 1em). 모르면 null */
 export const naturalAdvance = (face, bold, ch) => (bold && face === 'Pretendard' && PRET_BOLD[ch]) || targetAdvance(face, ch === '\u00a0' ? ' ' : ch);
+/** PowerPoint 쪽(pptx.js)만 쓰는 값: 맑은 고딕 굵은체까지. HWPX 변환은 naturalAdvance 를 그대로 쓴다 — 한/글에서 재 보지 않은 값으로 자간을 바꾸지 않는다 */
+// [hwpx-cowork] 2026-12-30 굵은체가 없는 OTF 를 PowerPoint 가 굵게 그릴 때 글자마다 넓어지는 폭(1000 = 1em, PowerPoint PDF 의 글자 그림을 잼). 한/글은 넓히지 않으므로 HWPX 는 쓰지 않는다
+const SYNTH = { 'Pretendard Thin': 15, 'Pretendard ExtraLight': 15, 'Pretendard Light': 15, 'Pretendard Medium': 15, 'KoPub돋움체_Pro Medium': 24, 나눔고딕OTF: 24, '나눔바른고딕OTF Light': 24, '나눔바른고딕OTF UltraLight': 24, 'Formal 436': 20, ExocetBlizzardMixedCapsOTMedium: 21 };
+export const pptAdvance = (face, bold, ch) => { const a = pptWidth(face, bold, ch), s = bold ? SYNTH[face] : 0; return s && a != null ? a + s : a; };
+const pptWidth = (face, bold, ch) => (bold && face === '맑은 고딕' && MAL_BOLD[ch.codePointAt(0) - 32]) || (bold && EXTRA_BOLD[face]?.[ch.codePointAt(0) - 32]) || naturalAdvance(face, bold, ch);
 
 const NOSTART = new Set('!%),.:;?]}¢°\'"’”′″℃〉》」』】〕…、。―～〜＂％）．，：；？］｝！'), NOEND = new Set('([{‘“〈《「『【〔$£¥＄（［｛￦￥');
 const cjk = c => /[가-힣ㄱ-ㅎ\u4e00-\u9fff\u3000-\u33ff\uff00-\uffef]/.test(c);

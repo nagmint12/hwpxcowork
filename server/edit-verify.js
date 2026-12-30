@@ -254,6 +254,14 @@ const bodyOf = (ref) => (/^s\d+\/p\d+/.exec(String(ref || ''))?.[0] ?? null);
 // 대상 밖 경고가 늘 나므로 V2 에서 뺀다(V1 구조 검사는 그대로)
 const V2_SKIP = new Set(['toc', 'page_layout', 'para_delete', 'para_move']);
 
+/** 문단 지우기·옮기기 제안이 건드린 본문 문단 주소(앞뒤 한 문단까지) — 제안의 ref·afterRef·toRef 와 되돌리기 기록(paraUndo 의 sec·from·to …) */
+function paragraphOpRefs(p) {
+  const out = []; const near = (s, a, b = a) => { if (Number.isInteger(s) && Number.isInteger(a) && Number.isInteger(b) && b - a < 5000) for (let i = Math.max(0, a - 1); i <= b + 1; i++) out.push(`s${s}/p${i}`); };
+  for (const r of [p.ref, p.afterRef, p.toRef, p.insertedRef]) { const m = /^s(\d+)\/p(\d+)/.exec(String(r || '')); if (m) near(Number(m[1]), Number(m[2])); }
+  const u = p.paraUndo; if (u && typeof u === 'object') { near(u.sec, u.from, u.to ?? u.from); for (const [k, v] of Object.entries(u)) if (v && typeof v === 'object' && Number.isInteger(v.sec)) near(v.sec, v.from ?? v.at, v.to ?? v.from ?? v.at); if (Number.isInteger(u.at)) near(u.toSec ?? u.sec, u.at, u.at + Math.max(0, (u.to ?? u.from) - u.from)); }
+  return out;
+}
+
 /**
  * V2: 이번 커밋에서 적용된 제안들(applied) ↔ 편집 전후 덩어리(diffDocs). 제안마다 경고 글 목록 → Map(pid → [글]).
  * 대상 = 제안의 ref·afterRef·insertedRef·captionRef(+ 그 본문 문단과 안쪽 문단). 다른 문단 덩어리는 이 커밋의 어느 제안의 대상도 아니면 '대상 밖'.
@@ -289,7 +297,10 @@ export function intentWarnings(applied, diff) {
   }
   // 대상 밖: 어느 적용 제안의 대상에도 들지 않는 덩어리(글·서식·개체). 제안 하나면 그 제안에, 여럿이면 첫 제안에 단다.
   // (좁힌 비교는 메모·줄 배치만 다른 문단을 덩어리로 만들지 않는다 — formatPrint)
-  const stray = hunks.filter((h) => !touches(h, allTargets));
+  // [hwpx-cowork] 2026-12-30 같은 커밋의 문단 지우기·옮기기가 바꾼 자리(그 문단들과 앞뒤 한 문단)는 대상에 넣고, 어느 문단을 바꾸는지 여기서 알 수 없는 쪽 구성·차례가 있으면 세지 않는다.
+  // 한 호출에 글 고치기와 문단 지우기를 함께 내면 지운 자리가 늘 '대상 밖'으로 알려졌다(클라우드 실험 — 세 번 모두 결과는 정상)
+  for (const p of applied) if (p.type === 'para_delete' || p.type === 'para_move') for (const r of paragraphOpRefs(p)) allTargets.add(r);
+  const stray = applied.some((p) => p.type === 'page_layout' || p.type === 'toc') ? [] : hunks.filter((h) => !touches(h, allTargets));
   if (stray.length) {
     const where = [...new Set(stray.map((h) => h.ref || h.afterRef || h.headRef))].slice(0, 3).join('·');
     warn(list[0].pid, `대상 밖 문단도 바뀜(${where}${stray.length > 3 ? ` 등 ${stray.length}곳` : ''})`);

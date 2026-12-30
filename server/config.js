@@ -92,10 +92,14 @@ export function installedTutorialConfig(config, root) {
  * 예시 문서 넣기 설정(server/example-docs.js — 2026-12-02 사용자 지시 '예전 Windows 앱에서 업데이트한 사람도 앱이 켜지면 예시 문서가 있게'):
  * 설치한 앱의 설정에 examples 칸이 없으면(예전 판이 만든 프로필) { seed: true } 로 읽는다. 넣기는 데이터 폴더의 표지로 한 번만 —
  * 같은 예시가 이미 있으면 넣지 않고, 사용자가 지운 뒤에는 다시 넣지 않는다. examples: { seed: false } 를 적으면 끈다. 중앙 서버(운영)는 그대로(칸이 없으면 없음)
+ * [hwpx-cowork] 2026-12-30 사용자 지시('표준서식이 기본이고 보고서 서식이 추가된다'): 설치한 앱은 formats: true — 기본 보고서 서식(server/examples/seed.json 의 formats)을
+ * 공용 기관 서식으로 한 번 넣는다. 설정에 formats 를 적으면 그대로 따른다. 중앙 서버(운영)는 examples.seed 를 켜도 formats 를 적지 않으면 서식은 넣지 않는다
  */
 export function installedExamplesConfig(config) {
-  if (isInstalledApp(config) && !Object.hasOwn(config, 'examples')) return { seed: true };
-  return config.examples;
+  if (!isInstalledApp(config)) return config.examples;
+  if (!Object.hasOwn(config, 'examples')) return { seed: true, formats: true };
+  const e = config.examples;
+  return e?.seed === true && !Object.hasOwn(e, 'formats') ? { ...e, formats: true } : e;
 }
 
 /** OTLP 머리글 글(OTEL_EXPORTER_OTLP_HEADERS 꼴 'k=v,k2=v2' — 값은 URL 인코딩일 수 있다) → { k: v } */

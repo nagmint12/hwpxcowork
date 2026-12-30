@@ -25,6 +25,7 @@ const P = {
   people: '<circle cx="6" cy="5.5" r="2.2"/><path d="M2 13.5c.4-2.4 2-3.6 4-3.6s3.6 1.2 4 3.6"/><circle cx="11.3" cy="6" r="1.7"/><path d="M11 9.6c1.6.1 2.7 1.2 3 3.4"/>',
   move: '<path d="M2 8h9"/><path d="m8 4.5 3.5 3.5L8 11.5"/><path d="M14 3v10"/>',
   file: '<path d="M4 1.8h5.2L12.5 5v9.2H4z"/><path d="M9 1.8V5h3.5"/>',
+  download: '<path d="M8 2.5V10"/><path d="m5 7.3 3 3 3-3"/><path d="M2.3 9.5v3a1 1 0 0 0 1 1h9.4a1 1 0 0 0 1-1v-3"/>',
   // PC 폴더 연결(web/local.js): 이 PC · 검토 서버로 보내기
   pc: '<rect x="2" y="3" width="12" height="8" rx="1"/><path d="M6 13.5h4M8 11v2.5"/>',
   send: '<path d="M8 10V2.5"/><path d="m5 5.2 3-3 3 3"/><path d="M3 9.5v3a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/>',

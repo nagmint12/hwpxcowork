@@ -131,6 +131,7 @@ export const TableLookSchema = z.object({
   rows: z.number().int().min(1).max(1000).optional(), cols: z.number().int().min(1).max(60).optional(), merges: z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(2000).optional(),
   cells: z.array(z.array(CellLookSchema.nullable()).max(60)).max(1000).optional(), row_heights_mm: z.array(z.number().min(0).max(300)).max(1000).optional(),
   header_rows: z.number().int().min(0).max(20).optional(), header: z.array(rowLook).max(20).optional(), body: rowLook.optional(), total: rowLook.optional(),
+  foot: rowLook.optional(),   // [hwpx-cowork] 2026-12-30 끝 주석 줄
   header_merges: z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(2000).optional(),
   bottom_lines: z.array(lineV.nullable()).max(60).optional(),
   // [hwpx-cowork] 2026-12-15 본문 줄 묶음 — k줄(2~4)마다 되풀이되는 본문 꼴과 묶음 안 병합(engine/agency/table-look.js bodyBand)

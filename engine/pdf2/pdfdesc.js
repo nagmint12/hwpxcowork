@@ -76,7 +76,7 @@ function sfntName(b) {
       const q = o + 6 + 12 * k, plat = dv.getUint16(q), id = dv.getUint16(q + 6), len = dv.getUint16(q + 8), p = base + dv.getUint16(q + 10);
       if (id !== 6 && id !== 4) continue;
       const raw = Buffer.from(b.subarray(p, p + len)), t = plat === 1 ? raw.toString('latin1') : Buffer.from(raw).swap16().toString('utf16le');
-      if (/^[\x21-\x7e][\x20-\x7e]{2,60}$/.test(t)) got[id] ??= t;
+      if (/^[\x21-\x7e가-힣][\x20-\x7e가-힣]{2,60}$/.test(t)) got[id] ??= t;
     }
     return (got[6] || got[4] || '').replace(/\s+/g, '') || null;
   }

@@ -152,6 +152,13 @@ pub(crate) fn plan_selection_pages(
     }
 }
 
+/// [hwpx-cowork] 2026-12-30 논리 자리 `end`(다음 줄의 시작) 바로 앞 글자가 강제 줄바꿈(`\n`)인가.
+/// End 키의 줄 끝(`compute_line_info_struct`)과 선택 사각형의 오른쪽 끝이 같은 답을 쓴다.
+fn line_ends_with_break(para: &crate::model::paragraph::Paragraph, end: usize) -> bool {
+    let (text_end, is_after_ctrl) = logical_to_text_offset(para, end);
+    !is_after_ctrl && text_end > 0 && para.text.chars().nth(text_end - 1) == Some('\n')
+}
+
 impl DocumentCore {
     pub(crate) fn get_line_info_native(
         &self,
@@ -283,9 +290,7 @@ impl DocumentCore {
         // 강제 줄바꿈(\n, 0x000A)이 줄 끝에 있으면 그 앞 위치를 char_end로 사용
         // (End 키가 다음 줄로 넘어가는 것을 방지)
         let char_end = if line_index + 1 < line_count && raw_char_end > char_start {
-            let chars: Vec<char> = para.text.chars().collect();
-            let (text_end, is_after_ctrl) = logical_to_text_offset(para, raw_char_end);
-            if !is_after_ctrl && text_end > 0 && chars.get(text_end - 1) == Some(&'\n') {
+            if line_ends_with_break(para, raw_char_end) {
                 raw_char_end - 1
             } else {
                 raw_char_end
@@ -3101,6 +3106,19 @@ impl DocumentCore {
                 };
                 let range_start = sel_start.max(line_char_start);
                 let range_end = sel_end.min(line_char_end);
+                // [hwpx-cowork] 2026-12-30 강제 줄바꿈(`\n`)으로 끝난 줄은 그 글자 다음 자리가 이미 다음 줄의 시작이다.
+                // 오른쪽 끝을 그 자리에서 찾으면 칸·글상자의 첫 줄이 '다음 줄 첫 글자까지'(5px)로 칠해진다 — `\n` 앞에서 찾는다.
+                // 0.9.0 원본부터 있던 결함으로 0.9.3 원본은 오른쪽을 왼쪽과 같은 줄에서만 찾아 고쳤다. 개체가 든 문단은 줄 시작이 한 칸
+                // 모자라 우연히 맞다가 2026-11-24 `build_line_char_starts` 를 바로잡은 뒤 함께 드러났다.
+                let right_offset = if line_idx + 1 < line_count
+                    && range_end == line_char_end
+                    && range_end > range_start
+                    && line_ends_with_break(para, line_char_end)
+                {
+                    range_end - 1
+                } else {
+                    range_end
+                };
                 // 문단 부호가 선 마지막 줄: 한컴처럼 글자 끝에 부호 폭만 더 칠한다.
                 let ends_at_paragraph_mark = paragraph_mark_selected && line_idx + 1 == line_count;
                 if range_start > range_end || (range_start == range_end && !ends_at_paragraph_mark)
@@ -3128,7 +3146,7 @@ impl DocumentCore {
                         *pn,
                         para_idx,
                         para,
-                        range_end,
+                        right_offset,
                         CursorBias::Trailing,
                     )
                     .or_else(|| {

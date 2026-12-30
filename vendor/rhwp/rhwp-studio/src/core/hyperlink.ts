@@ -1,3 +1,5 @@
+import { toTextOffset } from '../engine/caret-offset.ts';
+import type { WasmBridge } from './wasm-bridge';
 import type { DocumentPosition } from './types';
 
 export interface HyperlinkTarget {
@@ -36,14 +38,16 @@ export function hyperlinkTarget(pos: DocumentPosition): HyperlinkTarget {
   return target;
 }
 
-export function hyperlinkRange(pos: DocumentPosition, selection: { start: DocumentPosition; end: DocumentPosition } | null) {
+/** [hwpx-cowork] 2026-12-30 `wasm` 을 주면 캐럿 자리를 링크 함수가 받는 글자 번호로 바꾼 범위를 낸다(`pos` 는 받은 캐럿 자리 그대로). */
+export function hyperlinkRange(pos: DocumentPosition, selection: { start: DocumentPosition; end: DocumentPosition } | null, wasm?: WasmBridge) {
   const start = selection?.start ?? pos;
   const end = selection?.end ?? pos;
   const target = hyperlinkTarget(start);
   if (JSON.stringify(target) !== JSON.stringify(hyperlinkTarget(end))) {
     throw new Error('한 문단 안의 글자를 선택해 주세요.');
   }
-  return { target, pos: structuredClone(start), start: Math.min(start.charOffset, end.charOffset), end: Math.max(start.charOffset, end.charOffset) };
+  const [a, b] = [start, end].map(at => (wasm ? toTextOffset(wasm, at) : at.charOffset));
+  return { target, pos: structuredClone(start), start: Math.min(a, b), end: Math.max(a, b) };
 }
 
 /** 경계에서는 다음 글자의 링크를 선택한다. 인접한 링크 두 개를 임의로 합치지 않는다. */

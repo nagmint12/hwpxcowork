@@ -28,6 +28,7 @@ export const hwpdocument_applyCharFormatAtCursor: (a: number, b: number, c: numb
 export const hwpdocument_applyCharFormatInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const hwpdocument_applyCharFormatInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const hwpdocument_applyCharFormatInCellEx: (a: number, b: number, c: number) => [number, number, number, number];
+export const hwpdocument_applyCharFormatInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const hwpdocument_applyCharFormatInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const hwpdocument_applyEndnoteShape: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_applyFootnoteShape: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -228,6 +229,7 @@ export const hwpdocument_getCellStyleAt: (a: number, b: number, c: number, d: nu
 export const hwpdocument_getCellTextDirection: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const hwpdocument_getCharIndexAtStreamPos: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_getCharPropertiesAt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const hwpdocument_getCharPropertiesInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_getCharPropertiesInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_getCharShapeRuns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const hwpdocument_getCharShapeRunsInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -310,6 +312,7 @@ export const hwpdocument_getLineInfoByPath: (a: number, b: number, c: number, d:
 export const hwpdocument_getLineInfoInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const hwpdocument_getLineStarts: (a: number, b: number, c: number) => [number, number];
 export const hwpdocument_getLogicalLength: (a: number, b: number, c: number) => [number, number, number];
+export const hwpdocument_getLogicalLengthInCellByPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const hwpdocument_getMarkpenRanges: (a: number, b: number) => [number, number, number, number];
 export const hwpdocument_getMemoList: (a: number) => [number, number];
 export const hwpdocument_getMetafileFontRequests: (a: number) => [number, number, number, number];
@@ -497,6 +500,7 @@ export const hwpdocument_insertTextInCellEx: (a: number, b: number, c: number) =
 export const hwpdocument_insertTextInFootnote: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_insertTextInHeaderFooter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_insertTextLogical: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+export const hwpdocument_insertTextLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_interactiveLayoutPending: (a: number) => number;
 export const hwpdocument_isEmptyDocument: (a: number) => number;
 export const hwpdocument_isObjectLockedH2022: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -507,6 +511,7 @@ export const hwpdocument_layoutWorkRequest: (a: number) => [number, number];
 export const hwpdocument_listCharts: (a: number) => [number, number, number, number];
 export const hwpdocument_listTablesOfContents: (a: number) => [number, number];
 export const hwpdocument_logicalToTextOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const hwpdocument_logicalToTextOffsetInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const hwpdocument_makeTableOfContents: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_measureWidthDiagnostic: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_mergeParagraph: (a: number, b: number, c: number) => [number, number, number, number];
@@ -545,6 +550,7 @@ export const hwpdocument_pasteHtml: (a: number, b: number, c: number, d: number,
 export const hwpdocument_pasteHtmlInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const hwpdocument_pasteHtmlInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_pasteHtmlInCellEx: (a: number, b: number, c: number) => [number, number, number, number];
+export const hwpdocument_pasteHtmlLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_pasteHtmlTextLogical: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_pasteHwpJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_pasteHwpJsonFragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -552,6 +558,7 @@ export const hwpdocument_pasteInternal: (a: number, b: number, c: number, d: num
 export const hwpdocument_pasteInternalAtCodeGap: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const hwpdocument_pasteInternalInCell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const hwpdocument_pasteInternalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+export const hwpdocument_pasteInternalLogicalInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_pasteInternalTextLogical: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_pasteObjectFormatH2022: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const hwpdocument_pasteTableCellsTransposed: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -749,6 +756,7 @@ export const hwpdocument_tableMergeAtCursor: (a: number, b: number, c: number, d
 export const hwpdocument_tableOpByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const hwpdocument_takeLayoutPackage: (a: number, b: number, c: number) => [number, number];
 export const hwpdocument_textToLogicalOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const hwpdocument_textToLogicalOffsetInCellByPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const hwpdocument_toggleHideHeaderFooter: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_transposeTableCellsInPlace: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_tryDeleteWholeBodySelection: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

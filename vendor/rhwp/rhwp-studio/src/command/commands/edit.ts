@@ -1,3 +1,4 @@
+import { toTextOffset } from '../../engine/caret-offset';
 import type { CommandDef } from '../types';
 import { FieldEditDialog } from '@/ui/field-edit-dialog';
 import { FindDialog, navigateToSearchHit } from '@/ui/find-dialog';
@@ -225,15 +226,16 @@ export const editCommands: CommandDef[] = [
         // [hwpx-cowork] 다시 찾기도 마지막 찾기 옵션(온전한 낱말·아무개 문자 …)으로 — 한/글 RepeatFind
         // [hwpx-cowork] 2026-12-03 칸·글상자 캐럿이면 그 경로에서, 찾기 창과 같은 범위로(감사 D5)
         const editorHit = hasEditorFind(services.wasm)
-          ? searchTextFromEx(services.wasm, FindDialog.lastQuery, findAtFromCaret(pos), true,
+          ? searchTextFromEx(services.wasm, FindDialog.lastQuery, findAtFromCaret(services.wasm, pos), true,
             findOptionsJson({ ...FindDialog.lastOptions, matchCase: FindDialog.lastCaseSensitive }))
           : null;
+        const from = toTextOffset(services.wasm, pos); // [hwpx-cowork] 캐럿 자리 → 글자 번호
         const result = editorHit ?? searchTextEx(
-          services.wasm, FindDialog.lastQuery, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, true,
+          services.wasm, FindDialog.lastQuery, pos.sectionIndex, pos.paragraphIndex, from, true,
           findOptionsJson({ ...FindDialog.lastOptions, matchCase: FindDialog.lastCaseSensitive }), true,
         ) ?? services.wasm.searchText(
           FindDialog.lastQuery, pos.sectionIndex, pos.paragraphIndex,
-          pos.charOffset, true, FindDialog.lastCaseSensitive,
+          from, true, FindDialog.lastCaseSensitive,
           // [#3865] 대화상자와 같은 범위를 본다 — 한쪽만 셀을 다루면 같은 문서에서
           // Ctrl+F 는 표 안을 찾는데 F3 는 못 찾는 상태가 된다.
           true,

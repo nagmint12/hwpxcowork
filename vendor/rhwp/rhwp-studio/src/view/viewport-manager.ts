@@ -28,6 +28,7 @@ export class ViewportManager {
   private resizeObserver: ResizeObserver | null = null;
   private resolutionQuery: MediaQueryList | null = null;
   private resizeAnimationFrame: number | null = null;
+  private syncedChromeResize = false;
   private scrollAnimationFrame: number | null = null;
   private zoomAnimationFrame: number | null = null;
   private zoomAnimationTimestamp: number | null = null;
@@ -67,10 +68,36 @@ export class ViewportManager {
     // 뜰 수 있는, 기능에 영향 없는 잡음이라 uncaught error 로 새지 않게 막는다.
     window.addEventListener('error', this.onResizeObserverErrorBound);
 
-    this.resizeObserver = new ResizeObserver(this.scheduleResize);
+    this.resizeObserver = new ResizeObserver(this.onObservedResize);
     this.resizeObserver.observe(container);
     this.watchDisplayResolution();
     this.updateViewportSize();
+  }
+
+  private readonly onObservedResize = (): void => {
+    // [hwpx-cowork] 2026-12-30 `syncChromeResize` 가 이미 맞춘 크기의 뒤늦은 알림은 다시 배치하지 않는다.
+    const synced = this.syncedChromeResize;
+    this.syncedChromeResize = false;
+    if (synced && this.container?.clientWidth === this.viewportWidth
+      && this.container.clientHeight === this.viewportHeight) return;
+    this.scheduleResize();
+  };
+
+  /**
+   * [hwpx-cowork] 2026-12-30 문서 위의 도구 상자를 코드가 펼치거나 접은 직후 부른다. 크기 알림을 기다리지 않고 같은 프레임에
+   * 배치와 스크롤을 맞춰, 글이 한 번 밀렸다가 돌아오는 화면이 보이지 않게 한다.
+   */
+  syncChromeResize(): void {
+    if (!this.container) return;
+    if (this.container.clientWidth === this.viewportWidth && this.container.clientHeight === this.viewportHeight) return;
+    this.syncedChromeResize = true;
+    this.updateViewportSize();
+    this.eventBus.emit('viewport-resize', this.viewportWidth, this.viewportHeight);
+  }
+
+  /** [hwpx-cowork] 스크롤 영역의 위끝(화면 y) — 위쪽 도구 상자가 자리를 바꿨는지 볼 때 쓴다. */
+  getScreenTop(): number {
+    return this.container?.getBoundingClientRect().top ?? 0;
   }
 
   private readonly scheduleResize = (): void => {

@@ -303,6 +303,16 @@ export function createOfficeTutorials({ service }) {
     return made.id;
   }
 
+  /** 준비된 바이트로 연습 문서를 만든다(예시 묶음 없음 — 「PDF를 한글 문서·PPT로 바꾸기」의 변환 결과) → 문서 id */
+  async function startFrom(user, { title, kind, bytes }, extra) {
+    const safe = String(title).replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_');
+    const made = await store().create({ name: `${safe}.${kind}`, title: safe, bytes, by: user.name,
+      extra: { ...extra, space: 'private', spaceOwner: user.name, folderId: null, createdBy: user.name, requests: [], nextRid: 1 } });
+    return made.id;
+  }
+  /** 본인의 연습 문서 meta(진행 중·완료 — 읽기 전용) */
+  const mine = (user, id) => own(user, store().peekMeta(id));
+
   const progress = (user, id) => tutorialProgress(own(user, store().peekMeta(id)));
 
   // ── 단계 복구 — 뜻·꼴·오류 코드는 tutorial-recovery.js 와 같다. 파일은 내용(sha256)마다 한 벌만 둔다(첨부가 단계마다 되풀이되지 않게) ──
@@ -474,5 +484,5 @@ export function createOfficeTutorials({ service }) {
     return { discarded: true };
   }
 
-  return { enabled, sessions, completed, start, progress, saveProgress, restore, complete, discard };
+  return { enabled, sessions, completed, start, startFrom, mine, progress, saveProgress, restore, complete, discard };
 }

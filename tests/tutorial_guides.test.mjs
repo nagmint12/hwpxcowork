@@ -51,37 +51,26 @@ test('사용자 실습별로 독립된 안내와 완료 저장 단계를 제공�
   }
 });
 
-test('AI 연결은 내 PC의 Codex·Claude Code 먼저 — 고른 연결의 안내로 가고, 붙여넣을 내용은 지금 서버 주소의 복사 상자다', () => {
-  const env = environment(); const steps = buildTutorialSteps('ai-connect', env);
-  const titles = steps.map(step => step.title);
-  const first = titles.indexOf('내 개인 토큰 저장'); const chatgpt = titles.indexOf('ChatGPT 웹 — 앱 추가'); const api = titles.indexOf('내 AI 키 — 사용료 별도');
-  assert.ok(first > 0 && first < chatgpt && chatgpt < api, '먼저 Codex·Claude Code, 다음 ChatGPT 웹(고급), 끝에 API 키(유료)');
-  for (const title of ['VS Code에 MCP 서버 등록', 'Codex — 요청 바로 처리', 'Claude Code — 요청 바로 처리', '연결 확인과 사용']) {
-    assert.ok(titles.indexOf(title) > first && titles.indexOf(title) < chatgpt, `${title}: 내 PC의 AI 묶음 안`);
-  }
-  const choice = steps.find(step => step.title === '어떤 AI를 연결할까요');
-  for (const [value, title] of [['agent', '내 개인 토큰 저장'], ['chatgpt', 'ChatGPT 웹 — 앱 추가'], ['api', '내 AI 키 — 사용료 별도']]) {
-    env.ctx.connectionChoice = value;
-    assert.equal(steps[choice.action.run()].title, title);
-  }
-  assert.equal(steps.find(step => step.title === '연결 확인과 사용').nextTo, steps.at(-1).title, 'Codex·Claude Code만 연결하면 선택 연결 없이 마친다');
-  assert.ok(!steps.some(step => /^\d+\.\s/.test(step.title)), '제목에 메뉴 번호를 넣지 않는다');
-  const guide = connectGuide('https://document.example/mcp');
-  const blocks = guide.flatMap(step => step.blocks || []);
-  assert.ok(blocks.length >= 6 && blocks.every(block => /붙여넣을 내용/.test(block.label)), '복사 상자는 어디에 붙여 넣는지 적는다');
-  const vscode = guide.find(step => step.id === 'vscode').blocks;
-  assert.equal(vscode[0].value, '[mcp_servers.hwpx]\nurl = "https://document.example/mcp?agent=Codex"\nbearer_token_env_var = "HWPX_COWORK_TOKEN"');
-  assert.deepEqual(JSON.parse(vscode[1].value).mcpServers.hwpx, { type: 'http', url: 'https://document.example/mcp?agent=Claude%20Code', headers: { Authorization: 'Bearer ${HWPX_COWORK_TOKEN}' } });
-  // 2026-11-17: 실행기 bat(start-codex-agent·start-claude-worker)을 지웠다(사용자 결정) — Windows 앱 [AI → 실행기 관리…] 또는 명령줄 npm run worker
-  assert.equal(guide.find(step => step.id === 'codex').blocks.at(-1).value, "npm.cmd run worker -- --provider codex --url 'https://document.example/mcp'");
-  assert.match(guide.find(step => step.id === 'codex').text, /\[AI → 실행기 관리…\]/);
-  assert.match(guide.find(step => step.id === 'claude').text, /start-agent\.bat/);
-  assert.match(guide.find(step => step.id === 'claude').text, /\[AI → 실행기 관리…\]/);
-  assert.equal(guide.find(step => step.id === 'claude').blocks.at(-1).value, "npm.cmd run worker -- --provider claude-code --url 'https://document.example/mcp'");
-  assert.ok(!blocks.some(block => /start-(codex-agent|claude-worker)/.test(block.value)), '지운 실행기 bat 을 안내하지 않는다');
-  assert.match(guide.find(step => step.id === 'claude').text, /MCP 연결은 실행기가 준비/);
-  assert.match(guide.find(step => step.id === 'api').text, /사용료가 따로/);
-  assert.ok(!blocks.some(block => /Bearer (?!\$\{HWPX_COWORK_TOKEN\})|sk-|--trust/.test(block.value)), '복사 상자에 실제 토큰·키나 확인 생략 옵션을 넣지 않는다');
+test('AI 연결은 Windows 앱을 혼자 쓰는 기준 — 앱에서 누르는 순서만, 토큰·설정 파일·명령어는 없다(2026-12-30 사용자 지시)', () => {
+  const env = environment(); const steps = buildTutorialSteps('ai-connect', env); const say = step => (typeof step.text === 'function' ? step.text() : step.text);
+  assert.deepEqual(steps.slice(1, -1).map(step => step.title), ['쓸 AI 고르기', '실행기 관리 열기', 'AI 추가하고 켜기', '처음 한 번 로그인하기', '연결 확인하기', '첫 일 맡기기', '잘 안 될 때', '다른 연결 방법']);
+  const all = steps.map(say).join('\n');
+  for (const old of ['HWPX_COWORK_TOKEN', 'PowerShell', 'config.toml', '.mcp.json', 'npm', 'VS Code', 'OAuth', 'start-agent', '개인 토큰']) assert.ok(!all.includes(old), `옛 안내가 남았다: ${old}`);
+  assert.ok(steps.slice(1, -1).every(step => step.next && !step.until), '연결하지 않아도 끝까지 볼 수 있다');
+  // 단추·상태 이름은 앱의 실제 실행기 창과 같은 글이다
+  const read = file => fs.readFileSync(new URL(`../deploy/desktop/${file}`, import.meta.url), 'utf8'); const app = read('runners.html') + read('runners.js') + read('runners.mjs');
+  for (const name of ['실행기 추가', '추가하고 켜기', '자동 시작', '이 앱의 서버', '연결됨', '준비', '오류', '기록', '켜기', 'Codex', 'Claude Code', 'Gemini CLI', 'Antigravity']) { assert.ok(all.includes(name), `안내에 없음: ${name}`); assert.ok(app.includes(name), `앱에 없음: ${name}`); }
+  assert.match(fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8'), /data-testid="cowork-runners"[^\n]*실행기 관리/);
+});
+
+test('AI 연결: 앱에서는 진짜 실행기 관리 창을 열고 연결된 AI 이름을 보인다 · 브라우저에서는 앱에서 열라고 알린다', t => {
+  const before = globalThis.window; t.after(() => { globalThis.window = before; }); let opened = 0; const env = environment();
+  const step = title => buildTutorialSteps('ai-connect', env).find(x => x.title === title);
+  globalThis.window = { hwpxDesktopEnvironment: { openRunnerManager: () => { opened++; } } };
+  const open = step('실행기 관리 열기'); assert.equal(open.action.show(), true); open.action.run(); assert.equal(opened, 1); assert.doesNotMatch(open.text(), /브라우저로 보고/);
+  env.connectedAi = () => 'Claude Code'; assert.match(step('연결 확인하기').text(), /^지금 Claude Code에 연결/);
+  globalThis.window = {}; env.connectedAi = () => ''; assert.equal(open.action.show(), false); assert.match(open.text(), /브라우저로 보고/); assert.match(step('연결 확인하기').text(), /아직 연결된 AI가 없습니다/);
+  env.config = { ...env.config, browserPersonal: true }; assert.match(step('AI 추가하고 켜기').text, /연결 프로그램 받기/);
 });
 
 test('복사 실습은 직접 선택하고 새로 복사한 데이터를 확인한다', async () => {
@@ -185,30 +174,28 @@ test('모양 열기를 건너뛴 확인 단계도 예시를 선택하며, 이동
   assert.equal(clicked.length, 1, '다른 단계로 이동한 뒤 창을 열지 않는다');
 });
 
-test('연결 안내의 실제 화면과 일반 예시 PNG 4종은 출처와 크기가 맞고 모두 배포 대상에 있다', () => {
-  const manifest=JSON.parse(fs.readFileSync(new URL('../web/tutorial-assets/manifest.json',import.meta.url),'utf8'));
-  assert.equal(manifest.images.length,4);
+test('연결 안내의 그림은 앱의 실제 실행기 창을 찍은 것이고 적어 둔 크기와 맞다', () => {
+  const manifest=JSON.parse(fs.readFileSync(new URL('../web/tutorial-assets/manifest.json',import.meta.url),'utf8')); const common=fs.readFileSync(new URL('../web/tutorial-modules/common.js',import.meta.url),'utf8');
+  assert.deepEqual(manifest.images.map(x=>x.file),['runner-add.png','runner-on.png']);
   for(const image of manifest.images) {
     const data=fs.readFileSync(new URL(`../web/tutorial-assets/${image.file}`,import.meta.url));
     assert.equal(data.toString('hex',0,8),'89504e470d0a1a0a');
     assert.equal(data.readUInt32BE(16),image.width); assert.equal(data.readUInt32BE(20),image.height);
-    if (image.kind === 'illustration') assert.equal(image.source, 'scripts/build-api-guide-assets.py');
-    else assert.match(image.source, /^https:\/\/chatgpt\.com\//);
+    assert.ok(common.includes(`src: '${image.file}', width: ${image.width}, height: ${image.height}`),'화면 모듈의 크기도 같다');
     assert.ok(data.length>2000,'빈 예시 그림을 사용하지 않는다');
   }
 });
 
-test('사용자 연결 HWPX는 Codex·Claude Code 먼저, ChatGPT 웹(고급)·API 키(유료)는 뒤 — 실제 화면·일반 API 예시와 본문 미리보기 글', async () => {
-  const bytes=fs.readFileSync(new URL('../tutorial/AI 연결 — 사용자 가이드.hwpx',import.meta.url));
+test('AI 연결 연습 문서(HWPX)는 화면 안내와 같은 글 — 옛 명령·설정 파일 안내가 없고 그림과 미리보기 글이 맞다', async () => {
+  const bytes=fs.readFileSync(process.env.HWPX_CONNECT_GUIDE || new URL('../tutorial/AI 연결 — 사용자 가이드.hwpx',import.meta.url));   // HWPX_CONNECT_GUIDE = 반영 전 후보
   assert.equal(bytes.readUInt16LE(8),0,'mimetype는 무압축');
   const doc=await HwpxDoc.load(bytes);
   const text=doc.paragraphs({nested:true}).map(p=>p.text).join('\n');
-  // 2026-11-17: 실행기 bat 대신 Windows 앱 [AI → 실행기 관리…]·npm run worker(web/tutorial-connect.js → scripts/build-tutorial-connection.mjs 로 다시 만듦)
-  for(const expected of ['사용자 가이드','Codex','Claude Code','config.toml','.mcp.json','bearer_token_env_var','실행기 관리','npm.cmd run worker -- --provider codex','start-agent.bat','claude auth login','npm.cmd run worker -- --provider claude-code','ChatGPT','Create as a plugin','API 키 생성','내 AI 키','제공업체마다','사용료','2026-11-13']) assert.ok(text.includes(expected),expected);
-  assert.ok(!/start-(codex-agent|claude-worker)/.test(text), '지운 실행기 bat 을 안내하지 않는다');
-  assert.ok(!text.includes('관리자 앱에서 서버'));
-  const order = ['1. 내 PC의 구독 AI · 기본 · 추가 비용 없음', '2. ChatGPT 앱 연결 · 선택', '3. 내 AI 키 · 선택 · 사용료 별도'].map(head => doc.paragraphs().findIndex(p => p.text === head));
-  assert.ok(order.every(i => i > 0) && order[0] < order[1] && order[1] < order[2], `장 차례: ${order}`);
+  for(const step of connectGuide()) { assert.ok(text.includes(step.title), step.title); for(const line of step.text.split('\n')) assert.ok(text.includes(line.replace(/^· /, '').trim()), line); }
+  assert.ok(!/^· /m.test(text), '문서 글머리와 가운뎃점이 겹치지 않는다');
+  for(const old of ['config.toml','.mcp.json','HWPX_COWORK_TOKEN','npm.cmd','start-agent.bat','codex login','OAuth']) assert.ok(!text.includes(old), old);
+  const order = ['1. 구독하는 AI 연결하기', '2. 연결한 뒤'].map(head => doc.paragraphs().findIndex(p => p.text === head));
+  assert.ok(order.every(i => i > 0) && order[0] < order[1], `장 차례: ${order}`);
   assert.ok(!/^\d+\.\s*(튜토리얼|내 AI 연결)/m.test(text), '표지·제목에 메뉴 번호를 넣지 않는다');
   const preview = Buffer.from(doc.container.files.get('Preview/PrvText.txt')).toString('utf8');
   assert.equal(preview, previewText(doc), '미리보기 글은 이 문서 본문');

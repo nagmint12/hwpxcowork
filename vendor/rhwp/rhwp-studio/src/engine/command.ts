@@ -20,6 +20,7 @@ import { applyLineEndpoints, type LineEndpointPathTarget } from './line-endpoint
 import { setObjectProps, type ObjectPropsRef } from './object-props';
 import { codeControlTarget } from './input-handler-code-delete';
 import { CharFormatError, CharFormatRecoveryError, isCharFormatError } from '../core/char-format-error';
+import { caretLength, hasInlineSlots, toTextOffset, toTextPosition } from './caret-offset';
 import type { RollbackOutcome } from '../core/command-error';
 
 /** 편집 명령 공통 인터페이스 */
@@ -317,29 +318,6 @@ function isCell(pos: DocumentPosition): boolean {
   return pos.parentParaIndex !== undefined;
 }
 
-/**
- * [hwpx-cowork] 2026-12-15 본문 캐럿 charOffset 은 논리 축이다 — 글자처럼 놓인 그림·표·수식·각주·미주가 한 칸씩
- * (`navigateNextEditable`·hitTest 의 logicalOffset). 글자 축 API(insertText·deleteText·getTextRange·replaceBodyTextLocal)에
- * 그대로 넘기면 그 개체 뒤에서 개체 수만큼 뒤 글자에 넣고 지웠다 — 한/글 2022 대조: '가나[그림]다라' 의 [그림] 뒤에서
- * Z 를 치면 한/글 '가나[그림]Z다라', 편집기 '가나[그림]다Z라', 그 뒤 Backspace 는 '다' 대신 '라' 를 지웠다. 논리 칸이 있는
- * 본문 문단만 바꾼다(없는 문단은 두 축이 같아 예전 길 그대로 — 빠른 local 바꾸기도).
- */
-function bodyHasLogicalSlots(wasm: WasmBridge, pos: DocumentPosition): boolean {
-  if (isCell(pos)) return false;
-  try {
-    return wasm.getLogicalLength(pos.sectionIndex, pos.paragraphIndex)
-      !== wasm.getParagraphLength(pos.sectionIndex, pos.paragraphIndex);
-  } catch {
-    return false;
-  }
-}
-
-/** [hwpx-cowork] 본문 캐럿(논리 축) → 글자 축 자리 — 글자를 지우고 읽는 데 쓴다(넣기는 `insertTextLogical` 이 개체 앞뒤를 가린다) */
-function bodyTextPosition(wasm: WasmBridge, pos: DocumentPosition): DocumentPosition {
-  if (!bodyHasLogicalSlots(wasm, pos)) return pos;
-  return { ...pos, charOffset: wasm.logicalToTextOffset(pos.sectionIndex, pos.paragraphIndex, pos.charOffset) };
-}
-
 /** 중첩 표(depth > 1)인지 확인 */
 function isNestedCell(pos: DocumentPosition): boolean {
   return (pos.cellPath?.length ?? 0) > 1;
@@ -558,7 +536,10 @@ export function insertTextWithMutationEffects(
   text: string,
 ): TextMutationEffects {
   if (insertTextAtCodeGapIfMid(wasm, pos, pos.codeGap, text)) return IMMEDIATE_TEXT_MUTATION_EFFECTS;
-  if (isNestedCell(pos)) {
+  if (isCell(pos) && hasInlineSlots(wasm, pos)) {
+    // [hwpx-cowork] 2026-12-30 칸·글상자도 본문처럼 논리 자리에 넣는다 — 종전에는 '[그림]가|나' 에 친 글이 '나' 뒤로 들어갔다.
+    wasm.insertTextLogicalInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, text);
+  } else if (isNestedCell(pos)) {
     wasm.insertTextInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, text);
   } else if (isCell(pos)) {
     if (canUseDeferredCellTextInsert(pos, text)) {
@@ -575,7 +556,7 @@ export function insertTextWithMutationEffects(
     } else {
       wasm.insertTextInCell(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, pos.cellParaIndex!, pos.charOffset, text);
     }
-  } else if (bodyHasLogicalSlots(wasm, pos)) {
+  } else if (hasInlineSlots(wasm, pos)) {
     // [hwpx-cowork] 논리 축 캐럿 — 개체 뒤 자리면 개체 뒤에 넣는다
     wasm.insertTextLogical(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text);
   } else if (canUseLocalBodyTextReplace(pos, 0, text)) {
@@ -648,10 +629,10 @@ export function replaceTextWithMutationEffects(
   // [hwpx-cowork] 틈 가운데 캐럿(IME 조합 등): 지우고 그 틈 자리에 다시 넣는다
   // (조합 중에는 앞 조합 글이 틈을 갈라 놓아 지금 틈 수로는 가릴 수 없다 — 틈 자리를 가진 캐럿은 지우고 넣는 일반 길로)
   const midGap = text.length > 0 && (typeof pos.codeGap === 'number' || codeGapCount(wasm, pos) > 0);
-  if (!midGap && canUseDeferredCellTextReplace(pos, deleteCount, text)) {
+  if (!midGap && canUseDeferredCellTextReplace(pos, deleteCount, text) && !hasInlineSlots(wasm, pos)) {
     return replaceCellTextWithMutationEffects(wasm, pos, deleteCount, text);
   }
-  if (!midGap && !bodyHasLogicalSlots(wasm, pos) && canUseLocalBodyTextReplace(pos, deleteCount, text)) {
+  if (!midGap && !hasInlineSlots(wasm, pos) && canUseLocalBodyTextReplace(pos, deleteCount, text)) {
     return replaceBodyTextWithMutationEffects(wasm, pos, deleteCount, text);
   }
   const effects = new TextMutationEffectAccumulator();
@@ -678,17 +659,21 @@ export function captureTextFragment(wasm: WasmBridge, pos: DocumentPosition): nu
 function canReplayBodyTextLocally(wasm: WasmBridge, pos: DocumentPosition, text: string): boolean {
   return canUseLocalBodyTextReplace(pos, 0, text)
     && typeof pos.codeGap !== 'number'
-    && !bodyHasLogicalSlots(wasm, pos)
+    && !hasInlineSlots(wasm, pos)
     && codeGapCount(wasm, pos) === 0;
 }
 
 /** undo/구조 명령의 full-refresh 복원은 flat cell에서도 immediate pagination을 사용한다. */
 function doInsertTextImmediate(wasm: WasmBridge, pos: DocumentPosition, text: string): void {
+  if (isCell(pos) && hasInlineSlots(wasm, pos)) { // [hwpx-cowork] 2026-12-30 되돌리기도 캐럿 자리(논리)에 다시 넣는다
+    wasm.insertTextLogicalInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, text);
+    return;
+  }
   if (isNestedCell(pos)) {
     wasm.insertTextInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, text);
   } else if (isCell(pos)) {
     wasm.insertTextInCell(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, pos.cellParaIndex!, pos.charOffset, text);
-  } else if (bodyHasLogicalSlots(wasm, pos)) {
+  } else if (hasInlineSlots(wasm, pos)) {
     wasm.insertTextLogical(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text);
   } else {
     wasm.insertText(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text);
@@ -700,7 +685,9 @@ export function deleteTextWithMutationEffects(
   pos: DocumentPosition,
   count: number,
 ): TextMutationEffects {
-  if (isNestedCell(pos)) {
+  if (isCell(pos) && hasInlineSlots(wasm, pos)) {
+    doDeleteTextImmediate(wasm, pos, count); // [hwpx-cowork] 2026-12-30 캐럿 자리를 글자 번호로 바꿔 지운다
+  } else if (isNestedCell(pos)) {
     wasm.deleteTextInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, count);
   } else if (isCell(pos)) {
     if (canUseDeferredCellTextDelete(pos, count)) {
@@ -716,8 +703,8 @@ export function deleteTextWithMutationEffects(
       };
     }
     wasm.deleteTextInCell(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, pos.cellParaIndex!, pos.charOffset, count);
-  } else if (bodyHasLogicalSlots(wasm, pos)) {
-    wasm.deleteText(pos.sectionIndex, pos.paragraphIndex, bodyTextPosition(wasm, pos).charOffset, count);
+  } else if (hasInlineSlots(wasm, pos)) {
+    wasm.deleteText(pos.sectionIndex, pos.paragraphIndex, toTextOffset(wasm, pos), count);
   } else if (canUseLocalBodyTextReplace(pos, count, '')) {
     return replaceBodyTextWithMutationEffects(wasm, pos, count, '');
   } else {
@@ -726,23 +713,25 @@ export function deleteTextWithMutationEffects(
   return IMMEDIATE_TEXT_MUTATION_EFFECTS;
 }
 
-function doDeleteTextImmediate(wasm: WasmBridge, pos: DocumentPosition, count: number): void {
+function doDeleteTextImmediate(wasm: WasmBridge, caret: DocumentPosition, count: number): void {
+  const pos = toTextPosition(wasm, caret);
   if (isNestedCell(pos)) {
     wasm.deleteTextInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, count);
   } else if (isCell(pos)) {
     wasm.deleteTextInCell(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, pos.cellParaIndex!, pos.charOffset, count);
   } else {
-    wasm.deleteText(pos.sectionIndex, pos.paragraphIndex, bodyTextPosition(wasm, pos).charOffset, count);
+    wasm.deleteText(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, count);
   }
 }
 
-function doGetTextRange(wasm: WasmBridge, pos: DocumentPosition, count: number): string {
+function doGetTextRange(wasm: WasmBridge, caret: DocumentPosition, count: number): string {
+  const pos = toTextPosition(wasm, caret);
   if (isNestedCell(pos)) {
     return wasm.getTextInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), pos.charOffset, count);
   } else if (isCell(pos)) {
     return wasm.getTextInCell(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, pos.cellParaIndex!, pos.charOffset, count);
   } else {
-    return wasm.getTextRange(pos.sectionIndex, pos.paragraphIndex, bodyTextPosition(wasm, pos).charOffset, count);
+    return wasm.getTextRange(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, count);
   }
 }
 
@@ -750,8 +739,15 @@ function doGetTextRange(wasm: WasmBridge, pos: DocumentPosition, count: number):
  * [#4162] 캐럿 대기 글자 모양(pending char shape) — 방금 삽입된 range 에 글자 서식을 건다.
  *
  * ApplyCharFormatCommand.execute() 의 셀/본문 분기와 같은 축이다(셀은 항상 ...ByPath).
+ * [hwpx-cowork] `from`·`to` 는 글자 번호다 — 캐럿 자리는 부르는 쪽이 `toTextOffset` 으로 바꿔 넘긴다.
  * from === to(빈 range)면 적용 대상이 없으므로 아무것도 하지 않는다.
  */
+/** [hwpx-cowork] 2026-12-30 글자 스타일이 가리키는 글자 모양(`styleCharShapeId`) — 고른 글의 모양을 통째로 이 번호로 바꾼다 */
+function charStyleShapeOf(props: Partial<CharProperties>): number | null {
+  const id = (props as { styleCharShapeId?: unknown }).styleCharShapeId;
+  return typeof id === 'number' ? id : null;
+}
+
 export function applyCharShapeModsToRange(
   wasm: WasmBridge,
   pos: DocumentPosition,
@@ -760,6 +756,13 @@ export function applyCharShapeModsToRange(
   props: Partial<CharProperties>,
 ): void {
   if (to <= from) return;
+  const styleShape = charStyleShapeOf(props);
+  if (styleShape !== null) {
+    const runs = [{ startOffset: from, endOffset: to, charShapeId: styleShape }];
+    if (isCell(pos)) wasm.setCharShapeRunsInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), from, to, runs);
+    else wasm.setCharShapeRuns(pos.sectionIndex, pos.paragraphIndex, from, to, runs);
+    return;
+  }
   const propsJson = JSON.stringify(props);
   if (isCell(pos)) {
     wasm.applyCharFormatInCellByPath(pos.sectionIndex, pos.parentParaIndex!, cellPathJson(pos), from, to, propsJson);
@@ -846,7 +849,8 @@ export class InsertTextCommand implements EditCommand {
     // [hwpx-cowork] 틈 가운데에 넣었으면 캐럿은 넣은 글 바로 뒤(남은 부호 앞)
     if (typeof this.position.codeGap === 'number') after.codeGap = 0;
     if (this.charFormat && !this.bodyLogical) {
-      applyCharShapeModsToRange(wasm, this.position, this.position.charOffset, after.charOffset, this.charFormat);
+      const from = toTextOffset(wasm, this.position);
+      applyCharShapeModsToRange(wasm, this.position, from, from + charCount(this.text), this.charFormat);
     }
     return after;
   }
@@ -988,7 +992,7 @@ export class DeleteTextCommand implements EditCommand {
       || this.position.cellPath?.some(entry => entry.cellIndex === 65534);
     if (!isCaption && this.count > 0) {
       const target = hyperlinkTarget(this.position);
-      const start = this.position.charOffset;
+      const start = toTextOffset(wasm, this.position); // [hwpx-cowork] 링크·메모 범위는 글자 번호다
       const end = start + this.count;
       const context = wasm.getHyperlinkContext(target);
       if (context.links.some(link => start < link.end && link.start < end)
@@ -1643,13 +1647,17 @@ export class BodyRangeFormatCommand implements EditCommand {
     private props: Record<string, unknown>, private focusPage: () => number,
     private cells?: CellRangeTarget,
   ) {}
+  /** [hwpx-cowork] 2026-12-30 엔진은 범위와 서식 값을 먼저 검사하고 거절한다 — 처음 실행의 실패는 문서를 고치지 않았다. */
+  failureRecovery(): RollbackOutcome { return this.history ? 'unknown' : 'rejected'; }
   execute(wasm: WasmBridge): DocumentPosition {
     if (this.history) return this.undo(wasm);
     const paragraph = this.type === 'applyParaFormat';
     this.history = this.cells
       ? wasm.applyCellRangeFormat(this.cells.sec, this.cells.ppi, this.cells.ci, this.cells.cellIndices,
         this.props, this.focusPage(), paragraph)
-      : wasm.applyBodyRangeFormat(this.start, this.end, this.props, this.focusPage(), paragraph);
+      // [hwpx-cowork] 2026-12-23 엔진은 글자 번호로 받는다 — 문서 맨 끝이 표면 모두 선택한 뒤 정렬·스타일이 '본문 서식 범위가 현재 문서와
+      // 다릅니다'로 실패했고, 표·그림이 든 문단에서 끝나는 범위는 개체 수만큼 어긋났다(2026-12-30 빌드 덧대기에서 원본으로 옮김).
+      : wasm.applyBodyRangeFormat(toTextPosition(wasm, this.start), toTextPosition(wasm, this.end), this.props, this.focusPage(), paragraph);
     return { ...this.start };
   }
   undo(wasm: WasmBridge): DocumentPosition {
@@ -1666,6 +1674,12 @@ export class ApplyCharFormatCommand implements EditCommand {
   readonly timestamp = Date.now();
   private entries: ParaFormatEntry[] = [];
   private recoveryNeeded = false;
+  private failure: RollbackOutcome = 'unknown';
+  /**
+   * [hwpx-cowork] 2026-12-30 실패한 뒤 문서가 어떤 상태인가 — 고치기 전에 멈췄으면 'rejected', 고친 것을 모두 되돌렸으면 'restored'.
+   * 알리지 않으면 편집기가 상태를 모른다고 보고 그 뒤의 서식과 글 입력을 모두 막는다.
+   */
+  failureRecovery(): RollbackOutcome { return this.failure; }
 
   constructor(
     private start: DocumentPosition,
@@ -1674,6 +1688,7 @@ export class ApplyCharFormatCommand implements EditCommand {
   ) {}
 
   execute(wasm: WasmBridge): DocumentPosition {
+    this.failure = 'rejected';
     try {
       return this.executeFormat(wasm);
     } catch (error) {
@@ -1684,6 +1699,7 @@ export class ApplyCharFormatCommand implements EditCommand {
 
   private executeFormat(wasm: WasmBridge): DocumentPosition {
     if (this.entries.length > 0 && this.entries.every((entry) => entry.afterRuns !== undefined)) {
+      this.failure = 'failed'; // 다시 하기 도중의 실패는 일부만 바뀌었을 수 있다
       this.restoreCharShapeRuns(wasm, 'after');
       return { ...this.start };
     }
@@ -1692,6 +1708,10 @@ export class ApplyCharFormatCommand implements EditCommand {
     const cell = isCell(start);
     // 모든 before를 변경 전에 확보한다. 구버전 WASM/잘못된 범위는 mutation 전에 실패한다.
     this.entries = [];
+    // [hwpx-cowork] 2026-12-30 선택은 캐럿 자리, 아래 글자 서식 함수는 글자 번호다(caret-offset.ts). 끝까지 고른 문단이 하나라도
+    // '문단 길이'를 넘으면 함께 고른 다른 문단까지 모두 취소됐고, 끝이 아니면 개체 수만큼 뒤 글자가 바뀌었다.
+    const startOffset = toTextOffset(wasm, start);
+    const endOffset = toTextOffset(wasm, end);
     // [hwpx-cowork] 본문 선택은 구역을 넘을 수 있다 — (구역, 문단) 차례로 훑는다(docs/SECTIONS.md)
     const lastSec = cell ? start.sectionIndex : end.sectionIndex;
     for (let s = start.sectionIndex; s <= lastSec; s++) {
@@ -1699,8 +1719,8 @@ export class ApplyCharFormatCommand implements EditCommand {
       const last = cell ? cellParaIndexOf(end) : s === end.sectionIndex ? end.paragraphIndex : wasm.getParagraphCount(s) - 1;
       for (let p = first; p <= last; p++) {
         const cellPathJson = cell ? cellPathJsonForPara(start, p) : undefined;
-        const from = s === start.sectionIndex && p === first ? start.charOffset : 0;
-        let to = end.charOffset;
+        const from = s === start.sectionIndex && p === first ? startOffset : 0;
+        let to = endOffset;
         if (s !== lastSec || p !== last) {
           to = cellPathJson !== undefined
             ? wasm.getCellParagraphLengthByPath(start.sectionIndex, start.parentParaIndex!, cellPathJson)
@@ -1715,6 +1735,7 @@ export class ApplyCharFormatCommand implements EditCommand {
     }
 
     const propsJson = JSON.stringify(this.props);
+    const styleShape = charStyleShapeOf(this.props);
     const attempted: ParaFormatEntry[] = [];
     const applyFailures: unknown[] = [];
     const apply = () => {
@@ -1722,7 +1743,9 @@ export class ApplyCharFormatCommand implements EditCommand {
         for (const entry of this.entries) {
           attempted.push(entry);
           const { sectionIndex: s, paraIndex: p, startOffset: from, endOffset: to } = entry;
-          if (cell) {
+          if (styleShape !== null) {
+            this.writeRuns(wasm, entry, [{ startOffset: from, endOffset: to, charShapeId: styleShape }]);
+          } else if (cell) {
             wasm.applyCharFormatInCellByPath(start.sectionIndex, start.parentParaIndex!,
               entry.cellPathJson!, from, to, propsJson);
           } else {
@@ -1754,6 +1777,7 @@ export class ApplyCharFormatCommand implements EditCommand {
         } catch (error) { failures.push(error); }
       }
       this.recoveryNeeded = failures.length > 0;
+      this.failure = this.recoveryNeeded ? 'failed' : 'restored';
       // 복원이 덜 끝났으면 before를 유지하고, 복구 후 Redo는 처음부터 다시 적용한다.
       for (const entry of this.entries) entry.afterRuns = undefined;
       if (this.recoveryNeeded) throw new CharFormatRecoveryError([...applyFailures, ...failures]);
@@ -2418,10 +2442,13 @@ export class MergeParagraphInCellCommand implements EditCommand {
       const prevPath = pos.cellPath!.map((entry, index, path) =>
         index + 1 === path.length ? { ...entry, cellParaIndex: cpi - 1 } : entry,
       );
-      this.mergePointOffset = wasm.getCellParagraphLengthByPath(sec, ppi, JSON.stringify(prevPath));
+      // [hwpx-cowork] 2026-12-30 되돌리기의 나눌 자리이자 합친 뒤 캐럿이라 논리 길이여야 한다
+      this.mergePointOffset = caretLength(wasm, { ...pos, cellPath: prevPath },
+        () => wasm.getCellParagraphLengthByPath(sec, ppi, JSON.stringify(prevPath)));
       this.removedParaMeta = JSON.parse(wasm.mergeParagraphInCellByPath(sec, ppi, cellPathJson(pos))).removedParaMeta;
     } else {
-      this.mergePointOffset = wasm.getCellParagraphLength(sec, ppi, pos.controlIndex!, pos.cellIndex!, cpi - 1);
+      this.mergePointOffset = caretLength(wasm, cellParagraphPosition(pos, cpi - 1, 0),
+        () => wasm.getCellParagraphLength(sec, ppi, pos.controlIndex!, pos.cellIndex!, cpi - 1));
       this.removedParaMeta = JSON.parse(wasm.mergeParagraphInCell(sec, ppi, pos.controlIndex!, pos.cellIndex!, cpi)).removedParaMeta;
     }
     return cellParagraphPosition(pos, cpi - 1, this.mergePointOffset);

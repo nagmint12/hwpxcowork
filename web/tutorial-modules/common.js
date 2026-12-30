@@ -4,10 +4,8 @@ import { typeTutorialInput, typeTutorialPrompt } from '../tutorial-motion.js';
 export const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
 export const length = text => [...String(text || '')].length;
 const examples = {
-  chatMenu: { src: 'chatgpt-add-menu.png', width: 1908, height: 951, crop: [630, 0, 1000, 200], caption: '실제 ChatGPT 계정의 Plugins 화면과 Add 버튼. 계정 정보는 가렸습니다.' },
-  chatForm: { src: 'chatgpt-mcp-form.png', width: 1200, height: 1520, caption: '실제 계정의 Add custom MCP server 입력창을 배경 없이 캡처했습니다. 등록은 본인 계정에서 진행합니다.' },
-  apiKeys: { src: 'api-keys.png', width: 1200, height: 480, caption: 'API 키 관리 화면의 일반 예시입니다. 실제 화면과 메뉴는 제공업체마다 다릅니다.' },
-  apiCreate: { src: 'api-create-key.png', width: 1200, height: 480, caption: 'API 키 생성 양식의 일반 예시입니다. 실제 키를 생성하거나 저장하지 않습니다.' } };
+  runnerAdd: { src: 'runner-add.png', width: 1560, height: 960, crop: [0, 280, 1560, 650], caption: 'AI 실행기 창 — 실행기 추가를 펼친 모습' },
+  runnerOn: { src: 'runner-on.png', width: 1560, height: 500, caption: 'AI 실행기 창 — 연결된 모습' } };
 
 export function image(root, key, target = null, activate = null, crop = null) {
   const spec = examples[key]; const figure = el('figure', null, 'tour-example');
@@ -26,35 +24,8 @@ export function image(root, key, target = null, activate = null, crop = null) {
   figure.append(svg, el('figcaption', spec.caption)); root.append(figure);
 }
 
-export function practice(root, fields, note = '입력 예시입니다. 실제 계정 설정이나 키를 저장하지 않습니다.') {
-  const box = el('div', null, 'tour-practice'); box.append(el('p', note, 'tour-demo-note'));
-  for (const field of fields) {
-    const label = el('label', field.label); const input = el('input');
-    input.value = field.value || ''; input.readOnly = true; input.type = field.secret ? 'password' : 'text';
-    input.dataset.tutorialPreview = input.value;
-    input.setAttribute('aria-label', `${field.label} 예시`); label.append(input); box.append(label);
-    if (/^https?:\/\//.test(field.value || '')) {
-      const copy = el('button', '주소 복사'); copy.type = 'button';
-      copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(field.value); copy.textContent = '주소를 복사했습니다'; } catch { input.select(); copy.textContent = '선택한 주소를 복사해 주세요'; } });
-      box.append(copy);
-    }
-  }
-  root.append(box); return box;
-}
-
 export function external(root, url, text) {
   const a = el('a', text, 'tour-link'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; root.append(a);
-}
-
-export function commandExample(root, label, value) {
-  const box = el('div', null, 'tour-practice');
-  const code = el('code', value); const pre = el('pre', null, 'tour-command'); pre.append(code);
-  const copy = el('button', '복사'); copy.type = 'button'; copy.setAttribute('aria-label', `${label} 복사`);
-  copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(value); copy.textContent = '복사했습니다'; }
-    catch { const range = document.createRange(); range.selectNodeContents(code); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); copy.textContent = '선택한 내용을 복사해 주세요'; }
-  });
-  box.append(el('p', label, 'tour-demo-note'), pre, copy); root.append(box);
 }
 
 const sameTutorialStep = (env, step, title) => (!env.stepIdentity || env.stepIdentity() === step)

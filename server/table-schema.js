@@ -102,7 +102,41 @@ export const CellParagraphsOpSchema = z.object({
 }).strict();
 
 /** null·빈 값을 뺀 ops(엔진에 넘길 꼴) */
+// [hwpx-cowork] 2026-12-30 줄·칸을 가리키는 인자는 op 마다 다르다(row_height·delete_rows 는 rows, insert_rows 는 row, fill·border·cell_align 은 range). 다른 op 의 것을 주면
+// 조용히 버려 row_height {row:1} 이 표의 모든 줄을 늘렸다(클라우드 실험) → 뜻이 하나로 정해지면 맞춰 받고, 아니면 어떤 인자를 쓰는지 알리며 거절한다
+const WHERE = { delete_rows: ['rows'], delete_cols: ['cols'], insert_rows: ['row'], insert_cols: ['col'], merge: ['range'], unmerge: ['row', 'col'], border: ['range'], fill: ['range'], cell_align: ['range'], row_height: ['rows'], col_widths: [], table: [], look: [] };
+export function fitTableOp(o, i = 0) {
+  const uses = o && typeof o === 'object' ? WHERE[o.op] : null; if (!uses) return o;
+  // 빈 배열·값이 모두 null 인 범위는 '지정 안 함'. 숫자·배열·범위의 꼴이 틀린 값은 맞추지 않고 그대로 두어 스키마가 거절하게 한다(rows:2 를 맞추다 표 전체가 칠해질 뻔했다)
+  const has = (k) => o[k] != null && !(Array.isArray(o[k]) && !o[k].length) && !(k === 'range' && typeof o[k] === 'object' && Object.values(o[k]).every((v) => v == null));
+  const int = Number.isInteger; const ok = { row: int, col: int, rows: (v) => Array.isArray(v) && v.every(int), cols: (v) => Array.isArray(v) && v.every(int), range: (v) => typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => x == null || int(x)) };
+  const given = Object.keys(ok).filter(has); const stray = given.filter((k) => !uses.includes(k)); if (!stray.length || given.some((k) => !ok[k](o[k]))) return o;
+  const refuse = (why = '') => { throw new z.ZodError([{ code: 'custom', path: [i, stray[0]], message: `${o.op} 는 ${stray.join('·')} 를 쓰지 않습니다${why ? `(${why})` : ''} — ${uses.length ? `줄·칸은 ${uses.join('·')} 로 줍니다` : '줄·칸을 가리키지 않는 op 입니다'}`, input: undefined }]); };
+  const out = { ...o }; for (const k of stray) delete out[k];
+  // 가리킨 줄(또는 칸)을 처음·끝으로 — 여러 인자가 서로 다르면 false, 이어지지 않은 번호면 null, 없으면 undefined
+  const span = (keys, one, many) => {
+    const g = keys.includes('range') && has('range') ? o.range : null; const got = [];
+    if (keys.includes(one) && has(one)) got.push([o[one], o[one]]);
+    if (keys.includes(many) && has(many)) { const l = [...new Set(o[many])].sort((x, y) => x - y); if (l.at(-1) - l[0] !== l.length - 1) return null; got.push([l[0], l.at(-1)]); }
+    const a = g?.[`${one}_from`] ?? g?.[`${one}_to`], b = g?.[`${one}_to`] ?? a; if (a != null) { if (a > b) refuse(`범위의 처음이 끝보다 큽니다: ${one} ${a}~${b}`); got.push([a, b]); }
+    return got.length ? (got.every((x) => x[0] === got[0][0] && x[1] === got[0][1]) ? got[0] : false) : undefined;
+  };
+  const row = span(given, 'row', 'rows'), col = span(given, 'col', 'cols'); if (row === false || col === false) refuse('가리킨 줄·칸이 서로 다릅니다');
+  if (uses.every(has) && uses.length) {   // 제 인자도 있다: 어긋나지 않으면(위에서 봄) 더 준 것만 뺀다. 줄 op 에 칸을, 칸 op 에 줄을 더해 좁히려 한 지우기는 거절
+    const extra = /_rows$/.test(o.op) ? col : /_cols$/.test(o.op) ? row : undefined; if (/^delete/.test(o.op) && extra !== undefined) refuse('줄·칸을 통째로 지웁니다'); if (uses[0] === 'range' && ((row !== undefined && o.range.row_from == null && o.range.row_to == null) || (col !== undefined && o.range.col_from == null && o.range.col_to == null))) refuse();
+    if (row === null || col === null) refuse('이어지지 않은 번호'); return out;
+  }
+  if (uses[0] === 'range' && o.op !== 'merge' && row !== null && col !== null && (row || col)) return { ...out, range: { ...(row ? { row_from: row[0], row_to: row[1] } : {}), ...(col ? { col_from: col[0], col_to: col[1] } : {}) } };
+  const list = ([a, b]) => (b - a < 1000 ? Array.from({ length: b - a + 1 }, (_, k) => a + k) : refuse('범위가 너무 큽니다'));
+  if (uses[0] === 'rows' && row && col === undefined) return { ...out, rows: list(row) };
+  if (uses[0] === 'cols' && col && row === undefined) return { ...out, cols: list(col) };
+  if (o.op === 'insert_rows' && row && row[0] === row[1] && col === undefined) return { ...out, row: row[0] };
+  if (o.op === 'insert_cols' && col && col[0] === col[1] && row === undefined) return { ...out, col: col[0] };
+  return refuse();
+}
+
 export function normalizeTableOps(ops) {
+  if (Array.isArray(ops)) ops = ops.map(fitTableOp);
   const clean = (v) => {
     if (Array.isArray(v)) return v.map(clean);
     if (v && typeof v === 'object') {

@@ -61,9 +61,9 @@ test('모듈·코스·예시 답 파일이 서로 맞는다 — 지시는 OO부,
   assert.match(AGENCY_LEARN_PROMPT, /OO부/); assert.match(AGENCY_WRITE_PROMPT, /OO부/);
   const answers = loadSourceAnswers(ROOT, 'agency-skill');
   for (const step of [AGENCY_LEARN_STEP, AGENCY_WRITE_STEP]) assert.ok(answers.steps[step]?.calls?.length, step);
-  // 튜토리얼 지시 = 원래 지시에서 기관 이름만 OO부(묶음은 원래 지시 그대로 — 사용자 허락)
-  assert.equal(answers.instructions.G1.replaceAll('문체부', 'OO부'), AGENCY_LEARN_PROMPT);
-  assert.equal(answers.instructions.G2.replaceAll('문체부', 'OO부'), AGENCY_WRITE_PROMPT);
+  // 튜토리얼 지시 = 묶음의 지시(2026-12-30 부터 둘 다 OO부)
+  assert.equal(answers.instructions.G1, AGENCY_LEARN_PROMPT);
+  assert.equal(answers.instructions.G2, AGENCY_WRITE_PROMPT);
   assert.doesNotMatch(JSON.stringify(answers), PRIVATE);
   assert.deepEqual(describeTutorialModule('agency-skill').steps.map((s) => s.title),
     ['학습 지시 입력', '학습 진행', '기관 서식 저장', '작성 지시 입력', '작성 진행', '예시 답변 생성']);
@@ -127,7 +127,9 @@ test("기본 포함 문서 '[튜토리얼] 기관서식기능': 반영 직전 �
   assert.ok(b.requests.every((r) => r.by === '{{OWNER}}' && !r.tutorialStep && !r.example && !r.ownAi));
   assert.ok(b.proposals.every((p) => p.by.startsWith('{{OWNER}}(')), '제안 작성자 = 주인(예시 답변)');
   assert.ok(Number.isInteger(b.rev) && b.rev >= 2, '이름 칸을 바꾼 판 — 1 판을 넣은 곳에서 바꿔 넣는다');
-  assert.match(b.requests[0].instruction, /문체부/, '묶음은 원래 지시 그대로');
+  // 2026-12-30 사용자 지시: 지시·요약·첨부 이름·제안 이름에 특정 기관이 없다(OO부). 본문에 들어갈 글과 원문 파일의 내용은 그대로
+  assert.match(b.requests[0].instruction, /OO부/);
+  assert.doesNotMatch(JSON.stringify([b.requests.map((r) => [r.instruction, r.instructionSummary, r.summary, r.aiSummary, r.agencySkill, r.log]), b.attachments.map((a) => a.name), b.activity, b.proposals.map((p) => [p.pageLayout?.title, p.pageLayout?.labels])]), /문체부|문화체육관광부/);
   // 첨부(원문·.skill — 안의 예시 문서까지)와 튜토리얼 원문 사본에 담당자 이름·전화·저장자 계정이 없다
   const answers = loadSourceAnswers(ROOT, 'agency-skill');
   const masked = [];   // (public copy: the masked staff names are checked in the private tree only)

@@ -83,6 +83,85 @@ Windows·Android 앱, 웹 편집기, 크롬 확장에도 들어 있습니다. �
 > OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 > SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## OpenJPEG (BSD 2-Clause) — pdf.js 의 JPEG 2000 해독기
+
+PDF 변환은 pdf.js 가 풀지 못한 JPEG 2000 그림을 읽을 때 OpenJPEG 를 씁니다. `engine/pdf2/openjpeg.js` 는
+[pdf.js](https://github.com/mozilla/pdf.js)(`pdfjs-dist` 의 `wasm/openjpeg_nowasm_fallback.js`)를 고치지 않고 옮긴 것이고, 고지는 `engine/pdf2/openjpeg.LICENSE.txt` 에도 있습니다.
+Windows·Android 앱, 웹 편집기, 크롬 확장에도 들어 있습니다(크롬 확장은 그 안의 자료 글만 `pdf-tables/openjpeg.json` 으로 나눠 둡니다). 조건 전문:
+
+> Copyright (c) 2024, Mozilla Foundation
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this
+> list of conditions and the following disclaimer.
+>
+> 2. Redistributions in binary form must reproduce the above copyright notice,
+> this list of conditions and the following disclaimer in the documentation
+> and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+>
+> The copyright in this software is being made available under the 2-clauses
+> BSD License, included below. This software may be subject to other third
+> party and contributor rights, including patent rights, and no such rights
+> are granted under this license.
+>
+> Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
+> Copyright (c) 2002-2014, Professor Benoit Macq
+> Copyright (c) 2003-2014, Antonin Descampe
+> Copyright (c) 2003-2009, Francois-Olivier Devaux
+> Copyright (c) 2005, Herve Drolon, FreeImage Team
+> Copyright (c) 2002-2003, Yannick Verschueren
+> Copyright (c) 2001-2003, David Janssens
+> Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
+> Copyright (c) 2012, CS Systemes d'Information, France
+>
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions
+> are met:
+> 1. Redistributions of source code must retain the above copyright
+> notice, this list of conditions and the following disclaimer.
+> 2. Redistributions in binary form must reproduce the above copyright
+> notice, this list of conditions and the following disclaimer in the
+> documentation and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+> ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+> LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+> CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+> SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+> INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+> CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+> ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+> POSSIBILITY OF SUCH DAMAGE.
+
+## 글꼴에서 잰 수치 표
+
+조판 엔진과 PDF 변환에는 글꼴을 재서 만든 표가 들어 있습니다. **글꼴 파일과 글자 윤곽은 들어 있지 않습니다.**
+
+- `vendor/rhwp/src/renderer/font_metrics_local.*` 등: 글꼴 이름과 글자마다의 진행 폭. 줄을 나누는 데 씁니다.
+- `engine/pdf2/fontwidths.js`·`fontnames.js`: 글꼴 이름, PDF 에 적히는 이름, 글자 진행 폭. PDF 의 글꼴을 알아보고 글자 간격을 맞추는 데 씁니다.
+- `engine/pdf2/glyphrefs.js`·`otfshapes.js`: 글자마다의 진행 폭·상자 크기·넓이와 10×10 또는 5×5 칸의 농도. 그림으로 저장된 글자를 알아보는 데 쓰며, 글자를 그릴 수는 없습니다.
+
+표에 적힌 글꼴의 이름과 글꼴 자체의 권리는 각 권리자에게 있습니다. 표에 이름이 있다고 그 글꼴이 이 프로그램에 들어 있거나 재배포가 허락된 것은 아닙니다.
+잰 글꼴 가운데 Pretendard 와 페이퍼로지(Paperlogy)는 글꼴 파일에 SIL Open Font License 1.1 로 적혀 있고, 나눔스퀘어 네오는 글꼴 파일에 저작권 표시(NAVER Corp.)만 있습니다.
+함께 싣는 글꼴은 아래 '편집기 글꼴' 과 위 GenOffice 절에 적은 것뿐입니다.
+
 ## 편집기 글꼴
 
 `studio/dist/fonts/` 의 웹 글꼴은 각 글꼴의 배포 허용 라이선스(SIL OFL 등)를 따릅니다 — 목록과 라이선스: `studio/dist/fonts/FONTS.md`, `studio/dist/fonts/licenses/`.

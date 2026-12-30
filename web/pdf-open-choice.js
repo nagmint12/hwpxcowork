@@ -26,10 +26,11 @@ export const pdfOcrOn = () => { if (!feats().pdfOcr) return false; try { return 
 const setPdfOcr = (on) => { try { if (on) localStorage.setItem(ocrKey(), '1'); else localStorage.removeItem(ocrKey()); } catch { /* 저장 못 함 — 이번만 */ } };
 
 /** 고른 PDF 들을 어떻게 열까 → 'hwpx' | 'view' | 'pptx' | null(취소). 한 번에 고른 PDF 는 한 번만 묻는다 */
-export function askPdfOpen({ names, canView }) {
+// practice = 튜토리얼 연습(tutorial-modules/pdf-convert.js) — 안내 카드(.tour z-index 9000)가 이 창 위에 보이게 창을 그 아래에 둔다
+export function askPdfOpen({ names, canView, practice = false }) {
   return new Promise((resolve) => {
     const list = (names || []).map((n) => String(n || '').split(/[\\/]/).pop());
-    const back = document.createElement('div'); back.className = 'agency-style-backdrop';
+    const back = document.createElement('div'); back.className = 'agency-style-backdrop'; if (practice) back.style.zIndex = '8990';
     const box = document.createElement('div'); box.className = 'agency-style-dialog'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-labelledby', 'pdf-open-title'); box.dataset.testid = 'pdf-open-choice';
     const h = document.createElement('h2'); h.id = 'pdf-open-title'; h.textContent = 'PDF 열기';

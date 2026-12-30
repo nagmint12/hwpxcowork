@@ -5,7 +5,7 @@
 // 반영·거절·되돌리기가 개체와 함께: server/service.js _insertObjectBlanks·_attachmentApplied·_attachmentUndoRefs). 캡션 자리·폭·배치는 엔진이 같은 다수 꼴로 정한다(engine/doc.js _tableModel·insertTableAfter — engine/object-conventions.js).
 // 차례: ① 문서에 지정한 기관 서식 skill 의 관찰(manifest analysis.examples[0].object_conventions.typical) ② 문서의 다수 ③ 표준서식(엔진 기본).
 // op 가 준 값(like·look·width_mm·align)은 그대로 두고 서버가 빼거나 막지 않는다.
-import { objectMajority, typicalOf, placeText, formText, placementText, widthText } from '../engine/object-conventions.js';
+import { objectMajority, typicalOf, usableNumberForm, placeText, formText, placementText, widthText } from '../engine/object-conventions.js';
 import { blanksAfter, blanksBefore, paragraphBox } from '../engine/agency/spacing.js';
 import { captionPlacement } from '../engine/caption-place.js';
 import { forcedPageBreak } from '../engine/formatting.js';
@@ -101,7 +101,7 @@ function tableConv(doc, d) {
  *  - 폭(표만): 좁은 다수 폭(90% 아래)은 캡션 있는 새 표에 conv 로, 90% 이상은 대표를 본보기로 쓸 때만(예전 규칙이 대표 표 폭을 쓴다). 그림 폭은 다수를 쓰지 않는다
  * → { parts:[글], caption:boolean(캡션 자리를 적었나) }
  */
-function shapeClaims(kind, d, op, { skill }) {
+function shapeClaims(kind, d, op, { skill, form = false }) {
   const parts = [];
   const plain = !op.like && !op.look;
   const repUsed = !skill && d.agree && d.basis !== 'all';
@@ -110,6 +110,8 @@ function shapeClaims(kind, d, op, { skill }) {
     caption = true;
     parts.push(`캡션 ${placeText(d.caption.align ? `${d.caption.side}:${d.caption.align}` : d.caption.side)}${repUsed && d.number_form && d.number_form !== 'none' ? ` ${formText(d.number_form)}` : ''}`);
   }
+  // [hwpx-cowork] 2026-12-30 지정된 기관 서식의 번호 꼴 — like 가 아닌 새 표·그림의 캡션에(엔진이 앞뒤 글을 이 꼴로 짓는다)
+  if (op.caption && skill && form && !op.like && usableNumberForm(d.number_form)) parts.push(`캡션 번호 ${formText(usableNumberForm(d.number_form))}`);
   if (d.blank_before != null) parts.push(`${KO[kind]} 앞 빈 문단 ${d.blank_before}`);
   if (d.blank_after != null) parts.push(`${KO[kind]} 뒤 빈 문단 ${d.blank_after}`);
   if (repUsed && plain && d.placement) parts.push(placementText(d.placement));
@@ -167,6 +169,8 @@ export function objectDefaultsOps(doc, ops, { skill = null, hasStyle = () => tru
       } else if (need < 0) row.extra.push(`${bind.side === 'after' ? '뒤' : '앞'} 빈 문단 ${bind.n}개 · 이번 ${existing}개(있는 빈 문단은 그대로)`);   // [hwpx-cowork] 2026-12-11 레인 W: 짧게(실험 1~8 영수증 326번)
     }
   }
+  // 문서에 이미 자동 번호 캡션이 있으면 그 번호 꼴을 잇는다(한 문서에 '[표 1]'과 '<표 -2>'가 섞이지 않게) — 기관 서식의 번호 꼴은 첫 캡션에만
+  const own = {}; const numbered = (kind) => (own[kind] ??= [typicalOf(objectMajority(doc, kind))?.number_form].some((x) => x && x !== 'none'));
   // 영수증 — 개체 op 마다 한 줄. 표는 이 때 정한 캡션 자리·폭을 conv 로 엔진에 넘긴다(반영 때 같은 호출의 새 표가 다수를 바꿔도 영수증과 같게 — engine/object-conventions.js newTableFit)
   for (const seq of seqs) {
     if (!anchorOf(doc, seq.after)) continue;
@@ -175,12 +179,14 @@ export function objectDefaultsOps(doc, ops, { skill = null, hasStyle = () => tru
       const d = defaults[e.object]; const op = e.entry.op; const i = e.entry.index;
       const noted = !!d && (!!skill?.[e.object] || d.of >= 2);   // 개체 하나는 관례가 아니다(MAJORITY_MIN) — 예전 알림 그대로
       const row = rows.get(e.entry);
-      const claim = noted ? shapeClaims(e.object, d, op, { skill: !!skill?.[e.object] }) : { parts: [], caption: false };
+      const claim = noted ? shapeClaims(e.object, d, op, { skill: !!skill?.[e.object], form: !numbered(e.object) }) : { parts: [], caption: false };
       // 제안에 실을 것(op 에 셀 수 없는 칸으로 — server/mcp2/ops.js 가 표·그림 제안 입력에 옮긴다). conv 가 있어야 엔진이 개체 관례(다수 대표)를 쓴다 — 없으면 예전 규칙
       const od = { noted: claim.caption };   // noted: 캡션 자리를 이 줄에 적었으면 ops.js 의 '캡션 자리 =' 알림을 거듭 내지 않는다
       if (e.object === 'table' && !op.like && !op.look) od.conv = tableConv(doc, noted ? d : null);
       // 그림: 문서 다수의 대표(엔진이 반영 때 고른다) + 지정된 기관 서식 skill 이 관찰한 캡션 자리
       if (e.object === 'figure' && !op.replace) od.conv = skill?.figure && d?.caption && d.caption !== 'none' ? { caption: d.caption } : {};
+      const form = op.caption && !op.like && skill?.[e.object] && !numbered(e.object) ? usableNumberForm(d?.number_form) : null;   // [hwpx-cowork] 2026-12-30 예시의 번호 꼴('<표 -#>')
+      if (form && e.object === 'table') od.numberForm = form; else if (form && od.conv) od.conv.number_form = form;
       if (row?.blanks.before.length || row?.blanks.after.length) od.blanks = { before: row.blanks.before, after: row.blanks.after };
       Object.defineProperty(op, '_objectDefaults', { value: od, enumerable: false, configurable: true });
       if (!noted) continue;

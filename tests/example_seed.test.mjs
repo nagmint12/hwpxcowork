@@ -16,15 +16,15 @@ import { installedExamplesConfig, installedTutorialConfig } from '../server/conf
 const TITLE = '[예시] 5페이지 논문작성';
 // 2026-12-15 사용자 지시: 처음 넣는 예시 = 반영 직전 튜토리얼 문서 둘(server/examples/seed.json) — paper-5p 는 묶음에만 남고 config.examples.ids 로만 넣는다
 // 2026-12-21 사용자 지시: 셋째 '[예시] HWPX Cowork 소개 논문'(example-cowork-paper — tests/example_cowork_paper.test.mjs)
-const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능', '[예시] HWPX Cowork 소개 논문'];
+const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능', '[예시] HWPX Cowork 소개 논문', '[예시] 데이터로 읽는 대학과 AI (가상보고서)'];
 const OWNER = '홍길동';
 // 배포 묶음의 개인 정보 검사(scripts/package-portable.mjs PRIVATE_TERMS)와 같은 낱말 + 원본에 있던 이름·연결 이름
 const PRIVATE = [/ChatGPT\s*\(?Edu\)?/, /공유자/, /[\w.+-]+@(?:gmail|naver|daum)\.com/i,
   /[A-Za-z]:[\\/]+Users[\\/]+\w/, /개인 키/];
 
 test('예시 묶음: 개인 정보 없음 · 첨부 모두 있음 · 대기 제안 69건(거둔 27건) · 사람 이름 자리는 {{OWNER}}', () => {
-  assert.deepEqual(exampleIds(), ['example-cowork-paper', 'paper-5p', 'tutorial-agency-pptx', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
-  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill', 'example-cowork-paper', 'tutorial-agency-pptx'], '처음 넣는 것은 seed.json 의 넷 — 넷째는 PPTX(2026-12-29, tests/example_agency_pptx.test.mjs · office 가 꺼진 서버에는 없다)(차례 = seed.json — Pages 첫 방문은 첫 것)');
+  assert.deepEqual(exampleIds(), ['example-cowork-paper', 'example-data-ai-report', 'paper-5p', 'tutorial-agency-pptx', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
+  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill', 'example-cowork-paper', 'example-data-ai-report', 'tutorial-agency-pptx'], '처음 넣는 것은 seed.json 의 다섯 — 넷째는 가상보고서(2026-12-30, tests/example_data_ai_report.test.mjs), 다섯째는 PPTX(2026-12-29, tests/example_agency_pptx.test.mjs · office 가 꺼진 서버에는 없다)(차례 = seed.json — Pages 첫 방문은 첫 것)');
   assert.deepEqual(seedIds(EXAMPLES_DIR, { examples: { seed: true, ids: ['paper-5p', 'nope'] } }), ['paper-5p'], 'config.examples.ids 가 이긴다(없는 id 는 뺀다)');
   const dir = path.join(EXAMPLES_DIR, 'paper-5p');
   const text = fs.readFileSync(path.join(dir, 'example.json'), 'utf8');
@@ -58,11 +58,11 @@ test('설치한 앱(Windows 앱·설치 도우미)의 예전 프로필: examples
   try {
     delete process.env.HWPX_COWORK_DESKTOP_MANAGED;
     assert.equal(installedExamplesConfig({}), undefined, '중앙 서버(운영): 칸이 없으면 없음');
-    assert.deepEqual(installedExamplesConfig({ installation: { guided: true } }), { seed: true }, '설치 도우미 프로필');
+    assert.deepEqual(installedExamplesConfig({ installation: { guided: true } }), { seed: true, formats: true }, '설치 도우미 프로필 — 기본 보고서 서식까지(2026-12-30)');
     assert.deepEqual(installedExamplesConfig({ installation: { guided: true }, examples: { seed: false } }), { seed: false });
     assert.deepEqual(installedTutorialConfig({ tutorial: { enabled: true, provider: 'x' } }, root), { enabled: true, provider: 'x' }, '중앙 서버 튜토리얼 설정 그대로');
     process.env.HWPX_COWORK_DESKTOP_MANAGED = '1';
-    assert.deepEqual(installedExamplesConfig({}), { seed: true }, 'Windows 앱이 띄운 서버');
+    assert.deepEqual(installedExamplesConfig({}), { seed: true, formats: true }, 'Windows 앱이 띄운 서버');
     assert.deepEqual(installedExamplesConfig({ examples: { seed: false } }), { seed: false }, '명시적으로 끈 것은 그대로');
     // 튜토리얼: 예전 판이 남긴 { enabled:false } 와, 튜토리얼 설정을 고쳐 저장한 예전 프로필(preset 칸 없음) 모두 간소 구성. preset 을 적었으면 그대로
     assert.equal(installedTutorialConfig({ tutorial: { enabled: false } }, root).preset, 'app');
@@ -88,15 +88,15 @@ test('예전 판에서 업데이트(문서가 있는 데이터 폴더·examples 
   fs.writeFileSync(srv.configPath, JSON.stringify({ ...cfg, installation: { guided: true, mode: 'personal' } }, null, 1));
   await srv.restart();
   const seeded = await examples();
-  assert.deepEqual(seeded.map((d) => d.title).sort(), [...FIRST].sort(), '업데이트 뒤 첫 실행에 예시 셋(설치 앱은 기관 서식 켬 — paper-5p 는 넣지 않는다)');
+  assert.deepEqual(seeded.map((d) => d.title).sort(), [...FIRST].sort(), '업데이트 뒤 첫 실행에 예시 넷(설치 앱은 기관 서식 켬 — paper-5p 는 넣지 않는다)');
   for (const d of seeded) assert.ok((await admin(`/api/docs/${d.id}/proposals?status=pending`)).length > 0, `${d.title}: 반영 직전(대기 제안)`);
   assert.ok((await admin('/api/docs')).some((d) => d.id === own.id), '있던 문서는 그대로');
   assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(srv.configPath, 'utf8')), 'examples'), '설정 파일은 고치지 않는다');
   await srv.restart();
-  assert.equal((await examples()).length, 3, '다시 켜도 셋');
+  assert.equal((await examples()).length, 4, '다시 켜도 넷');
   await admin(`/api/docs/${seeded[0].id}`, { method: 'DELETE' });
   await srv.restart();
-  assert.equal((await examples()).length, 2, '지운 것은 다시 넣지 않는다');
+  assert.equal((await examples()).length, 3, '지운 것은 다시 넣지 않는다');
 
   // 3) Windows 앱이 띄운 서버라도 examples: { seed: false } 면 넣지 않는다
   const off = await startServer({ users: [{ name: OWNER, role: 'admin' }], config: { tutorial: { enabled: false }, examples: { seed: false } }, env: { HWPX_COWORK_DESKTOP_MANAGED: '1' } });
@@ -105,11 +105,11 @@ test('예전 판에서 업데이트(문서가 있는 데이터 폴더·examples 
   assert.ok(!fs.existsSync(path.join(off.dataDir, SEED_MARK)));
 });
 
-test('개인용 앱 기본 튜토리얼 구성 — 결과보고서·AI로 보고서 만들기·기관 서식 기능·PPT 기관 서식 기능(2026-12-29 사용자 지시)·AI 연결·관리자 참고만 켜짐(차례 = 2026-12-15 사용자 지시, 제목은 기본 구성 그대로)', () => {
+test('개인용 앱 기본 튜토리얼 구성 — 결과보고서·AI로 보고서 만들기·기관 서식 기능·PPT 기관 서식 기능(2026-12-29 사용자 지시)·PDF 바꾸기·AI 연결만 켜짐(관리자 참고는 2026-12-30 사용자 지시로 끔)(차례 = 2026-12-15 사용자 지시, 제목은 기본 구성 그대로)', () => {
   const d = normalizeTutorialDefinition(appTutorialDefinition());
   validateTutorialStepReferences(d);
   const on = d.courses.filter((c) => c.enabled);
-  assert.deepEqual(on.map((c) => c.id), ['report', 'ai-work', 'agency-skill', 'agency-pptx', 'ai-connect', 'admin']);
+  assert.deepEqual(on.map((c) => c.id), ['report', 'ai-work', 'agency-skill', 'agency-pptx', 'pdf-convert', 'ai-connect']);
   assert.equal(d.courses.find((c) => c.id === 'example-doc')?.enabled, false, '예시 문서 작성은 목록에 남고 꺼짐');
   const base = defaultTutorialDefinition();
   for (const c of on) assert.equal(c.title, base.courses.find((x) => x.id === c.id).title);
@@ -165,10 +165,10 @@ test('개인용 앱 서버: 처음 켜면 예시 문서가 개인 문서함에 �
   assert.equal(done.counts.applied, 68);
   assert.equal((await admin(`/api/docs/${id}/proposals?status=pending`)).length, 0);
 
-  // 튜토리얼 목록 = 다섯(2026-12-15 사용자 지시 차례 — 설치 앱은 기관 서식 켬). PPT 과정은 office 문서가 꺼진 이 서버에는 없다(켠 서버는 tests/tutorial_agency_pptx.test.mjs)
+  // 튜토리얼 목록 = 다섯(2026-12-15 사용자 지시 차례 + 12-30 PDF 바꾸기 — 설치 앱은 기관 서식 켬). PPT 과정은 office 문서가 꺼진 이 서버에는 없다(켠 서버는 tests/tutorial_agency_pptx.test.mjs)
   const tut = await admin('/api/tutorial');
   assert.equal(tut.enabled, true);
-  assert.deepEqual(tut.items.map((x) => x.id), ['report', 'ai-work', 'agency-skill', 'ai-connect', 'admin']);
+  assert.deepEqual(tut.items.map((x) => x.id), ['report', 'ai-work', 'agency-skill', 'pdf-convert', 'ai-connect']);
   assert.deepEqual(tut.items.map((x) => x.number), [1, 2, 3, 4, 5]);
 
   // 다시 켜도 하나 — 표지 파일을 잃어도 같은 예시가 있으면 넣지 않는다

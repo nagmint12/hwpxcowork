@@ -6,6 +6,7 @@
  * '넣을 자리' 길(engine/insert-target.ts)이라 머리말·꼬리말·각주 편집 중이면 그 안에 들어간다.
  * 한/글의 문서 정보 상용구(지은이·저장 날짜·쪽 번호 …)와 '준말 + Alt+I 로 펼치기'는 아직 없다.
  */
+import { toTextOffset } from '../engine/caret-offset';
 import type { CommandServices } from '@/command/types';
 import { insertTextAtPlace } from '@/engine/insert-target';
 import { ModalDialog } from './dialog';
@@ -54,8 +55,9 @@ export function selectedPlainText(services: CommandServices): string | null {
     && start.parentParaIndex === end.parentParaIndex && JSON.stringify(start.cellPath ?? null) === JSON.stringify(end.cellPath ?? null)
     && start.cellIndex === end.cellIndex;
   if (!samePara) return null;
-  const from = Math.min(start.charOffset, end.charOffset);
-  const count = Math.abs(end.charOffset - start.charOffset);
+  const a = toTextOffset(services.wasm, start), b = toTextOffset(services.wasm, end); // [hwpx-cowork] 캐럿 자리 → 글자 번호
+  const from = Math.min(a, b);
+  const count = Math.abs(b - a);
   if (!count) return null;
   try {
     if (start.parentParaIndex === undefined) return services.wasm.getTextRange(start.sectionIndex, start.paragraphIndex, from, count);

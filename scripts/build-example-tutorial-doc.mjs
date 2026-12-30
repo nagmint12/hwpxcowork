@@ -2,9 +2,10 @@
 //   '[튜토리얼] 예시 문서 작성'  → server/examples/tutorial-example-doc/
 //   '[튜토리얼] 기관서식기능'    → server/examples/tutorial-agency-skill/ (기관 서식 학습 요청 + 그 서식으로 쓴 요청 — 지시는 원래 요청 그대로, 사용자 허락)
 //   '[예시] HWPX Cowork 소개 논문' → server/examples/example-cowork-paper/ (2026-12-21 — 운영 문서의 실제 AI 답, 튜토리얼 과정 없음 · 아래 BUNDLES 의 replay)
+//   '[예시] 데이터로 읽는 대학과 AI (가상보고서)' → server/examples/example-data-ai-report/ (2026-12-30 — 운영 문서의 실제 AI 답, 기관 서식 묶음을 붙인 요청 · replay)
 //   '[튜토리얼] PPT 기관서식기능' → server/examples/tutorial-agency-pptx/ (2026-12-29 — PowerPoint 문서. 운영 서버에서 실제 AI 가 낸 학습·작성의 기록
 //     scripts/example-sources/agency-pptx.json·.skill 을 임시 office 저장소에 다시 내어 만든다 · 아래 buildPptx)
-//   node scripts/build-example-tutorial-doc.mjs [tutorial-example-doc|tutorial-agency-skill|example-cowork-paper|tutorial-agency-pptx]   (없으면 모두)
+//   node scripts/build-example-tutorial-doc.mjs [tutorial-example-doc|tutorial-agency-skill|example-cowork-paper|example-data-ai-report|tutorial-agency-pptx]   (없으면 모두)
 // 튜토리얼과 같은 길로 만든다: 임시 data 폴더에서 연습 문서를 열고 지시를 보내 예시 답변(tutorial/*-answers.json)이 낸 제안·요청·첨부를
 // 그대로 묶음에 옮긴다 — 실제 AI·웹을 부르지 않는다. 사람 이름은 '관리자'(사용자 지시 — 원래 요청자 이름 대신)로 만들고, 묶음에는 그 이름 칸을
 // '{{OWNER}}'(넣을 때 앱 주인 이름 — server/example-docs.js personalize)로 적는다(2026-12-18 — 고정 이름이면 방문자·앱 주인에게 '남의 AI 작업'이라
@@ -41,13 +42,17 @@ const BUNDLES = {
   'tutorial-example-doc': { title: '[튜토리얼] 예시 문서 작성', tutorialId: 'example-doc', source: '예시 문서 작성.hwpx',
     requests: (a) => [{ step: 'E1', instruction: a.instruction }] },
   // 기관 서식 학습(G1 — 누리집 문서를 받아 skill 저장)과 그 서식으로 쓰기(G2). 학습 요청은 문서 제안이 없고 원문·.skill 첨부가 남는다
-  'tutorial-agency-skill': { title: '[튜토리얼] 기관서식기능', tutorialId: 'agency-skill', source: '기관 서식 기능.hwpx', requires: ['agencySkill'],
+  'tutorial-agency-skill': { title: '[튜토리얼] 기관서식기능', tutorialId: 'agency-skill', source: '기관 서식 기능.hwpx', rev: 3, requires: ['agencySkill'],   // rev 3 = 2026-12-30 지시·요약·서식·파일 이름의 기관 이름을 OO부로
     requests: (a) => [{ step: 'G1', instruction: a.instructions.G1 }, { step: 'G2', instruction: a.instructions.G2 }] },
   // [hwpx-cowork] 2026-12-21 사용자 지시('[예시]로 제시하고 반영 버튼을 눌러 직접 작성되는 걸 확인시키는 문서 — 다른 두 기본 문서와 같게'):
   // 운영 문서에서 실제 AI 가 새 문서(빈 표준서식 server/templates/blank.hwpx)에 낸 마지막 edit 를 예시 답(scripts/example-sources/cowork-paper.json —
   // 만든 길 artifacts/example-090-20261223/ — 12-23 사용자가 새로 만든 문서로 바꿈, 앞 것은 배포한 적 없음)으로 다시 낸다. 튜토리얼 과정이 없는 예시라 튜토리얼 대신 '예시 답변' 서버 AI 자리로 낸다(replay)
   // 표 여섯이 표 꼴(look)을 쓴다 → 기관 서식을 끈 서버에서는 반영되지 않으니 넣지 않는다(requires). 설치 앱·Pages 는 켜져 있다
   'example-cowork-paper': { title: '[예시] HWPX Cowork 소개 논문', rev: 1, requires: ['agencySkill'], replay: 'scripts/example-sources/cowork-paper.json', base: 'server/templates/blank.hwpx' },
+  // [hwpx-cowork] 2026-12-30 사용자 지시(1.0.0 의 기본 예시 — 운영 문서의 글·표·참고문헌은 그대로, 로고를 지우고 그림만 새로 그림). 바탕은 그 기관 서식으로 시작한
+  // 새 문서(스타일·쪽 설정만 든 빈 문서)이고 서식 묶음(.skill)을 요청에 붙인다. 자료 scripts/example-sources/data-ai-report/
+  'example-data-ai-report': { title: '[예시] 데이터로 읽는 대학과 AI (가상보고서)', rev: 2, requires: ['agencySkill'], replay: 'scripts/example-sources/data-ai-report.json', base: 'scripts/example-sources/data-ai-report/base.hwpx', memoLine: true,
+    plainLabels: /교육부|한국교육개발원|한국대학교육협의회|KEDI|KCUE|HEPI|UNESCO|유네스코|Bastani|Kestin|와튼|하버드/ },
   // [hwpx-cowork] 2026-12-29 사용자 지시('pptx 의 실제 기관서식기능도 예시로 … 데모(반영버튼) 또는 예시 문서도 작성해줘, 튜토리얼에 들어갈거야')
   'tutorial-agency-pptx': { title: '[튜토리얼] PPT 기관서식기능', rev: 1, requires: ['agencySkill', 'office'], pptx: 'scripts/example-sources/agency-pptx.json' },
 };
@@ -128,6 +133,16 @@ async function build(exampleId) {
       const out = Object.fromEntries(Object.entries(r).filter(([k]) => !DROP.includes(k)));
       return { ...out, route: 'server', routeWanted: 'server', tutorialSession: false, memoId: null, claim: null };
     });
+    // [hwpx-cowork] 2026-12-30 만들 때는 메모를 껐지만(위) 넣을 때는 맨 앞에 작업 기록 메모 문단을 쓴다 — 첫 넣기가 새 구역(new_section)인 예시는 그 문단이 메모 자리임을
+    // 적어 둔다(server/service.js pageLayout.memoLine). false 로 두면 반영할 때 구역이 나뉘어 표지 앞에 빈 쪽이 생긴다
+    if (spec.memoLine) for (const p of meta.proposals) if (p.pageLayout?.fillFirst) p.pageLayout.memoLine = true;
+    // [hwpx-cowork] 2026-12-30 사용자 지시(예시의 명령문·메모·제안 이름은 특정 기관을 가리키지 않게): 끼워 넣기 제안의 이름은 서버가 넣을 글의 첫머리를 따서 붙인다 —
+    // 그 첫머리에 기관·조사 이름(spec.plainLabels)이 있으면 '표 출처'로 바꿔 적는다. 본문에 들어갈 글(ops)은 그대로다
+    if (spec.plainLabels) for (const p of meta.proposals) if (p.pageLayout) {
+      p.pageLayout.labels = (p.pageLayout.labels || []).map((l) => (spec.plainLabels.test(l) ? l.replace(/ — 「[\s\S]*」$/, ' — 표 출처') : l));
+      for (const x of p.pageLayout.result || []) if (typeof x.first === 'string' && spec.plainLabels.test(x.first)) x.first = '표 출처';
+      if (spec.plainLabels.test(JSON.stringify([p.pageLayout.labels, p.pageLayout.title, p.pageLayout.result, p.log]))) throw new Error(`제안 #${p.pid} 의 이름에 기관 이름이 남았습니다`);
+    }
     const r = requests.at(-1);
     const bundle = ownerNames({
       format: 1, rev: spec.rev ?? REV, exampleId, ...(spec.requires ? { requires: spec.requires } : {}), title: spec.title, fileName: `${spec.title}.hwpx`,

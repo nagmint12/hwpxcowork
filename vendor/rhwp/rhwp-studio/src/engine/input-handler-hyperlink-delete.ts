@@ -1,4 +1,5 @@
 /** Delete/Backspace로 링크 글자를 지울 때 필드와 표시 문자열을 한 단위로 제거한다. */
+import { toCaretOffsetAfterObjects, toTextOffset } from './caret-offset';
 import { hyperlinkTarget } from '@/core/hyperlink';
 import type { DocumentPosition } from '@/core/types';
 import type { WasmBridge } from '@/core/wasm-bridge';
@@ -23,8 +24,9 @@ export function tryConfirmDeleteHyperlink(
   const canEdit = () => !!self.canEditHyperlink?.() && !self.isFormMode?.() && self.isActive?.() !== false;
   if (!canEdit()) return false;
   const pos = structuredClone(position);
-  const deleteOffset = pos.charOffset - (direction === 'backward' ? 1 : 0);
-  if (deleteOffset < 0) return false;
+  const caretOffset = pos.charOffset - (direction === 'backward' ? 1 : 0);
+  if (caretOffset < 0) return false;
+  const deleteOffset = toTextOffset(self.wasm, pos, caretOffset); // [hwpx-cowork] 링크 범위는 글자 번호다
   let target, context;
   try {
     target = hyperlinkTarget(pos);
@@ -55,7 +57,7 @@ export function tryConfirmDeleteHyperlink(
           } else {
             wasm.deleteText(target.section, target.para, link.start, link.end - link.start);
           }
-          return { ...pos, charOffset: link.start };
+          return { ...pos, charOffset: toCaretOffsetAfterObjects(wasm, pos, link.start) };
         },
       });
     } catch (error) {

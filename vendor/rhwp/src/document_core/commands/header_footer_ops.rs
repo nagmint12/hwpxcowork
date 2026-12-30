@@ -8,6 +8,7 @@ use super::formatting::{
     char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta,
 };
 use crate::document_core::helpers::{
+    has_inline_object_at, text_to_logical_offset, text_to_logical_offset_after_objects,
     build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, parse_char_shape_mods,
     parse_json_i16_array, parse_para_shape_mods,
 };
@@ -310,7 +311,8 @@ impl DocumentCore {
 
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         let new_chars_count = text.chars().count();
-        let inserted_at = hf_para.insert_text_at(char_offset, text);
+        let after_object = has_inline_object_at(hf_para, char_offset); // [hwpx-cowork] 2026-12-30 로고 뒤에 넣는다
+        let inserted_at = hf_para.insert_text_at_caret(char_offset, text, after_object);
 
         // 리플로우 (머리말/꼬리말 영역 폭 기반)
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
@@ -437,7 +439,13 @@ impl DocumentCore {
                     hf_para_idx
                 )));
             }
-            let mut new_para = paragraphs[hf_para_idx].split_at(char_offset);
+            // [hwpx-cowork] 2026-12-30 `split_at` 은 논리 자리를 받는다. 합치기의 되돌리기(`restore_meta`)는 뒤 문단의 것이던 개체를
+            // 뒤 문단으로 돌려주고, Enter 는 개체 뒤에서 나눈다.
+            let at = if restore_meta.is_some() { text_to_logical_offset } else { text_to_logical_offset_after_objects }(
+                &paragraphs[hf_para_idx],
+                char_offset,
+            );
+            let mut new_para = paragraphs[hf_para_idx].split_at(at);
             if let Some(meta) = restore_meta {
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
@@ -640,21 +648,29 @@ impl DocumentCore {
         let (cursor_para, cursor_offset);
         {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+            // [hwpx-cowork] 2026-12-30 받은 글자 번호를 `split_at` 의 논리 자리로 — 고른 글의 양 끝에 붙은 개체는 남긴다.
+            let start_logical = text_to_logical_offset_after_objects(&paragraphs[start_para], start_offset);
+            let end_logical = if (start_para, start_offset) == (end_para, end_offset) {
+                start_logical
+            } else {
+                text_to_logical_offset(&paragraphs[end_para], end_offset)
+            };
 
             // 끝 문단의 선택 뒤 suffix를 서식·인라인 컨트롤과 함께 보존한다.
             let suffix = {
                 let mut end_snapshot = paragraphs[end_para].clone();
-                end_snapshot.split_at(end_offset)
+                end_snapshot.split_at(end_logical)
             };
 
             // 시작 문단은 선택 앞 prefix만 남긴다. 다문단이면 선택에 포함된 나머지
             // 문단을 제거하고 이 prefix가 결과의 첫 문단을 소유한다.
-            let _discarded_tail = paragraphs[start_para].split_at(start_offset);
+            let _discarded_tail = paragraphs[start_para].split_at(start_logical);
             if end_para > start_para {
                 paragraphs.drain((start_para + 1)..=end_para);
             }
 
-            paragraphs[start_para].insert_text_at(start_offset, lines[0]);
+            let after_object = has_inline_object_at(&paragraphs[start_para], start_offset);
+            paragraphs[start_para].insert_text_at_caret(start_offset, lines[0], after_object);
             let mut result_para = start_para;
             if lines.len() == 1 {
                 cursor_offset = start_offset + lines[0].chars().count();
@@ -1268,7 +1284,8 @@ impl DocumentCore {
 
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         // 반환·이벤트는 실제로 삽입된 위치를 쓴다 — 요청 값과 다를 수 있다.
-        let inserted_at = hf_para.insert_text_at(char_offset, marker);
+        let after_object = has_inline_object_at(hf_para, char_offset); // [hwpx-cowork] 2026-12-30
+        let inserted_at = hf_para.insert_text_at_caret(char_offset, marker, after_object);
 
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
 

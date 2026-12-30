@@ -7,6 +7,8 @@ import { userSettings } from '@/core/user-settings';
 import type { FontSet } from '@/core/user-settings';
 import { getLocalFonts } from '@/core/local-fonts';
 import { commandPopupAnchor } from './dom-utils';
+import { filterFontNames } from './font-name-search';
+import { fontIdsOf } from '@/core/font-ids';
 
 import { t } from '../i18n/index.ts';
 type FontMenuCategory = 'all' | 'current' | 'document' | 'fontSets' | 'system';
@@ -58,6 +60,9 @@ export class Toolbar {
   private styleDropdownInitialized = false;
   /** 한컴형 글꼴 메뉴. native select는 선택값/접근성 호환 상태로 유지한다. */
   private fontMenu: HTMLElement | null = null;
+  /** 목록의 이름 칸에 친 글과, 닫을 때 커서를 돌려줄 자리 */
+  private fontMenuQuery = '';
+  private fontMenuReturnFocus: HTMLElement | null = null;
   private fontMenuCategory: FontMenuCategory = 'document';
   private fontMenuDocumentFonts: string[] = [];
   private fontMenuCleanup: (() => void) | null = null;
@@ -300,28 +305,16 @@ export class Toolbar {
       const langVal = this.fontLang.value;
       if (langVal === 'all') {
         // 전체 언어 일괄 적용
-        const fontId = this.wasm.findOrCreateFontId(name);
-        if (fontId >= 0) {
-          this.eventBus.emit('format-char', { fontId } as CharProperties);
+        const fontIds = fontIdsOf(this.wasm, name); // [hwpx-cowork] 2026-12-30 번호는 언어마다 다르다
+        if (fontIds) {
+          this.eventBus.emit('format-char', { fontIds } as CharProperties);
         }
       } else {
-        // 특정 언어만 적용 (fontIds 배열)
-        const langIdx = parseInt(langVal, 10);
-        const fontId = this.wasm.findOrCreateFontIdForLang(langIdx, name);
-        if (fontId >= 0 && this.lastFontFamilies) {
-          // 현재 fontIds를 기반으로 해당 언어만 교체
-          const ids: number[] = [];
-          for (let i = 0; i < 7; i++) {
-            if (i === langIdx) {
-              ids.push(fontId);
-            } else {
-              // 다른 언어는 현재 글꼴 ID 유지 (기존 값 조회)
-              const existingName = this.lastFontFamilies[i] || this.lastFontFamilies[0];
-              ids.push(this.wasm.findOrCreateFontIdForLang(i, existingName));
-            }
-          }
-          this.eventBus.emit('format-char', { fontIds: ids } as CharProperties);
-        }
+        // [hwpx-cowork] 2026-12-30 고른 언어만 바꾼다. 종전에는 캐럿 자리의 일곱 언어 글꼴을 통째로 보내, 여러 글꼴이 섞인
+        // 선택의 다른 언어까지 캐럿 자리의 글꼴로 덮었다.
+        const langFontSlot = parseInt(langVal, 10);
+        const langFontId = this.wasm.findOrCreateFontIdForLang(langFontSlot, name);
+        if (langFontId >= 0) this.eventBus.emit('format-char', { langFontSlot, langFontId } as CharProperties);
       }
     });
 
@@ -823,7 +816,10 @@ export class Toolbar {
       button.setAttribute('role', 'tab');
       button.addEventListener('click', () => {
         this.fontMenuCategory = category.id;
+        this.fontMenuQuery = '';
+        search.value = '';
         this.renderFontMenu(menu);
+        search.focus();
       });
       categories.appendChild(button);
     }
@@ -835,9 +831,32 @@ export class Toolbar {
     heading.dataset.role = 'heading';
     const list = document.createElement('div');
     list.className = 'font-picker-list';
+    list.id = 'font-picker-list';
     list.dataset.role = 'list';
     list.setAttribute('role', 'listbox');
-    content.append(heading, list);
+    // [hwpx-cowork] 2026-12-30 목록이 열린 동안의 글쇠는 이 칸이 받는다. 종전에는 문서의 입력 칸에 커서가 남아, 글꼴 이름을 치면
+    // 그 글자가 문서로 들어가 고른 글을 지웠다. 문서의 선택은 그대로 두고, 닫을 때 커서만 문서로 돌려준다.
+    const search = document.createElement('input');
+    search.type = 'text';
+    search.className = 'font-picker-search';
+    search.autocomplete = 'off';
+    search.spellcheck = false;
+    search.placeholder = t('dialog.toolbar.fontSearch.placeholder');
+    search.setAttribute('role', 'combobox');
+    search.setAttribute('aria-label', t('dialog.toolbar.fontSearch.placeholder'));
+    search.setAttribute('aria-autocomplete', 'list');
+    search.setAttribute('aria-expanded', 'true');
+    search.setAttribute('aria-controls', list.id);
+    search.addEventListener('input', () => {
+      this.fontMenuQuery = search.value;
+      this.renderFontMenu(menu);
+    });
+    search.addEventListener('keydown', event => this.onFontSearchKey(event, menu));
+    // 목록·범주를 눌러도 커서는 이름 칸에 둔다(목록의 끌기 스크롤 막대는 그대로 쓴다).
+    menu.addEventListener('mousedown', (event) => {
+      if (event.target instanceof Element && event.target.closest('button')) event.preventDefault();
+    });
+    content.append(search, heading, list);
     menu.append(categories, content);
 
     const rect = this.fontName.getBoundingClientRect();
@@ -845,8 +864,11 @@ export class Toolbar {
     menu.style.top = `${Math.min(rect.bottom + 2, window.innerHeight - 360)}px`;
     document.body.appendChild(menu);
     this.fontMenu = menu;
+    this.fontMenuQuery = '';
+    this.fontMenuReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.fontName.setAttribute('aria-expanded', 'true');
     this.renderFontMenu(menu);
+    search.focus();
 
     const closeOnPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -854,7 +876,12 @@ export class Toolbar {
       this.closeFontMenu();
     };
     const closeOnKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') this.closeFontMenu();
+      if (event.key !== 'Escape' || event.isComposing) return;
+      // 이 Esc 는 목록만 닫는다 — 문서의 선택·셀 블록을 푸는 Esc 로 이어지지 않는다.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.closeFontMenu();
+      this.restoreFocusAfterFontMenu();
     };
     document.addEventListener('pointerdown', closeOnPointerDown, true);
     window.addEventListener('keydown', closeOnKeyDown, true);
@@ -874,16 +901,53 @@ export class Toolbar {
     this.fontName.setAttribute('aria-expanded', 'false');
   };
 
+  /** 이름 칸에서 닫은 뒤 커서를 원래 자리(문서)로 — 글꼴을 고른 때는 format-char 처리기가 돌려준다. */
+  private restoreFocusAfterFontMenu(): void {
+    const target = this.fontMenuReturnFocus;
+    this.fontMenuReturnFocus = null;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }
+
+  private onFontSearchKey(event: KeyboardEvent, menu: HTMLElement): void {
+    // 한글 조합을 끝내는 Enter·화살표는 고르기가 아니다.
+    if (event.isComposing || event.keyCode === 229) return;
+    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10 }[event.key];
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('.font-picker-option')];
+    if (step !== undefined) {
+      event.preventDefault();
+      const now = options.findIndex(option => option.classList.contains('active'));
+      if (options.length) this.markFontOption(menu, options[now < 0 ? 0 : Math.max(0, Math.min(options.length - 1, now + step))]);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      options.find(option => option.classList.contains('active'))?.click();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+    }
+  }
+
+  /** 화살표와 Enter 가 가리키는 글꼴 */
+  private markFontOption(menu: HTMLElement, option: HTMLElement | undefined): void {
+    menu.querySelector('.font-picker-option.active')?.classList.remove('active');
+    const search = menu.querySelector<HTMLInputElement>('.font-picker-search');
+    if (!option) { search?.removeAttribute('aria-activedescendant'); return; }
+    option.classList.add('active');
+    search?.setAttribute('aria-activedescendant', option.id);
+    option.scrollIntoView({ block: 'nearest' });
+  }
+
   private renderFontMenu(menu: HTMLElement): void {
     const heading = menu.querySelector<HTMLElement>('[data-role="heading"]');
     const list = menu.querySelector<HTMLElement>('[data-role="list"]');
     if (!heading || !list) return;
-    const category = FONT_MENU_CATEGORIES.find(item => item.id === this.fontMenuCategory)!;
-    const entries = this.getFontMenuEntries(this.fontMenuCategory)
-      .sort((left, right) => compareFontNames(left.label, right.label));
+    // 이름을 치면 고른 범주와 상관없이 모든 글꼴에서 찾는다.
+    const query = this.fontMenuQuery.trim();
+    const shownCategory: FontMenuCategory = query ? 'all' : this.fontMenuCategory;
+    const category = FONT_MENU_CATEGORIES.find(item => item.id === shownCategory)!;
+    const entries = filterFontNames(this.getFontMenuEntries(shownCategory)
+      .sort((left, right) => compareFontNames(left.label, right.label)), query);
     heading.textContent = `${category.label} (${entries.length})`;
     for (const button of menu.querySelectorAll<HTMLButtonElement>('.font-picker-category')) {
-      const active = button.dataset.category === this.fontMenuCategory;
+      const active = button.dataset.category === shownCategory;
       button.classList.toggle('active', active);
       button.setAttribute('aria-selected', String(active));
     }
@@ -898,6 +962,8 @@ export class Toolbar {
       for (const entry of entries) {
         const button = document.createElement('button');
         button.type = 'button';
+        button.id = `font-picker-option-${fragment.childElementCount}`;
+        button.tabIndex = -1;
         button.className = 'font-picker-option';
         button.setAttribute('role', 'option');
         button.setAttribute('aria-selected', String(entry.value === this.fontName.value));
@@ -908,6 +974,9 @@ export class Toolbar {
       }
     }
     list.replaceChildren(fragment);
+    // 이름을 쳤으면 첫 글꼴, 아니면 지금 글꼴에서 시작한다.
+    this.markFontOption(menu, (query ? null : list.querySelector<HTMLElement>('[aria-selected="true"]'))
+      ?? (query ? list.querySelector<HTMLElement>('.font-picker-option') : null) ?? undefined);
   }
 
   private getFontMenuEntries(category: FontMenuCategory): FontMenuEntry[] {
@@ -951,10 +1020,12 @@ export class Toolbar {
 
   private selectFontMenuEntry(value: string): void {
     if (!value) return;
+    this.closeFontMenu();
+    // 커서를 먼저 문서로 돌려 놓고 적용한다 — 적용할 것이 없어도(같은 글꼴) 다음 글쇠는 문서로 간다.
+    this.restoreFocusAfterFontMenu();
     this.ensureFontOption(value);
     this.fontName.value = value;
     this.fontName.dispatchEvent(new Event('change', { bubbles: true }));
-    this.closeFontMenu();
   }
 
   /** 대표 글꼴 세트 이름으로 FontSet 검색 */

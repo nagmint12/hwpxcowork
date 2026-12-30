@@ -22,6 +22,7 @@ pub(crate) fn char_shape_mods_affect_text_flow(mods: &crate::model::style::CharS
         || mods.ratio_step.is_some()
         || mods.spacing_step.is_some()
         || mods.font_ids.is_some()
+        || mods.lang_font.is_some()
         || mods.ratios.is_some()
         || mods.spacings.is_some()
         || mods.relative_sizes.is_some()
@@ -256,6 +257,23 @@ fn reflow_body_paragraph_in_box(
 ) {
     para.line_segs.clear();
     reflow_line_segs(para, paragraph_box, styles, dpi);
+}
+
+/// 이름만 아는 새 글꼴(문서의 글꼴 목록에 더할 꼴)
+fn new_document_font(name: &str) -> crate::model::style::Font {
+    crate::model::style::Font {
+        raw_data: None,
+        name: name.to_string(),
+        alt_type: 0,
+        is_embedded: false,
+        bin_item_id_ref: String::new(),
+        resolved_bin_data_id: None,
+        alt_name: None,
+        type_info: None,
+        default_name: None,
+        subst_font: None,
+        native_program: None,
+    }
 }
 
 impl DocumentCore {
@@ -1158,113 +1176,69 @@ impl DocumentCore {
         }
     }
 
-    /// 글꼴 이름으로 font_id를 조회하거나 새로 생성한다 (네이티브).
+    /// 글꼴 이름으로 **일곱 언어 목록에서 모두 같은** 번호를 찾거나 만든다 (네이티브).
+    ///
+    /// [hwpx-cowork] 2026-12-30 글자 모양의 글꼴 번호는 언어마다 제 목록의 번호다. 종전에는 한글 목록의 번호 하나를 일곱 언어에
+    /// 그대로 써서, 목록의 차례가 언어마다 다른 문서는 영문이 조용히 다른 글꼴이 되고(맑은 고딕을 골랐는데 영문은 함초롬돋움),
+    /// 길이가 다른 문서는 없는 번호가 되어 저장이 거절됐다. 이제 일곱 목록의 같은 자리에 모두 그 이름이 있는 번호만 돌려주고,
+    /// 없으면 짧은 목록을 그 글꼴로 채워 같은 자리를 만든다. 편집기는 언어마다 번호를 구하는 `find_or_create_font_id_for_lang` 을 쓴다.
     pub fn find_or_create_font_id_native(&mut self, name: &str) -> i32 {
-        let font_faces = &self.document.doc_info.font_faces;
-
-        // 한글(0번) 카테고리에서 검색
-        if !font_faces.is_empty() {
-            for (idx, font) in font_faces[0].iter().enumerate() {
-                if font.name == name {
-                    return idx as i32;
-                }
+        let faces = &mut self.document.doc_info.font_faces;
+        while faces.len() < 7 {
+            faces.push(Vec::new());
+        }
+        let shared = (0..faces[0].len())
+            .find(|&id| faces.iter().take(7).all(|list| list.get(id).is_some_and(|font| font.name == name)));
+        if let Some(id) = shared {
+            return id as i32;
+        }
+        let new_font = new_document_font(name);
+        let new_id = faces.iter().take(7).map(Vec::len).max().unwrap_or(0);
+        let mut added = [0usize; 7];
+        for (list, added) in faces.iter_mut().take(7).zip(&mut added) {
+            while list.len() <= new_id {
+                list.push(new_font.clone());
+                *added += 1;
             }
         }
-
-        // 없으면 7개 전체 카테고리에 동일 이름으로 신규 등록
-        let new_font = crate::model::style::Font {
-            raw_data: None,
-            name: name.to_string(),
-            alt_type: 0,
-            is_embedded: false,
-            bin_item_id_ref: String::new(),
-            resolved_bin_data_id: None,
-            alt_name: None,
-            type_info: None,
-            default_name: None,
-            subst_font: None,
-            native_program: None,
-        };
-
-        let font_faces = &mut self.document.doc_info.font_faces;
-        // font_faces가 7개 미만이면 확장
-        while font_faces.len() < 7 {
-            font_faces.push(Vec::new());
-        }
-
-        let new_id = font_faces[0].len();
-        for lang in 0..7 {
-            font_faces[lang].push(new_font.clone());
-        }
-
-        // raw_stream 보존: 7개 언어 카테고리에 FACE_NAME surgical insert
-        if let Some(ref mut raw) = self.document.doc_info.raw_stream {
-            let face_data = crate::serializer::doc_info::serialize_face_name(&new_font);
-            let _ = crate::serializer::doc_info::surgical_insert_font_all_langs(raw, &face_data);
-        }
+        self.keep_raw_font_faces(&new_font, added);
         new_id as i32
     }
 
-    /// 특정 언어 카테고리에서 글꼴 이름으로 ID를 찾거나, 없으면 해당 카테고리에만 등록한다.
+    /// 그 언어의 목록에서 글꼴 이름으로 번호를 찾거나, 없으면 **그 목록에만** 더한다.
+    ///
+    /// [hwpx-cowork] 2026-12-30 종전에는 목록의 길이를 맞추려고 다른 여섯 언어에 첫 글꼴의 사본을 끼웠다. 저장하고 다시 열면 언어마다
+    /// 차례가 달라져, 그 문서에서 고른 글꼴이 다른 언어에서는 엉뚱한 글꼴이 됐다. 목록의 길이는 언어마다 달라도 된다
+    /// (HWPX `hh:fontface` 의 `fontCnt`, HWP5 `ID_MAPPINGS` 의 언어별 개수).
     pub fn find_or_create_font_id_for_lang(&mut self, lang: usize, name: &str) -> i32 {
         if lang >= 7 {
             return -1;
         }
-        let font_faces = &self.document.doc_info.font_faces;
-        if font_faces.len() <= lang {
-            return -1;
+        let faces = &mut self.document.doc_info.font_faces;
+        while faces.len() < 7 {
+            faces.push(Vec::new());
         }
-
-        // 해당 언어 카테고리에서 검색
-        for (idx, font) in font_faces[lang].iter().enumerate() {
-            if font.name == name {
-                return idx as i32;
-            }
+        if let Some(id) = faces[lang].iter().position(|font| font.name == name) {
+            return id as i32;
         }
-
-        // 없으면 해당 카테고리에만 등록 (다른 언어 카테고리 font_faces 길이 맞추기)
-        let new_font = crate::model::style::Font {
-            raw_data: None,
-            name: name.to_string(),
-            alt_type: 0,
-            is_embedded: false,
-            bin_item_id_ref: String::new(),
-            resolved_bin_data_id: None,
-            alt_name: None,
-            type_info: None,
-            default_name: None,
-            subst_font: None,
-            native_program: None,
-        };
-
-        let font_faces = &mut self.document.doc_info.font_faces;
-        while font_faces.len() < 7 {
-            font_faces.push(Vec::new());
-        }
-
-        // 모든 카테고리의 길이를 맞추기 위해 전체에 등록
-        let new_id = font_faces[lang].len();
-        for l in 0..7 {
-            if l == lang {
-                font_faces[l].push(new_font.clone());
-            } else {
-                // 다른 카테고리에는 placeholder 등록 (길이 동기화)
-                let placeholder = if !font_faces[l].is_empty() {
-                    // 첫 번째 폰트를 복제 (기본 글꼴)
-                    font_faces[l][0].clone()
-                } else {
-                    new_font.clone()
-                };
-                font_faces[l].push(placeholder);
-            }
-        }
-
-        // raw_stream 보존
-        if let Some(ref mut raw) = self.document.doc_info.raw_stream {
-            let face_data = crate::serializer::doc_info::serialize_face_name(&new_font);
-            let _ = crate::serializer::doc_info::surgical_insert_font_all_langs(raw, &face_data);
-        }
+        let new_font = new_document_font(name);
+        faces[lang].push(new_font.clone());
+        let new_id = faces[lang].len() - 1;
+        let mut added = [0usize; 7];
+        added[lang] = 1;
+        self.keep_raw_font_faces(&new_font, added);
         new_id as i32
+    }
+
+    /// 원본 DocInfo 스트림을 그대로 쓰는 문서(HWP5)면 언어마다 더한 글꼴만큼 그 스트림에도 끼운다.
+    fn keep_raw_font_faces(&mut self, font: &crate::model::style::Font, added: [usize; 7]) {
+        if let Some(raw) = self.document.doc_info.raw_stream.as_mut() {
+            let data = crate::serializer::doc_info::serialize_face_name(font);
+            for round in 0..added.into_iter().max().unwrap_or(0) {
+                let langs = added.map(|count| count > round);
+                let _ = crate::serializer::doc_info::surgical_insert_font(raw, &data, langs);
+            }
+        }
     }
 
     /// 글자 서식 적용 (네이티브) — 본문 문단

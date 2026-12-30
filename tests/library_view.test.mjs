@@ -104,3 +104,27 @@ test('문서 정렬: 이름(숫자 붙은 제목도 사람 순서)·마지막 �
   assert.deepEqual(sortFolders([{ id: 1 }, { id: 2 }], 'created-asc').map((f) => f.id), [1, 2]);
   assert.equal(sortOk('name-asc') && !sortOk('size-asc'), true);
 });
+
+// 목적: 날짜 기준으로 골라도 폴더는 늘 이름순이던 결함(2026-12-30 사용자 보고)이 되살아나지 않게 지킨다
+test('폴더 정렬: 화면에 보이는 마지막 수정(하위 폴더 문서까지)·올린 때 순, 빈 폴더는 늘 맨 뒤, 같으면 이름순', async () => {
+  const { sortFolders, folderTimes } = await import('../web/library-model.js');
+  const f = (id, name, createdAt, parentId = null) => ({ id, name, parentId, space: 'public', owner: null, createdAt });
+  const L = {
+    folders: [f('a', '가', '2026-12-03T00:00:00Z'), f('b', '나', '2026-12-01T00:00:00Z'), f('c', '다(빈 폴더)', '2026-12-02T00:00:00Z'), f('d', '라', '2026-12-04T00:00:00Z'), f('b2', '나의 하위', '2026-12-05T00:00:00Z', 'b')],
+    docs: [
+      { id: '1', folderId: 'a', updatedAt: '2026-12-22T01:00:00Z' }, { id: '2', folderId: 'b', updatedAt: '2026-12-10T01:00:00Z' },
+      { id: '3', folderId: 'b2', updatedAt: '2026-12-30T00:45:00Z' }, { id: '4', folderId: 'd', updatedAt: '2026-12-22T01:00:00Z' }, { id: '5', folderId: null, updatedAt: '2026-12-31T00:00:00Z' },
+    ],
+  };
+  const times = folderTimes(L);
+  assert.deepEqual([...times].sort(), [['a', '2026-12-22T01:00:00Z'], ['b', '2026-12-30T00:45:00Z'], ['b2', '2026-12-30T00:45:00Z'], ['d', '2026-12-22T01:00:00Z']]);
+  const top = foldersAt(L, { space: 'public', owner: null, folderId: null });
+  const ids = (s) => sortFolders(top, s, times).map((x) => x.id).join('');
+  assert.equal(ids('updated-desc'), 'badc');
+  assert.equal(ids('updated-asc'), 'adbc');
+  assert.equal(ids('created-desc'), 'dacb');
+  assert.equal(ids('created-asc'), 'bcad');
+  assert.equal(ids('name-asc'), 'abcd');
+  assert.equal(ids('name-desc'), 'dcba');
+  assert.equal(top.map((x) => x.id).join(''), 'abcd', '원래 배열은 그대로');
+});

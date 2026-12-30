@@ -24,10 +24,11 @@ const WIDE_CELL = 0.5;             // 짧은 마지막 줄을 셀 칸 = 본문 �
 export const SHORT_PER_PAGE = 3;   // 쪽마다 짧은 마지막 줄 ⚠ 를 이만큼 싣고 나머지는 수로
 
 /** 한 쪽에 놓인 본문 문단(표·그림 주인 문단 포함) → Map('구역/문단' → [구역, 엔진 문단, 그 쪽 첫 글 줄의 charStart]) — server/layout-worker.js pageParas 와 같은 셈 */
-export function pageParas(d, p) {
+export function pageParas(d, p, foreign = null) {
   const out = new Map();
   let runs = []; try { runs = JSON.parse(d.getPageTextLayout(p)).runs || []; } catch { runs = []; }
   let controls = []; try { controls = JSON.parse(d.getPageControlLayout(p)).controls || []; } catch { controls = []; }
+  if (foreign) controls = controls.filter((c) => !foreign(c, p));   // [hwpx-cowork] 2026-12-30 머리말·꼬리말·딴 쪽에 떠 있는 개체는 그 쪽의 문단으로 세지 않는다(foreignControl)
   addParas(out, runs, bodyControls(controls));
   return out;
 }

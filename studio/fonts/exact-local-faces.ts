@@ -85,6 +85,16 @@ for (const entry of installed.faces) {
   }
 }
 
+// [hwpx-cowork] 2026-12-30 face 의 전체 이름(영어) → 목록에 오른 같은 face 의 한국어 이름. 글꼴 메뉴가 굵기마다 정확한 이름을 보이게 한다.
+const koreanFaceNames = new Map<string, string>();
+for (const entry of installed.faces) {
+  const korean = entry.aliases.find(name => /[\uAC00-\uD7A3]/.test(name));
+  if (korean) for (const name of entry.aliases) if (name !== korean) koreanFaceNames.set(normalize(name), korean);
+}
+export function catalogKoreanFaceName(name: string): string | undefined {
+  return koreanFaceNames.get(normalize(name));
+}
+
 const loaded = new Set<string>();
 const pending = new Map<string, Promise<boolean>>();
 const quote = (name: string): string => `"${name.replace(/["\\]/g, '\\$&')}"`;

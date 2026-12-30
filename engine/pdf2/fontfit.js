@@ -8,7 +8,11 @@
 //   굵게도 보통 글꼴의 폭으로 잰다).
 // 언어 칸 = 한/글 2022 실측 칸 표(엔진 vendor/rhwp/src/renderer/style_resolver.rs detect_lang_category·is_symbol_slot_char 를 옮김),
 //   빈칸·ASCII 문장부호는 앞 글자의 칸(stored_lines_runs.inc.rs is_lang_neutral). 한/글 인쇄로 칸별 장평이 따로 먹는 것을 확인(probe 41번 줄).
-import { FONT_WIDTHS } from './fontwidths.js';
+import { FONT_WIDTHS as BASE_WIDTHS } from './fontwidths.js';
+import { EXTRA_WIDTHS } from './fontnames.js';
+const FONT_WIDTHS = { ...EXTRA_WIDTHS, ...BASE_WIDTHS };
+// 가변 글꼴의 굵기 이름(파일이 하나) → 그 글꼴의 폭
+const widthsOf = face => FONT_WIDTHS[face] || (/^(Noto Sans KR|Bahnschrift|Cascadia (?:Code|Mono)) /.test(face) ? FONT_WIDTHS[face.match(/^(Noto Sans KR|Bahnschrift|Cascadia (?:Code|Mono)) /)[1]] : null);
 
 export const SLOTS = ['hangul', 'latin', 'hanja', 'japanese', 'other', 'symbol', 'user'];
 const neutral = cp => cp <= 0x20 || (cp >= 0x21 && cp <= 0x2F) || (cp >= 0x3A && cp <= 0x40) || (cp >= 0x5B && cp <= 0x60) || (cp >= 0x7B && cp <= 0x7F) || cp === 0xA0 || cp === 0xAD;
@@ -42,7 +46,7 @@ export function slotOf(ch) {
 }
 /** 대상 글꼴에서 글자의 진행 폭(1000 = 1em) — 표에 없으면 null */
 export function targetAdvance(face, ch) {
-  const t = FONT_WIDTHS[face];
+  const t = widthsOf(face);
   if (!t) return null;
   const cp = ch.codePointAt(0);
   if (cp >= 0xAC00 && cp <= 0xD7A3) return t.hangul;
@@ -77,9 +81,10 @@ export function fontFit(pages, faceOf, { min = MIN_CHARS, lo = LO } = {})   /* [
   }
   const table = new Map(), report = [];
   for (const [font, { face, slots }] of acc) {
-    const f = slots.map(v => {
-      if (v.length < min) return { k: 1, n: v.length, why: 'few' };
+    const f = slots.map((v, i) => {
       v.sort((x, y) => x - y);
+      // [hwpx-cowork] 2026-12-30 한글은 글자마다 폭이 같으므로 넷만 있어도 비가 흔들리지 않는다(모두 2% 안이면 그 값) — 표지 제목처럼 몇 자뿐인 글꼴이 대체 글꼴 폭 그대로 나와 5mm 짧았다. 끄기: PDF2_FIT_FEW=0
+      if (v.length < min && !(i === 0 && process.env.PDF2_FIT_FEW !== '0' && v.length >= 4 && v.at(-1) - v[0] <= 0.02 * v[0])) return { k: 1, n: v.length, why: 'few' };
       const m = v[v.length >> 1];
       if (Math.abs(m - 1) <= SAME) return { k: 1, n: v.length, m, why: 'same' };
       if (m < lo || m > HI) return { k: 1, n: v.length, m, why: 'range' };

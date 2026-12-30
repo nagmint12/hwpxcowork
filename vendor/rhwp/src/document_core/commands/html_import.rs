@@ -475,6 +475,20 @@ impl DocumentCore {
         char_offset: usize,
         html: &str,
     ) -> Result<String, HwpError> {
+        self.paste_html_in_cell_by_path_at_caret_native(section_idx, parent_para_idx, path, char_offset, false, html)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 `paste_html_in_cell_by_path_native` 에 '같은 글자 번호의 개체 뒤에 붙이는가'를 더한 것(본문 붙이기와 같은 뜻).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paste_html_in_cell_by_path_at_caret_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        after_inline_control: bool,
+        html: &str,
+    ) -> Result<String, HwpError> {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
@@ -505,6 +519,7 @@ impl DocumentCore {
                 cell_paras,
                 cell_para_idx,
                 char_offset,
+                after_inline_control,
                 &parsed_paras,
             )?
         };

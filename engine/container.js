@@ -7,7 +7,8 @@ import { quote } from './errors.js';   // [hwpx-cowork] 2026-12-11 오류 자리
 const dec = new TextDecoder('utf-8');
 const enc = new TextEncoder();
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const zipDate = () => new Date(1980, 0, 1);
+// [hwpx-cowork] 2026-12-30 JSZip 은 시각을 세계시로 적는다 — 이 PC 시간대의 1980-01-01 0시는 세계시로 1979년이라 zip 의 연도 칸(1980부터)이 넘쳐 2107-12-31 로 적혔다
+const zipDate = () => new Date(Date.UTC(1980, 0, 1));
 
 // JSZip은 읽은 ZipObject를 다시 생성할 때 압축 방식이 같으면 압축 데이터를 재사용한다.
 // files는 공개 Map이고 getBytes도 가변 배열을 반환하므로 참조/수정 횟수만 비교하면 안 된다.

@@ -1,3 +1,4 @@
+import { caretLength, toCaretOffset, toTextOffset } from './caret-offset';
 import type { DocumentPosition, CursorRect, LineInfo, CellPathEntry, NavContextEntry, CellBbox } from '@/core/types';
 import type { TableColumnChange, WasmBridge } from '@/core/wasm-bridge';
 // [#2756] 셀 좌표 축 헬퍼는 command.ts 와 단일 정의를 공유한다(축 유도 복제 금지).
@@ -475,22 +476,17 @@ export class CursorState {
    * getParagraphLength 는 글자 수라, 그런 개체가 든 문단의 '문단 끝'을 그것으로 잡으면 캐럿이 개체 수만큼 앞에 섰다(Ctrl+End·F3·표에서 나가기 등).
    */
   private bodyCaretLength(sec: number, para: number): number {
-    const w = this.wasm as any;
-    return typeof w.getLogicalLength === 'function' ? w.getLogicalLength(sec, para) : this.wasm.getParagraphLength(sec, para);
+    return caretLength(this.wasm, { sectionIndex: sec, paragraphIndex: para, charOffset: 0 }, () => this.wasm.getParagraphLength(sec, para));
   }
 
   /** [hwpx-cowork] 2026-12-15 본문 논리 자리 → 글자 자리(getTextRange 의 축). 바꿀 수 없으면 그대로 */
   private bodyTextOffset(sec: number, para: number, logical: number): number {
-    try { const w = this.wasm as any; return typeof w.logicalToTextOffset === 'function' ? w.logicalToTextOffset(sec, para, logical) : logical; } catch { return logical; }
+    return toTextOffset(this.wasm, { sectionIndex: sec, paragraphIndex: para, charOffset: logical });
   }
 
   /** [hwpx-cowork] 2026-12-15 본문 글자 자리 → 논리 자리. 글 끝이면 논리 길이(끝에 붙은 개체 뒤) */
   private bodyLogicalOffset(sec: number, para: number, textOffset: number): number {
-    try {
-      if (textOffset >= this.wasm.getParagraphLength(sec, para)) return this.bodyCaretLength(sec, para);
-      const w = this.wasm as any;
-      return typeof w.textToLogicalOffset === 'function' ? w.textToLogicalOffset(sec, para, textOffset) : textOffset;
-    } catch { return textOffset; }
+    return toCaretOffset(this.wasm, { sectionIndex: sec, paragraphIndex: para, charOffset: 0 }, textOffset);
   }
 
   private isVerifiedBodyPosition(pos: DocumentPosition): boolean {
@@ -771,10 +767,11 @@ export class CursorState {
         const text = textLength <= 0 ? '' : !inner ? this.wasm.getTextRange(sec, para, 0, textLength)
           : path ? this.wasm.getTextInCellByPath(sec, pos.parentParaIndex!, JSON.stringify(path), 0, textLength)
             : this.wasm.getTextInCell(sec, pos.parentParaIndex!, pos.controlIndex!, pos.cellIndex!, para, 0, textLength);
-        const word = findSpacedWordAt(text, inner ? pos.charOffset : this.bodyTextOffset(sec, para, pos.charOffset));
+        // [hwpx-cowork] 2026-12-30 칸·글상자의 캐럿 자리도 논리 자리다 — 글자 번호로 바꿔 낱말을 찾고 되돌린다.
+        const word = findSpacedWordAt(text, inner ? toTextOffset(this.wasm, pos) : this.bodyTextOffset(sec, para, pos.charOffset));
         if (word.start === word.end) return null;
         const at = (offset: number): DocumentPosition =>
-          ({ ...pos, charOffset: inner ? offset : this.bodyLogicalOffset(sec, para, offset) });
+          ({ ...pos, charOffset: inner ? toCaretOffset(this.wasm, pos, offset) : this.bodyLogicalOffset(sec, para, offset) });
         return { start: at(word.start), end: at(word.end) };
       }
       const start = lead({ ...pos, charOffset: 0 }, false);
@@ -1161,9 +1158,9 @@ export class CursorState {
       if (useCellPath) {
         const path = cellPath!;
         const p = path.map((e, i) => i < path.length - 1 ? e : { ...e, cellParaIndex: paraIdx });
-        return this.wasm.getCellParagraphLengthByPath(sec, ppi!, JSON.stringify(p));
+        return caretLength(this.wasm, { ...pos, cellPath: p }, () => this.wasm.getCellParagraphLengthByPath(sec, ppi!, JSON.stringify(p)));
       }
-      return this.wasm.getCellParagraphLength(sec, ppi!, ci!, cei!, paraIdx);
+      return caretLength(this.wasm, { ...pos, cellParaIndex: paraIdx }, () => this.wasm.getCellParagraphLength(sec, ppi!, ci!, cei!, paraIdx));
     };
     const getParaCount = (): number => {
       if (useCellPath) {
@@ -1602,30 +1599,33 @@ export class CursorState {
       const paraLen = useCellPath
         ? this.wasm.getCellParagraphLengthByPath(sec, ppi, pathJson)
         : this.wasm.getCellParagraphLength(sec, ppi, ci, cei, cpi);
+      const at = toTextOffset(this.wasm, pos); // [hwpx-cowork] 2026-12-30 낱말은 글자 번호로 찾고 캐럿 자리로 되돌린다
 
       if (direction === 1) {
-        if (pos.charOffset >= paraLen) {
+        if (at >= paraLen) {
           this.moveHorizontal(1);
           return;
         }
-        const remaining = paraLen - pos.charOffset;
+        const remaining = paraLen - at;
         const text = useCellPath
-          ? this.wasm.getTextInCellByPath(sec, ppi, pathJson, pos.charOffset, Math.min(remaining, 50))
-          : this.wasm.getTextInCell(sec, ppi, ci, cei, cpi, pos.charOffset, Math.min(remaining, 50));
+          ? this.wasm.getTextInCellByPath(sec, ppi, pathJson, at, Math.min(remaining, 50))
+          : this.wasm.getTextInCell(sec, ppi, ci, cei, cpi, at, Math.min(remaining, 50));
         const offset = findWordBoundaryForward(text);
-        this.position = { ...pos, charOffset: pos.charOffset + offset };
+        this.position = { ...pos, charOffset: toCaretOffset(this.wasm, pos, at + offset) };
       } else {
         if (pos.charOffset <= 0) {
           this.moveHorizontal(-1);
           return;
         }
-        const start = Math.max(0, pos.charOffset - 50);
-        const count = pos.charOffset - start;
+        const start = Math.max(0, at - 50);
+        const count = at - start;
         const text = useCellPath
           ? this.wasm.getTextInCellByPath(sec, ppi, pathJson, start, count)
           : this.wasm.getTextInCell(sec, ppi, ci, cei, cpi, start, count);
         const offset = findWordBoundaryBackward(text);
-        this.position = { ...pos, charOffset: start + offset };
+        const caret = toCaretOffset(this.wasm, pos, start + offset);
+        // 문단 처음의 개체 뒤에서는 한 칸 앞(개체 앞)으로
+        this.position = { ...pos, charOffset: caret < pos.charOffset ? caret : pos.charOffset - 1 };
       }
       this.updateRect();
     } catch (e) {
@@ -1775,7 +1775,8 @@ export class CursorState {
         const paraCount = this.wasm.getCellParagraphCountByPath(sec, ppi, JSON.stringify(basePath));
         const lastCpi = paraCount > 0 ? paraCount - 1 : 0;
         const lastPath = cellPath.map((e, i) => i < cellPath.length - 1 ? e : { ...e, cellIndex: targetCellIdx, cellParaIndex: lastCpi });
-        const lastParaLen = this.wasm.getCellParagraphLengthByPath(sec, ppi, JSON.stringify(lastPath));
+        const lastParaLen = caretLength(this.wasm, { sectionIndex: sec, paragraphIndex: lastCpi, charOffset: 0, parentParaIndex: ppi, cellPath: lastPath },
+          () => this.wasm.getCellParagraphLengthByPath(sec, ppi, JSON.stringify(lastPath)));
         this.position = {
           sectionIndex: sec, paragraphIndex: lastCpi, charOffset: lastParaLen,
           parentParaIndex: ppi, controlIndex: cellPath[0].controlIndex,
@@ -1792,7 +1793,8 @@ export class CursorState {
       if (where === 'end') {
         const paraCount = this.wasm.getCellParagraphCount(sec, ppi, ci!, targetCellIdx);
         const lastCpi = paraCount > 0 ? paraCount - 1 : 0;
-        const lastParaLen = this.wasm.getCellParagraphLength(sec, ppi, ci!, targetCellIdx, lastCpi);
+        const lastParaLen = caretLength(this.wasm, { sectionIndex: sec, paragraphIndex: lastCpi, charOffset: 0, parentParaIndex: ppi, controlIndex: ci, cellIndex: targetCellIdx, cellParaIndex: lastCpi },
+          () => this.wasm.getCellParagraphLength(sec, ppi, ci!, targetCellIdx, lastCpi));
         this.position = {
           sectionIndex: sec, paragraphIndex: lastCpi, charOffset: lastParaLen,
           parentParaIndex: ppi, controlIndex: ci, cellIndex: targetCellIdx, cellParaIndex: lastCpi,

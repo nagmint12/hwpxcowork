@@ -5,6 +5,7 @@
  * 넣는 꼴(CROSSREF 필드 파라미터)은 엔진 `src/document_core/commands/h2022_edit.rs` 머리 주석.
  * 다른 문서 참조·하이퍼링크로 연결·그림/수식/각주/미주/개요·캡션 내용은 아직 없다(원장).
  */
+import { toCaretOffsetBeforeObjects } from '../engine/caret-offset';
 import { ModalDialog } from './dialog';
 import { applyThroughRouter } from './dialog-apply';
 import type { CommandServices } from '@/command/types';
@@ -110,7 +111,7 @@ export class CrossRefDialog extends ModalDialog {
       return false;
     }
     const pos = ih.getCursorPosition();
-    const at = findAtFromCaret(pos);
+    const at = findAtFromCaret(this.services.wasm, pos);
     const wasm = this.services.wasm as any;
     const pageNumberOf = (sec: number, para: number) => {
       const r = wasm.getPageOfPosition(sec, para);
@@ -128,7 +129,7 @@ export class CrossRefDialog extends ModalDialog {
     let after = pos;
     const run = () => {
       const r = JSON.parse(rawDoc(this.services.wasm)!.insertCrossReference(at.sec, at.para, at.charOffset, JSON.stringify(input)));
-      if (r?.ok) after = { ...pos, charOffset: r.charOffset + r.length, codeGap: undefined };
+      if (r?.ok) after = { ...pos, charOffset: toCaretOffsetBeforeObjects(this.services.wasm, pos, r.charOffset + r.length), codeGap: undefined };
       return after;
     };
     return applyThroughRouter({

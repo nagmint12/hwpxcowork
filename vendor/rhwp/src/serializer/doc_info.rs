@@ -1238,6 +1238,11 @@ pub fn surgical_insert_record(
 ///   [lang0_font0, lang0_font1, ..., lang1_font0, lang1_font1, ..., lang6_fontN]
 /// 각 언어 섹션의 끝에 한 레코드씩 삽입하고 ID_MAPPINGS 카운트를 갱신한다.
 pub fn surgical_insert_font_all_langs(raw_stream: &mut Vec<u8>, data: &[u8]) -> Result<(), String> {
+    surgical_insert_font(raw_stream, data, [true; 7])
+}
+
+/// [hwpx-cowork] 2026-12-30 `langs` 로 고른 언어의 목록 끝에만 FACE_NAME 을 끼우고 그 언어의 개수만 늘린다.
+pub fn surgical_insert_font(raw_stream: &mut Vec<u8>, data: &[u8], langs: [bool; 7]) -> Result<(), String> {
     use super::record_writer::write_record;
 
     let positions = scan_records(raw_stream);
@@ -1297,7 +1302,7 @@ pub fn surgical_insert_font_all_langs(raw_stream: &mut Vec<u8>, data: &[u8]) -> 
 
     // 뒤에서부터 삽입 (앞쪽 오프셋이 변하지 않도록)
     let new_record = write_record(tags::HWPTAG_FACE_NAME, 1, data);
-    for &point in insert_points.iter().rev() {
+    for (&point, _) in insert_points.iter().zip(langs).rev().filter(|(_, wanted)| *wanted) {
         raw_stream.splice(point..point, new_record.iter().cloned());
     }
 
@@ -1307,7 +1312,7 @@ pub fn surgical_insert_font_all_langs(raw_stream: &mut Vec<u8>, data: &[u8]) -> 
         .iter()
         .find(|r| r.tag_id == tags::HWPTAG_ID_MAPPINGS)
     {
-        for lang in 0..7usize {
+        for lang in (0..7usize).filter(|&lang| langs[lang]) {
             let field_off = 4 + lang * 4;
             let abs = idm.data_offset + field_off;
             if abs + 4 <= raw_stream.len() && field_off + 4 <= idm.data_size as usize {

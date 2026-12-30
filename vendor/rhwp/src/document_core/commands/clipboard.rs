@@ -2079,6 +2079,7 @@ impl DocumentCore {
         cell_paras: &mut Vec<Paragraph>,
         cell_para_idx: usize,
         char_offset: usize,
+        after_inline_control: bool,
         clip_paras: &[Paragraph],
     ) -> Result<(usize, usize), HwpError> {
         if cell_para_idx >= cell_paras.len() {
@@ -2094,7 +2095,7 @@ impl DocumentCore {
             let clip_text = clip_paras[0].text.clone();
             let new_chars = clip_text.chars().count();
 
-            cell_paras[cell_para_idx].insert_text_from_paragraph(char_offset, &clip_paras[0]);
+            cell_paras[cell_para_idx].insert_text_from_paragraph_at_caret(char_offset, &clip_paras[0], after_inline_control);
 
             let clip_char_shapes = clip_paras[0].char_shapes.clone();
             let clip_char_offsets = clip_paras[0].char_offsets.clone();
@@ -2110,7 +2111,7 @@ impl DocumentCore {
         }
 
         let split_offset =
-            text_to_split_logical_offset(&cell_paras[cell_para_idx], char_offset, false);
+            text_to_split_logical_offset(&cell_paras[cell_para_idx], char_offset, after_inline_control);
         let right_half = cell_paras[cell_para_idx].split_at(split_offset);
         cell_paras[cell_para_idx].merge_from(&clip_paras[0]);
 
@@ -2137,6 +2138,21 @@ impl DocumentCore {
         cell_idx: usize,
         cell_para_idx: usize,
         char_offset: usize,
+    ) -> Result<String, HwpError> {
+        self.paste_internal_in_cell_at_caret_native(section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, char_offset, false)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 `paste_internal_in_cell_native` 에 '같은 글자 번호의 개체 뒤에 붙이는가'를 더한 것(본문 붙이기와 같은 뜻).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paste_internal_in_cell_at_caret_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+        char_offset: usize,
+        after_inline_control: bool,
     ) -> Result<String, HwpError> {
         let mut clip_paras = match &self.clipboard {
             Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
@@ -2194,6 +2210,7 @@ impl DocumentCore {
                 cell_paras,
                 cell_para_idx,
                 char_offset,
+                after_inline_control,
                 &clip_paras,
             )?
         };
@@ -2224,6 +2241,19 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         char_offset: usize,
     ) -> Result<String, HwpError> {
+        self.paste_internal_in_cell_by_path_at_caret_native(section_idx, parent_para_idx, path, char_offset, false)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 `paste_internal_in_cell_by_path_native` 에 '같은 글자 번호의 개체 뒤에 붙이는가'를 더한 것(본문 붙이기와 같은 뜻).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paste_internal_in_cell_by_path_at_caret_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        after_inline_control: bool,
+    ) -> Result<String, HwpError> {
         let mut clip_paras = match &self.clipboard {
             Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
             _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
@@ -2244,6 +2274,7 @@ impl DocumentCore {
                 cell_paras,
                 cell_para_idx,
                 char_offset,
+                after_inline_control,
                 &clip_paras,
             )?
         };

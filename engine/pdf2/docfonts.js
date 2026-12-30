@@ -1,6 +1,6 @@
 // [hwpx-cowork] 2026-12-18 고침 AF-굵기: 이름으로 알 수 없는 글꼴의 글꼴·굵기를 PDF 에 실린 글자 윤곽으로 가린다.
 // cairo 는 굵게 만든 글꼴(원래 글꼴 윤곽을 FreeType 으로 두껍게 한 것)을 원래 이름 대신 'CairoFont-1-1' 같은 이름으로 싣는다 — 시험 문서의
-// 소제목·'과학기술정보통신부 공고 제…호'(휴먼명조 굵게)·'중앙행정기관의 장'(한컴돋움 굵게). 이름으로는 아무것도 알 수 없어 굴림체 보통으로 나왔다.
+// 소제목·'○○부 공고 제…호'(휴먼명조 굵게)·'중앙행정기관의 장'(한컴돋움 굵게). 이름으로는 아무것도 알 수 없어 굴림체 보통으로 나왔다.
 // PDF 에 있는 것만 쓴다:
 //   1) 글꼴: 같은 문서의 이름 있는 글꼴 가운데 같은 한글 글자의 모양(굵기 차를 맞춘 겹침 비)이 가장 닮은 것. 셋 넘는 글자가 겹치고 평균 0.7 넘을 때만.
 //      둘째와 0.05 안으로 붙으면 둘이 같은 계열(바탕·돋움)일 때만 첫째를 쓴다. 0.05 안의 후보끼리는 글자 진행 폭(빈칸·라틴 — 같은 cairo 글꼴 조각 포함)이
@@ -11,6 +11,8 @@
 // 결과는 fonts.js setFontAliases 로 넘긴다(이름 풀이보다 먼저). 끄기: PDF2_FONT_SHAPE=0
 import { serifFace } from './fonts.js';
 
+// 굵기 꼬리를 뗀 계열 이름('KoPub돋움체 Light' → 'KoPub돋움체')
+const familyOf = face => String(face || '').replace(/[\s_-]*(Thin|(Extra|Ultra)?\s*Light|Regular|Medium|(Semi|Demi|Extra|Ultra)?\s*Bold|Heavy|Black|EB|[BLM])$/i, '').replace(/ \d$/, '');   // '페이퍼로지 7 Bold' 처럼 굵기 앞에 차례 번호를 붙인 계열도
 const N = 40;
 // 글리프 윤곽(pdf.js 경로: 0 M·1 L·2 C·3 Q·4 Z, em, y 위로) → 다각형
 export function glyphPolys(p) {
@@ -152,12 +154,24 @@ export async function learnFontAliases(raws, glyphs, resolve, isType3, { debug =
       near.sort((a, b) => b.wfit - a.wfit || b.sim - a.sim);
       scores.splice(0, near.length, ...near);
     }
-    const top = scores[0], second = scores.find(s => s.face !== top?.face);
+    // [hwpx-cowork] 2026-12-30 같은 계열의 굵기 형제(KoPub돋움체 Light·Bold) 가운데서는 획 굵기가 가까운 쪽을 쓴다 — 굵은 글꼴은 획이 상자를 더 채워 모양 점수가 늘 조금 높다. 시험 문서 표의
+    //   NanumSquareNeo Regular(획 비 Bold 의 0.67 · Light 의 1.17)가 Bold 로 가서 표 글이 모두 굵어졌다. 계열은 모양이 정하고(점수 0.1 안), 다른 계열로는 옮기지 않는다. 끄기: PDF2_FONT_WEIGHT=0
+    if (process.env.PDF2_FONT_WEIGHT !== '0' && scores.length && scores[0].ratio > 0) {
+      // 같은 글자가 셋이 안 되어 모양을 견주지 못한 형제도 굵기는 같은 글자 하나로 잴 수 있다 — 몇 자뿐인 표지 제목(공고딕 Bold: 페이퍼로지 5 Medium 의 1.77 배 · 7 Bold 의 1.35 배)
+      if (scores[0].sim >= 0.7) for (const g of named.keys()) {
+        const theirs = shapes.get(g); if (!theirs || scores.some(s => s.font === g) || familyOf(resolve(g).face) !== familyOf(scores[0].face)) continue;
+        const r = []; for (const [ch, a] of mine) { const b = theirs.get(ch); if (b?.stroke > 0) r.push(a.stroke / b.stroke); }
+        if (r.length) scores.push({ font: g, face: resolve(g).face, sim: scores[0].sim - 0.05, n: r.length, ratio: median(r) });
+      }
+      const far = s => Math.abs(Math.log(s.ratio)), kin = scores.filter(s => s.ratio > 0 && s.sim >= scores[0].sim - 0.1 && familyOf(s.face) === familyOf(scores[0].face)).sort((a, b) => far(a) - far(b) || b.sim - a.sim)[0];
+      if (kin && kin !== scores[0] && far(kin) < far(scores[0]) - 0.1) { scores.splice(scores.indexOf(kin), 1); scores.unshift({ ...kin, sim: scores[0].sim, wfit: scores[0].wfit }); }
+    }
+    const top = scores[0], second = scores.find(s => s.face !== top?.face && (process.env.PDF2_FONT_WEIGHT === '0' || familyOf(s.face) !== familyOf(top.face)));
     const ok = top && top.sim >= 0.7 && (!second || Math.abs(top.sim - second.sim) >= 0.05 || (top.wfit ?? 0) > (second.wfit ?? 0) || serifFace(second.face) === serifFace(top.face));
     const stroke = median([...mine.values()].map(v => v.stroke));
-    if (ok) out.set(f, { face: top.face, bold: top.ratio >= 1.3, from: top.font, sim: +top.sim.toFixed(3), ratio: +top.ratio.toFixed(2), stroke: Math.round(stroke) });
+    if (ok) out.set(f, { face: top.face, bold: top.ratio >= 1.3 || (process.env.PDF2_FONT_WEIGHT !== '0' && !!resolve(top.font).bold && top.ratio >= 0.8), from: top.font, sim: +top.sim.toFixed(3), ratio: +top.ratio.toFixed(2), stroke: Math.round(stroke) });
     else if (stroke >= 85) out.set(f, { face: resolve(f).face, bold: true, from: null, sim: top ? +top.sim.toFixed(3) : 0, ratio: 0, stroke: Math.round(stroke) });
-    if (debug) console.error('[글꼴모양]', f, JSON.stringify(out.get(f) || null), scores.slice(0, 3).map(s => `${s.face}:${s.sim.toFixed(3)}/${s.n}/${s.ratio.toFixed(2)}/w${s.wfit ?? ''}`).join(' '));
+    if (debug) console.error('[글꼴모양]', f, JSON.stringify(out.get(f) || null), scores.slice(0, 12).map(s => `${s.face}:${s.sim.toFixed(3)}/${s.n}/${s.ratio.toFixed(2)}/w${s.wfit ?? ''}`).join(' '));
   }
   // cairo 한 글꼴의 다른 조각(라틴·빈칸 'CairoFont-N-0')은 같은 것으로
   for (const f of allFonts) {

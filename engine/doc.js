@@ -10,7 +10,7 @@ import { EngineError, quote, someOf, withWhere } from './errors.js';
 import { movedDrawingLines } from './agency/drawing-lines.js';
 export { EngineError } from './errors.js';
 import { escapeText, escapeTextTabs, escapeHpText, hpInlineXml, looseFind, escapeAttr, decodeEntities, scan, attr } from './xmlscan.js';
-import { scanTables, sectionTextWidth, sectionTextHeight, tableXml, stripCaptionNumber, isNumericCell, numericColumns } from './table.js';
+import { scanTables, sectionTextWidth, sectionTextHeight, tableXml, stripCaptionNumber, isNumericCell, numericColumns, totalRows } from './table.js';
 import { editTableXml, restoreTableXml, tableCellSignatures, tableGeometry } from './table-edit.js';
 import { lookEditOps, applyTableLook, planTableLook } from './agency/table-look.js';
 import { dressOwnStyle } from './agency/object-look.js';   // [hwpx-cowork] 2026-12-22 서버가 고른 제목 스타일에 기관 서식 예시 꼴
@@ -29,7 +29,7 @@ const SUBLIST_ATTRS = 'id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAli
 const CHANGE_MARK_OPENS = ['<hp:insertBegin', '<hp:insertEnd', '<hp:deleteBegin', '<hp:deleteEnd'];
 
 import { masterTextAt, masterTextChanges, writeMasterText } from './master-text.js';
-import { majorityTableModel, majorityFigureModel, newTableFit, sideCaptionFit, captionAt } from './object-conventions.js';   // [hwpx-cowork] 2026-12-10 개체 관례 §39.2
+import { majorityTableModel, majorityFigureModel, newTableFit, sideCaptionFit, captionAt, captionNumbered } from './object-conventions.js';   // [hwpx-cowork] 2026-12-10 개체 관례 §39.2
 
 // [hwpx-cowork] 2026-12-11 오류 자리 — 찾지 못한 주소가 왜 없는지(구역 수·본문 문단 범위·안쪽 문단 수)를 오류 글 끝에 붙인다(AI 가 하나씩 넣어 보며 찾지 않게)
 const sectionSpan = (doc) => (doc.sections.length > 1 ? `s0~s${doc.sections.length - 1}` : 's0');
@@ -2730,7 +2730,7 @@ export class HwpxDoc {
    * @param {{rows: string[][], headerRows?: number, caption?: string}} spec
    * @returns {{ref: string, captionRef: string|null, tableKey: string, bodyShift: 1}} captionRef 는 표 문단의 중첩 ref(`${ref}/n0`)
    */
-  insertTableAfter(sectionIndex, afterIdx, { rows, headerRows = 1, caption = '', like = null, conv = null, merges = null } = {}, { author, date, trackBreak = false } = {}) {
+  insertTableAfter(sectionIndex, afterIdx, { rows, headerRows = 1, caption = '', like = null, conv = null, merges = null, numberForm = null, totalRow = null } = {}, { author, date, trackBreak = false } = {}) {
     const sec = this.sections[sectionIndex];
     if (!sec) throw noSection(this, sectionIndex);
     if (!sec.bodyParas.length) throw new EngineError('NO_PARAGRAPH', `구역에 본문 문단이 없습니다: s${sectionIndex}`);
@@ -2752,9 +2752,11 @@ export class HwpxDoc {
     if (style.picked && style.width && isSideCaption(capSide) && stripCaptionNumber(cellText(caption).replace(/\s*\n\s*/g, ' '))) width = Math.min(style.width, textWidth);
     // [hwpx-cowork] 2026-12-10 §39.2 고른 본보기가 아니면: 다수 꼴(또는 지정된 기관 서식의 관찰 conv)의 캡션 자리·폭 — 옆 캡션은 자리에 맞춰 폭을 줄인다
     if (!style.picked && conv != null) ({ width, caption: style.caption } = newTableFit(style, { textWidth, width, conv, captioned: !!stripCaptionNumber(cellText(caption).replace(/\s*\n\s*/g, ' ')) }));
+    if (!style.picked && numberForm) style.caption = captionNumbered(style.caption, numberForm);   // [hwpx-cowork] 2026-12-30 지정된 기관 서식의 번호 꼴('<표 -#>') — 표 꼴(look)로 만든 표도
+    const totals = totalRows(grid, hr, totalRow);   // [hwpx-cowork] 2026-12-30 합계 줄(본보기의 합계 줄 꼴은 여기에만 — totalRow = 부르는 쪽이 정한 끝 줄)
     const num0 = numericColumns(grid, hr)[0]; // 첫 열 모양(정렬 변형)을 표를 만들 때와 같은 열쇠로 미리 받는다
     // 한 쪽보다 길어 보이면 '자리 차지'로 둬 쪽 경계에서 셀 단위로 나뉘게 한다(글자처럼 취급 표는 쪽을 넘으면 잘린다)
-    const estH = grid.reduce((s, _, r) => s + style.cell(r, 0, grid.length, nCols, hr, { numeric: num0 }).height, 0);
+    const estH = grid.reduce((s, _, r) => s + style.cell(r, 0, grid.length, nCols, hr, { numeric: num0, totals }).height, 0);
     if (estH > sectionTextHeight(sec) * 0.85) {
       style.pos = style.pos.replace(/treatAsChar="\d"/, 'treatAsChar="0"');
       style.tblAttrs.set('pageBreak', 'CELL');
@@ -2764,7 +2766,7 @@ export class HwpxDoc {
     const pos = sec.bodyParas[at].end;
     const capText = stripCaptionNumber(cellText(caption).replace(/\s*\n\s*/g, ' '));
     const captionXml = capText ? this._captionXml(style.caption, capText, { numType: 'TABLE', sectionIndex, pos, width, near: sec.bodyParas[at], author, date }) : '';
-    const tbl = tableXml({ id, zOrder, rows: grid, headerRows: hr, width, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges });
+    const tbl = tableXml({ id, zOrder, rows: grid, headerRows: hr, width, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges, totals });
     const tp = style.para;
     const xml = `<hp:p id="0" paraPrIDRef="${tp.paraPr}" styleIDRef="${tp.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${tp.charPr}">${tbl}<hp:t/></hp:run></hp:p>`;
     const breakId = this._insertParagraphXml(sec, at, xml, { author, date, trackBreak });
@@ -2927,6 +2929,17 @@ export class HwpxDoc {
     // (매크로테스트용_저장 v19: 폭 120mm + 왼쪽 여백 4252 → 한/글 PDF 에서 그림이 가운데보다 28px 오른쪽) — 그때는 0.
     const lastOld = (/<hp:caption\b[^>]*\blastWidth="(\d+)"/.exec(tail) || [])[1];
     let nt = tail;
+    // [hwpx-cowork] 2026-12-30 한/글이 자동으로 적은 그림 설명('그림입니다. / 원본 그림의 이름: CLP….wmf / 크기')은 예전 그림의 것이다 — 이름 줄을 빼고 크기는 새 그림으로.
+    // 사람이 쓴 설명은 그대로 둔다. 되돌릴 때 쓰려고 예전 설명을 prev.comment 로 남긴다(설명은 캡션 앞(head) 또는 뒤(tail)에 있다)
+    let comment = null;
+    const freshNote = (seg) => seg.replace(/<hp:shapeComment>([\s\S]*?)<\/hp:shapeComment>(?![\s\S]*<hp:shapeComment>)/, (m, t) => {
+      const auto = /^(\s*그림입니다\.\s*)원본 그림의 이름\s*:[^\r\n]*(?:\r?\n\s*원본 그림의 크기\s*:[^\r\n]*)?/.exec(t); if (!auto) return m;
+      comment = m;   // 자동 글 뒤에 사람이 덧붙인 글은 그대로 둔다
+      return `<hp:shapeComment>${auto[1]}원본 그림의 크기: 가로 ${Math.round(info.width)}pixel, 세로 ${Math.round(info.height)}pixel${t.slice(auto[0].length)}</hp:shapeComment>`;
+    });
+    if (/<hp:shapeComment>/.test(nh)) nh = freshNote(nh);
+    else { const capEnd = nt.lastIndexOf('</hp:caption>'); const cut = capEnd < 0 ? 0 : capEnd; nt = nt.slice(0, cut) + freshNote(nt.slice(cut)); }
+    const commentInTail = comment != null && !/<hp:shapeComment>/.test(head);
     if (w !== oldW) {
       const owner = pic.owner;
       const centered = !!owner && /<hh:align horizontal="CENTER"/.test(this.header.block('paraPr', attrOf(sec.xml, owner, 'paraPrIDRef')) || '');
@@ -2936,7 +2949,7 @@ export class HwpxDoc {
         if (!ours) return m;
         return m.replace(/\bleft="\d+"/, `left="${centered ? 0 : Math.max(0, Math.floor((textWidth - w) / 2))}"`);
       });
-      if (lastOld != null) nt = tail.replace(/<hp:caption\b[^>]*>/, (c) => fitCaptionLastWidth(c, w));   // 옆 캡션은 캡션 폭 그대로(한/글 2022 실측 — 2026-11-27)
+      if (lastOld != null) nt = nt.replace(/<hp:caption\b[^>]*>/, (c) => fitCaptionLastWidth(c, w));   // 옆 캡션은 캡션 폭 그대로(한/글 2022 실측 — 2026-11-27)
     }
     // 그림 크기가 바뀌었으니 그 문단의 줄 정보(hp:linesegarray — 옛 그림 높이)는 낡았다. 지워 한/글·편집기가 다시 재게 한다
     // (남겨 두면 한/글은 다시 재지만 rhwp 는 옛 높이로 그림 아래에 빈자리를 남겼다).
@@ -2948,7 +2961,7 @@ export class HwpxDoc {
       out = out.slice(0, segEdit.start + shift) + out.slice(segEdit.end + shift);
     }
     sec.load(out);
-    return { ref, binId: newBin, width: w, height: h, prev: { head, lastWidth: lastOld != null ? Number(lastOld) : null } };
+    return { ref, binId: newBin, width: w, height: h, prev: { head, lastWidth: lastOld != null ? Number(lastOld) : null, ...(commentInTail ? { comment } : {}) } };
   }
 
   /**
@@ -2983,7 +2996,7 @@ export class HwpxDoc {
       added = clipCaption(caption);
     }
     // [hwpx-cowork] 2026-12-21 번호 종류(numbering — none·picture): 그림의 numberingType 과 그 그림 자신의 캡션 자동 번호 numType(편집기 엔진이 한/글과 같은 번호를 보이게 —
-    // 한/글 2022 실측: 번호 종류를 바꾸면 그 종류의 차례로 번호를 받는다, artifacts/toc-levels-20261221/hangul/m2). none 은 캡션 없는 그림만(캡션의 [그림 n] 이 이 셈이다)
+    // 한/글 2022 실측: 번호 종류를 바꾸면 그 종류의 차례로 번호를 받는다). none 은 캡션 없는 그림만(캡션의 [그림 n] 이 이 셈이다)
     const numLabels = [];
     if (numbering != null) {
       if (!['none', 'picture'].includes(numbering)) throw new EngineError('BAD_CAPTION', `numbering 은 none·picture 입니다(받은 값 ${quote(numbering)})`);
@@ -3056,6 +3069,7 @@ export class HwpxDoc {
     const { sec, pic } = hit;
     let tail = sec.xml.slice(pic.start + pic.head.length, pic.end);
     if (prev.lastWidth != null) tail = tail.replace(/(<hp:caption\b[^>]*\blastWidth=")\d+(")/, `$1${prev.lastWidth}$2`);
+    if (prev.comment) { const at = Math.max(0, tail.lastIndexOf('</hp:caption>')); tail = tail.slice(0, at) + tail.slice(at).replace(/<hp:shapeComment>[\s\S]*?<\/hp:shapeComment>/, () => prev.comment); }
     sec.load(sec.xml.slice(0, pic.start) + prev.head + tail + sec.xml.slice(pic.end));
     return true;
   }
@@ -3079,7 +3093,7 @@ export class HwpxDoc {
     if (!Number.isFinite(Number(afterIdx))) throw new EngineError('RANGE', `문단 번호가 잘못되었습니다: ${afterIdx} — ${bodySpan(sec)}`);
     const at = Math.max(0, Math.min(Math.trunc(Number(afterIdx)), sec.bodyParas.length - 1));
     const style0 = this._pictureStyle({ majority: conv != null });
-    const style = conv?.caption ? { ...style0, caption: captionAt(style0.caption, conv) } : style0;   // [hwpx-cowork] 2026-12-10 §39.2 기관 서식 skill 이 관찰한 그림 캡션 자리
+    const style = conv?.caption || conv?.number_form ? { ...style0, caption: captionAt(style0.caption, conv) } : style0;   // [hwpx-cowork] 2026-12-10 §39.2 기관 서식 skill 이 관찰한 그림 캡션 자리
     const textWidth = sectionTextWidth(sec);
     const org = { w: info.width * PX, h: info.height * PX };
     let w = Math.min(textWidth, Number(widthMm) > 0 ? Math.round(Number(widthMm) * MM) : org.w);
@@ -3305,7 +3319,7 @@ export class HwpxDoc {
       return { a, tag: anchorTag(a), xml, key: shapeKey(anchorTag(a), xml), pos: posOf(a.start), props, print };
     });
     // [hwpx-cowork] 2026-12-03 수식(hp:equation): 짝짓기 열쇠(이름+id)·지문(캡션 빼고 요소 전체 + 캡션 꼴·문단 수·세로 정렬 — equationProps).
-    // 편집기에서 고친 번호 종류·크기·자리·글자 크기·색·스크립트·개체 보호·순서·캡션이 덩어리 0 으로 사라지던 것(artifacts/codes-audit-20261202/6-object-props.md)
+    // 편집기에서 고친 번호 종류·크기·자리·글자 크기·색·스크립트·개체 보호·순서·캡션이 덩어리 0 으로 사라지던 것
     const eqs = ownEquationAnchors(p).map((a) => {
       const xml = sec.xml.slice(a.start, a.end);
       return { a, tag: 'hp:equation', xml, key: shapeKey('hp:equation', xml), pos: posOf(a.start), ...equationProps(xml) };
@@ -4358,12 +4372,46 @@ export class HwpxDoc {
   /**
    * [hwpx-cowork] 본보기 표(like)의 병합 칸 목록 — 새 표가 그 표와 행·열 수가 같을 때만(2026-11-20 §20). → ['r0c0:r0c5', …] | null(크기가 다르거나 표 없음)
    * 표기는 read 의 병합 표기와 같다(server/mcp2/views.js)
+   * [hwpx-cowork] 2026-12-30 rows(새 표의 칸 글)·headerRows·totalRow 를 주면 본보기 합계 줄의 병합('합계' 두 칸)은 새 표의 그 줄도 합계 줄일 때만 —
+   * 합계가 아닌 끝 줄의 '넷째'·'11월'이 한 칸에 두 문단으로 합쳐졌다
    */
-  tableMergesLike(like, nRows, nCols) {
+  tableMergesLike(like, nRows, nCols, { rows = null, headerRows = 1, totalRow = null } = {}) {
     const m = like ? this._tableModel(like) : null;
     if (!m?.picked || m.t.rows !== nRows || m.t.cols !== nCols) return null;
-    const out = m.t.cells.filter((c) => c.rowSpan > 1 || c.colSpan > 1).map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`);
+    const plain = rows ? this._plainOverTotal(m, rows, headerRows, totalRow) : null;
+    const out = m.t.cells.filter((c) => (c.rowSpan > 1 || c.colSpan > 1) && !plain?.(c)).map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`);
     return out.length ? out : null;
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-30 본보기 표의 줄 가름: srcHead 머리행 수, sb 첫 본문 줄, sums 합계 줄 번호(engine/table.js totalRows), plain 보통 본문 줄
+   * (머리행 칸이 세로로 걸친 줄은 뺀다 — 머리행 표시 없는 두 줄 머리의 둘째 줄). 보통 줄이 없으면 대신 쓸 꼴이 없어 sums 를 비운다(예전대로)
+   */
+  _modelRows({ sec, t }) {
+    let srcHead = 0;
+    for (let r = 0; r < t.rows; r++) { const row = t.cells.filter((c) => c.row === r); if (row.length && row.every((c) => c.header)) srcHead++; else break; }
+    if (!srcHead && t.rows >= 2) srcHead = 1; // 머리행 표시가 없어도 첫 행을 머리행으로 본다
+    const sb = Math.min(srcHead, t.rows - 1);
+    const grid = Array.from({ length: t.rows }, () => Array(t.cols).fill(''));
+    for (const c of t.cells) if (c.row >= sb && grid[c.row]) grid[c.row][c.col] = c.paras.map((p) => Section.text(p, 'final')).join('\n');
+    const head = Math.max(sb, ...t.cells.filter((c) => c.row < sb).map((c) => c.row + c.rowSpan));
+    const sums = new Set(); totalRows(grid, sb).forEach((v, r) => { if (v && r >= head) sums.add(r); });   // 두 줄 머리의 둘째 줄('인원' 아래 '계·남·여')은 합계 줄이 아니다
+    const plain = grid.map((_, r) => r).filter((r) => r >= head && !sums.has(r));
+    if (!plain.length) sums.clear();
+    return { srcHead, sb, sums, plain };
+  }
+
+  /** [hwpx-cowork] 2026-12-30 고른 본보기(m)의 칸이 통째로 합계 줄에 있는데 크기가 같은 새 표의 그 줄은 합계 줄이 아닌가 → (칸) => boolean (합계 줄이 없는 본보기면 null) */
+  _plainOverTotal(m, rows, headerRows = 1, totalRow = null) {
+    const { sums } = this._modelRows(m); if (!sums.size) return null;
+    const totals = totalRows(rows, headerRows, totalRow);
+    return (c) => { for (let r = c.row; r < c.row + c.rowSpan; r++) if (!sums.has(r) || totals[r] !== false || r < headerRows) return false; return true; };
+  }
+
+  /** [hwpx-cowork] 2026-12-30 고른 본보기 표의 끝 줄이 합계 줄인가(model)·새 표의 끝 줄이 합계 줄인가(fresh — null 은 빈 줄) — 표 op 의 영수증(server/mcp2/ops.js) */
+  likeTotals(like, rows, headerRows = 1, totalRow = null) {
+    const m = this._tableModel(like); if (!m?.picked) return null;
+    return { model: this._modelRows(m).sums.has(m.t.rows - 1), fresh: totalRows(rows, headerRows, totalRow).at(-1) ?? null };
   }
 
   /** 문서의 자동 번호 표 캡션 꼴(본보기 표 것, 없으면 문서 앞쪽 표 것) → captionModel 결과 | null */
@@ -4382,7 +4430,7 @@ export class HwpxDoc {
   }
 
   /**
-   * 새 표 모양: { tblAttrs, width(본보기 표 폭 | 없음), pos, outMargin, inMargin, para, caption, cell(r, c, nRows, nCols, headerRows, { numeric }) } — header 에 모양 항목을 더할 수 있다.
+   * 새 표 모양: { tblAttrs, width(본보기 표 폭 | 없음), pos, outMargin, inMargin, para, caption, cell(r, c, nRows, nCols, headerRows, { numeric, totals }) } — header 에 모양 항목을 더할 수 있다.
    * caption = { open(hp:caption 여는 태그), subList, prefix, suffix, autoNum, para({paraPr, styleId, charPr} | null) }
    */
   /**
@@ -4446,10 +4494,10 @@ export class HwpxDoc {
       }
       const id = uniqueNumberBy((n) => used.has(Number(n)) || idTaken(all, n, 'id') || idTaken(all, n, 'beginIDRef'));
       used.add(id);
-      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges: spec.merges });
+      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml, merges: spec.merges, totals: totalRows(grid, hr, spec.totalRow) });
       // 글자처럼 취급 표는 쪽에서 나뉘지 않으므로 머리행 되풀이는 끈다(편집기 엔진이 칸 안에 만드는 표와 같게 — 머리행 표시는 칸의 header="1")
       xml = xml.replace(/^(<hp:tbl\b[^>]*?\s)repeatHeader="1"/, '$1repeatHeader="0"');
-      const merges = Array.isArray(spec.merges) && spec.merges.length ? spec.merges : spec.like ? this.tableMergesLike(spec.like, grid.length, nCols) : null;
+      const merges = Array.isArray(spec.merges) && spec.merges.length ? spec.merges : spec.like ? this.tableMergesLike(spec.like, grid.length, nCols, { rows: grid, headerRows: hr, totalRow: spec.totalRow }) : null;
       if (merges?.length) {
         const mops = merges.map((s) => { const [r0, c0, r1, c1] = /r(\d+)c(\d+):r(\d+)c(\d+)/.exec(String(s)).slice(1).map(Number); return { op: 'merge', range: { row_from: r0, row_to: r1, col_from: c0, col_to: c1 } }; });
         xml = editTableXml(xml, mops, { header: h }).xml;
@@ -4458,7 +4506,7 @@ export class HwpxDoc {
       // 미리 보기에서는 꼴을 이 표 크기로 펼쳐 보고(planTableLook), edits 는 이 표 XML 사본에 해 봐서 잘못된 꼴·범위 밖 고치기를 지금 알린다
       if (spec.look || spec.edits?.length) {
         if (dryRun) {
-          if (spec.look) planTableLook(spec.look, grid.length, nCols, { headerRows: spec.headerRows ?? null, merges: merges || [], totalRow: spec.totalRow, lastLabel: grid.at(-1)[0] });
+          if (spec.look) planTableLook(spec.look, grid.length, nCols, { headerRows: spec.headerRows ?? null, merges: spec.merges ?? null, totalRow: spec.totalRow, lastLabel: grid.at(-1)[0], texts: grid });
           const plain = (spec.edits || []).filter((o) => o?.op !== 'look' && o?.op !== 'cell_paragraphs');
           if (plain.length) editTableXml(xml, plain, { header: h });
         }
@@ -4514,7 +4562,7 @@ export class HwpxDoc {
         let w; let ht;
         if (spec.look) {
           // [hwpx-cowork] 2026-12-04 표 꼴(기관 서식 skill)의 칸 그림: 예시의 보이는 크기(폭·높이 — 원본 파일 비율이 아닐 수 있다) 그대로. 한/글은 칸 안쪽보다 조금 넓은
-          // 그림도 그대로 둔다(교육부·문체부 머리띠 오른쪽 그림 53.22mm > 칸 안쪽 53.09mm — 운영 실측, 종전에는 거절해 띠에서 그림이 빠졌다).
+          // 그림도 그대로 둔다(시험 문서·문체부 머리띠 오른쪽 그림 53.22mm > 칸 안쪽 53.09mm — 운영 실측, 종전에는 거절해 띠에서 그림이 빠졌다).
           // 칸보다 넓어도 줄이거나 막지 않는다(사용자 지시 2026-12-04 — 작은 칸에 큰 그림을 넣는 것은 한/글 관례)
           w = mmHu(spec.widthMm) ?? Math.min(width, org.w);
           ht = mmHu(spec.heightMm) ?? Math.round((w * org.h) / org.w);
@@ -4585,23 +4633,33 @@ export class HwpxDoc {
     const caption = capModel || { ...STD_CAPTION, para: capPara(model) || this._captionStyle(h) };
     if (model) {
       const { sec, t } = model;
-      let srcHead = 0;
-      for (let r = 0; r < t.rows; r++) { const row = t.cells.filter((c) => c.row === r); if (row.length && row.every((c) => c.header)) srcHead++; else break; }
-      if (!srcHead && t.rows >= 2) srcHead = 1; // 머리행 표시가 없어도 첫 행을 머리행으로 본다
-      const sb = Math.min(srcHead, t.rows - 1); const last = t.rows - 1; const C = t.cols;
+      const { srcHead, sb, sums, plain } = this._modelRows(model); const last = t.rows - 1; const C = t.cols;
       const range = (a, b) => { const o = []; for (let i = a; i <= b; i++) o.push(i); return o; };
       const allRows = range(0, last);
       /** rs 행 차례로(그 행에서 시작하는 칸, 열 차례) pred 를 만족하는 첫 칸 */
       const firstIn = (rs, pred) => { for (const r of rs) for (const x of t.cells) if (x.row === r && pred(x)) return x; return null; };
+      const cover = (r, c) => t.cells.find((x) => r >= x.row && r < x.row + x.rowSpan && c >= x.col && c < x.col + x.colSpan) || null;
       const single = (x) => x.rowSpan === 1 && x.colSpan === 1;
       const atLeft = (x) => x.col === 0; const atRight = (x) => x.col + x.colSpan === C;
+      // [hwpx-cowork] 2026-12-30 본보기의 합계 줄(sums) 꼴은 새 표의 합계 줄에만: 합계가 아닌 새 줄(totals[r] === false)이 그 자리에 오면 칸 꼴은 보통 본문 줄에서 받고,
+      // 선은 자리대로 — 머리행 아래 선·표 바깥 아래 선은 그 자리 줄의 것, 보통 줄끼리 맞닿은 선은 본보기에서도 보통 줄끼리 맞닿은 선(inner). 합계 위 이중선도 보통 줄 사이로 옮기지 않게.
+      // 합계가 있는 표를 본뜨거나 그 옆에 넣은 새 표의 끝 줄 '3단계 점검'이 오른쪽 맞춤·굵게·배경으로 나왔다(플러그인 실험). look 의 '합계 여부는 새 표가 정한다'와 같다
+      const under = sums.size ? firstIn(plain.filter((r) => plain.includes(r - 1)), () => true) : null;
+      const inner = { top: under, bottom: under && cover(under.row - 1, under.col) };
+      /** 합계가 아닌 새 줄 칸에서 바꿀 선 { top?, bottom? }(그 변을 받을 본보기 칸). x = 꼴을 받은 칸(up·down = 그 위·아래 본보기 줄), at = 예전 규칙이 고른 그 자리 칸(x 와 다르면 합계 줄이었다), edge(줄) = 그 줄의 같은 변 칸 */
+      const plainSides = (x, at, { first, end, prev, next, up, down, edge }) => {
+        const moved = x !== at; const out = {};
+        if (first) { if (sums.has(sb)) out.top = edge(sb); } else if (prev === false && (sums.has(up) || (moved && x.row === sb))) out.top = inner.top || (moved ? at : null);
+        if (end) { if (sums.has(last)) out.bottom = edge(last); else if (moved) out.bottom = at; } else if (next === false && sums.has(down)) out.bottom = inner.bottom;
+        return out;
+      };
+      const withSides = (bf, { top, bottom }) => (top || bottom ? h.borderFillSides(bf, { top: top?.attrs.get('borderFillIDRef') ?? null, bottom: bottom?.attrs.get('borderFillIDRef') ?? null }) : bf);
       const tblAttrs = new Map(t.attrs);
       const owner = t.owner; const run = owner.runs.find((x) => x.start < t.start && t.start < x.end) || owner.runs[0];
       const bodyCell = firstIn(range(sb, last), () => true) || t.cells[0];
       // [hwpx-cowork] 고른 본보기(like)와 크기가 같으면(2026-11-20 §20) 칸마다 그 자리 칸(합친 칸이면 그 칸)의 모양을 그대로 — 단위·주석 행처럼 행 종류로는
       // 나눌 수 없는 꼴까지 같게. 열 폭은 열 수가 같으면 본보기 비율대로(한 칸짜리 칸의 폭, 없으면 합친 칸 폭을 나눔)
       const exact = !!(model.picked && shape && shape.rows === t.rows && shape.cols === t.cols);
-      const cover = (r, c) => t.cells.find((x) => r >= x.row && r < x.row + x.rowSpan && c >= x.col && c < x.col + x.colSpan) || null;
       // [hwpx-cowork] 2026-12-20 S3 본보기 칸 문단 머리의 단 정의도 새 칸 첫 문단으로(tableXml colPr — 본문 새 표·칸 안 새 표·외부 본보기 table_like 모두 이 cell 을 거친다)
       const colDef = (sp) => { const d = cellColumnDef(sec.xml, sp); return d ? { colPr: d.xml, colCharPr: d.charPr } : {}; };
       let colWidths = null;
@@ -4630,14 +4688,19 @@ export class HwpxDoc {
         // 새 표 (r, c) 의 모양 = 본보기 표에서 행 종류(머리행 / 첫 본문 행 / 중간 행 / 끝 행)가 같고 왼쪽·오른쪽 변이 같은 자리(표 바깥 / 안쪽 선)인 칸.
         // 그런 칸이 없으면(첫 열이 합친 칸 등) 같은 행 종류의 다른 칸 테두리에서 왼쪽·오른쪽 선만 그 변 자리 칸의 것으로 바꾼다 —
         // 첫 열 왼쪽·끝 열 오른쪽 선이 없는 표에서 가운데 칸 테두리를 그대로 빌리면 표 바깥에 세로선이 생긴다
-        cell: (r, c, nRows, nCols, hr, { numeric = false } = {}) => {
+        cell: (r, c, nRows, nCols, hr, { numeric = false, totals = [] } = {}) => {
+          const asPlain = sums.size > 0 && totals[r] === false && r >= hr;   // 합계가 아닌 줄(빈 줄·머리행은 예전대로)
           if (exact) {
-            const x = cover(r, c);
+            const at = cover(r, c);
+            // 그 자리가 본보기의 합계 줄이면 가까운 보통 줄(위에서 먼저)의 같은 열
+            const from = asPlain && sums.has(r) ? plain.findLast((k) => k < r) ?? plain[0] : r;
+            const x = from === r ? at : cover(from, c);
             if (x?.paras.length) {
-              const key = `x:${x.row},${x.col}`;
+              const sides = asPlain && r >= sb ? plainSides(x, at, { first: r === sb, end: r === nRows - 1, prev: totals[r - 1], next: totals[r + 1], ...(x === at ? { up: r - 1, down: r + 1 } : { up: x.row - 1, down: x.row + x.rowSpan }), edge: (k) => cover(k, c) }) : {};
+              const key = `x:${x.row},${x.col}${sides.top || sides.bottom ? `:${r},${c}` : ''}`;
               if (cache.has(key)) return cache.get(key);
               const sp = x.paras[0];
-              const out = { borderFill: x.attrs.get('borderFillIDRef') || '1', hasMargin: x.attrs.get('hasMargin') || '0',
+              const out = { borderFill: withSides(x.attrs.get('borderFillIDRef') || '1', sides), hasMargin: x.attrs.get('hasMargin') || '0',
                 paraPr: attrOf(sec.xml, sp, 'paraPrIDRef'), styleId: attrOf(sec.xml, sp, 'styleIDRef'), charPr: textRunCharPr(sp),
                 vertAlign: x.subListAttrs?.get('vertAlign') || 'CENTER', margin: x.parts['hp:cellMargin'] || DEFAULT_CELL_MARGIN,
                 height: Math.max(500, Math.round((x.height || 1282) / (x.rowSpan || 1))), ...colDef(sp) };
@@ -4647,7 +4710,7 @@ export class HwpxDoc {
           const isHead = r < hr;
           const grp = isHead ? `h${Math.min(r, Math.max(0, srcHead - 1))}` : (r === hr ? 'b1' : r === nRows - 1 ? 'bl' : 'bn');
           const outL = c === 0; const outR = c === nCols - 1;
-          const key = `${grp}:${+outL}${+outR}:${+numeric}`;
+          const key = `${grp}:${+outL}${+outR}:${+numeric}${asPlain ? `:p${[r === hr, r === nRows - 1, totals[r - 1] === false, totals[r + 1] === false].map(Number).join('')}` : ''}`;
           if (cache.has(key)) return cache.get(key);
           let rs;
           if (isHead) rs = srcHead ? [Math.min(r, srcHead - 1), ...range(0, srcHead - 1)] : [0];
@@ -4655,16 +4718,21 @@ export class HwpxDoc {
           else if (grp === 'bl') rs = [last, ...range(sb + 1, last - 1).reverse(), sb];
           else rs = sb + 1 <= last ? [...range(sb + 1, Math.max(sb + 1, last - 1)), sb, last] : [sb];
           const edges = (x) => atLeft(x) === outL && atRight(x) === outR;
-          let src = firstIn(rs, (x) => single(x) && edges(x));
-          let borderFill;
-          if (src) borderFill = src.attrs.get('borderFillIDRef') || '1';
-          else {
+          const pick = (rs) => {
+            let src = firstIn(rs, (x) => single(x) && edges(x));
+            if (src) return { src, base: src, fill: () => src.attrs.get('borderFillIDRef') || '1' };
             const base = firstIn(rs, (x) => single(x) && !atLeft(x) && !atRight(x)) || firstIn(rs, single) || firstIn(rs, () => true) || t.cells[0];
             const side = (pred) => (firstIn(rs, pred) || firstIn(allRows, pred))?.attrs.get('borderFillIDRef') ?? null;
-            borderFill = h.borderFillSides(base.attrs.get('borderFillIDRef') || '1', { left: side((x) => atLeft(x) === outL), right: side((x) => atRight(x) === outR) });
             // 글 모양은 같은 변 자리 칸(합친 칸도)에서 — 첫 열은 첫 열 칸의 정렬을 따른다
             src = firstIn(rs, edges) || firstIn(rs, (x) => atLeft(x) === outL) || base;
-          }
+            return { src, base, fill: () => h.borderFillSides(base.attrs.get('borderFillIDRef') || '1', { left: side((x) => atLeft(x) === outL), right: side((x) => atRight(x) === outR) }) };
+          };
+          // 새 표의 끝 줄도 합계 줄이면 본보기의 합계 줄에서만 — '합계' 두 칸이 합쳐진 본보기에서 첫 칸만 위 줄 꼴이 되었다
+          let got = pick(grp === 'bl' && totals[r] === true && sums.has(last) && firstIn([last], () => true) ? [last] : rs); const at = got.src;
+          if (asPlain && (sums.has(got.src.row) || sums.has(got.base.row))) got = pick([...rs.filter((k) => plain.includes(k)), ...plain]);   // 합계 줄은 빼고 다시
+          const { src } = got;
+          const borderFill = asPlain ? withSides(got.fill(), plainSides(src, at, { first: r === hr, end: r === nRows - 1, prev: totals[r - 1], next: totals[r + 1], up: src.row - 1, down: src.row + src.rowSpan,
+            edge: (k) => firstIn([k], edges) || firstIn([k], (x) => atLeft(x) === outL) || firstIn([k], () => true) })) : got.fill();
           const sp = src.paras[0];
           let charPr = textRunCharPr(sp);
           if (isHead && !h.isBold(charPr)) charPr = h.boldCharPr(charPr);

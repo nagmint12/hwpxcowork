@@ -6,6 +6,8 @@
  * 반드시 편집 라우터(`executeOperation({kind:'snapshot'})`) 안에서 부른다(되돌리기·저장 경로를 지나도록).
  * 엔진이 옛 판이라 API 가 없으면 null 을 돌려주고, 부르는 쪽이 종전 동작으로 물러선다.
  */
+import { toTextPosition } from '../engine/caret-offset';
+import type { WasmBridge } from '@/core/wasm-bridge';
 import type { SearchResult } from '@/core/types';
 
 type Doc = Record<string, (...args: unknown[]) => string>;
@@ -131,12 +133,16 @@ export function replaceAllTextEx(wasm: unknown, query: string, newText: string, 
   return call(wasm, 'replaceAllTextEx', query, newText, optionsJson);
 }
 
-/** 캐럿 자리(DocumentPosition 꼴) → 찾기 시작 자리. 칸·글상자면 경로로(깊이 1 은 평면 필드로 경로를 만든다). */
-export function findAtFromCaret(pos: {
+/**
+ * 캐럿 자리(DocumentPosition 꼴) → 찾기 시작 자리. 칸·글상자면 경로로(깊이 1 은 평면 필드로 경로를 만든다).
+ * [hwpx-cowork] 2026-12-30 찾기·상호 참조·날짜 코드 넣기는 글자 번호를 받는다 — `wasm` 으로 캐럿 자리를 바꾼다.
+ */
+export function findAtFromCaret(wasm: unknown, caret: {
   sectionIndex: number; paragraphIndex: number; charOffset: number;
   parentParaIndex?: number; controlIndex?: number; cellIndex?: number; cellParaIndex?: number;
   cellPath?: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>; isTextBox?: boolean;
 }): FindAt {
+  const pos = toTextPosition(wasm as WasmBridge, caret);
   if (pos.cellPath?.length && pos.parentParaIndex != null) {
     return { sec: pos.sectionIndex, para: pos.parentParaIndex, cellPath: pos.cellPath.map((e) => ({ ...e })), charOffset: pos.charOffset };
   }

@@ -19,7 +19,7 @@ import { createReadStream, promises as fs, existsSync, readFileSync, readdirSync
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readPptxSkill, pptxResource } from '../../server/pptx-skill-format.js';
-import { insertPptxMacroMapped, insertPptxRangeMapped, replacePptxText, openPptxDeck, savePptxDeck, CUSTOM_IN_FILL } from './pptx-agency.mjs';
+import { insertPptxMacroMapped, insertPptxRangeMapped, replacePptxText, openPptxDeck, pptxTableRows, savePptxDeck, resolvePptxCharts, enrichPptxRead, CUSTOM_IN_FILL } from './pptx-agency.mjs';
 import { agencySkillOn } from '../../server/agency-flag.js';
 // [hwpx-cowork 2026-12-18] Word(DOCX) — HWPX 꼴 op(replace·insert·format)와 기관 서식 op(insert_document·applyTemplate·agency_macro)
 import { readDocxSkill } from '../../server/docx-skill-format.js';
@@ -32,7 +32,7 @@ const docxServerOp = (o) => DOCX_SERVER_OPS.has(o?.op) && !DOCX_NATIVE_PASS.has(
 export const docxAnchorless = (o) => o?.op === 'applyTemplate' || (['insert_document', 'agency_macro', 'insert'].includes(o?.op) && (o.after == null || o.after === 'end')) || (o?.op === 'findReplace' && !o.target);
 import { GenofficeMcp, GenofficeError } from './runtime.mjs';
 import { applyTemplate, TemplateError, pptxSlideCount } from './pptx-template.mjs';
-import { pptxVisualFingerprints, replaceOfficePicture, refreshWorkbookCharts } from './office-objects.mjs';
+import { pptxVisualFingerprints, replaceOfficePicture, refreshWorkbookCharts, keepPptxCharts, chartNumFmt, chartFontSize, keepPptxTheme, themeColorNotes } from './office-objects.mjs';
 
 /** 우리 op — 첨부 PPTX 의 테마·마스터·레이아웃을 들이기(GenOffice 에 없는 일, 2026-12-02 사용자 지시) */
 export const TEMPLATE_OP = 'applyTemplate';
@@ -229,8 +229,14 @@ export const SERVER_OPS = { merge: ['docx', 'pptx', 'xlsx'], edit_pivot: ['xlsx'
 // [hwpx-cowork 2026-12-04] GenOffice addElement 는 bodyPr.insetsEmu 의 열쇠를 검사하지 않고 Math.round(undefined) = NaN 을
 // lIns="NaN" 으로 써서 PowerPoint 가 파일을 열지 못했다(실측 — AI 가 {left,top,right,bottom} 으로 줌). GenOffice op 꼴은 그대로 두고 틀린 꼴만 거절한다.
 const INSET_KEYS = ['l', 't', 'r', 'b'];
+// [hwpx-cowork 2026-12-30] addElement 의 kind 도 검사하지 않고 prst 로 그대로 써서, 없는 이름('shape')이면 PowerPoint 가 파일을 열지 못했다(실측). 이름 = GenOffice preset-shape-types.ts 의 목록(+ 글상자·선 넣기 이름)
+const SHAPE_KINDS = new Set(('textbox line lineArrow lineArrowDouble lineBent lineCurved lineInv triangle rtTriangle rect diamond parallelogram trapezoid nonIsoscelesTrapezoid pentagon hexagon heptagon octagon decagon dodecagon star4 star5 star6 star7 star8 star10 star12 star16 star24 star32 roundRect round1Rect round2SameRect round2DiagRect snipRoundRect snip1Rect snip2SameRect snip2DiagRect plaque ellipse teardrop homePlate chevron pieWedge pie blockArc donut noSmoking rightArrow leftArrow upArrow downArrow stripedRightArrow notchedRightArrow bentUpArrow leftRightArrow upDownArrow leftUpArrow leftRightUpArrow quadArrow leftArrowCallout rightArrowCallout upArrowCallout downArrowCallout leftRightArrowCallout upDownArrowCallout quadArrowCallout bentArrow uturnArrow circularArrow leftCircularArrow leftRightCircularArrow curvedRightArrow curvedLeftArrow curvedUpArrow curvedDownArrow swooshArrow cube can lightningBolt heart sun moon smileyFace irregularSeal1 irregularSeal2 foldedCorner bevel frame halfFrame corner diagStripe chord arc leftBracket rightBracket leftBrace rightBrace bracketPair bracePair straightConnector1 bentConnector2 bentConnector3 bentConnector4 bentConnector5 curvedConnector2 curvedConnector3 curvedConnector4 curvedConnector5 callout1 callout2 callout3 accentCallout1 accentCallout2 accentCallout3 borderCallout1 borderCallout2 borderCallout3 accentBorderCallout1 accentBorderCallout2 accentBorderCallout3 wedgeRectCallout wedgeRoundRectCallout wedgeEllipseCallout cloudCallout cloud ribbon ribbon2 ellipseRibbon ellipseRibbon2 leftRightRibbon verticalScroll horizontalScroll wave doubleWave plus flowChartProcess flowChartDecision flowChartInputOutput flowChartPredefinedProcess flowChartInternalStorage flowChartDocument flowChartMultidocument flowChartTerminator flowChartPreparation flowChartManualInput flowChartManualOperation flowChartConnector flowChartPunchedCard flowChartPunchedTape flowChartSummingJunction flowChartOr flowChartCollate flowChartSort flowChartExtract flowChartMerge flowChartOfflineStorage flowChartOnlineStorage flowChartMagneticTape flowChartMagneticDisk flowChartMagneticDrum flowChartDisplay flowChartDelay flowChartAlternateProcess flowChartOffpageConnector actionButtonBlank actionButtonHome actionButtonHelp actionButtonInformation actionButtonForwardNext actionButtonBackPrevious actionButtonEnd actionButtonBeginning actionButtonReturn actionButtonDocument actionButtonSound actionButtonMovie gear6 gear9 funnel mathPlus mathMinus mathMultiply mathDivide mathEqual mathNotEqual cornerTabs squareTabs plaqueTabs chartX chartStar chartPlus').split(' '));
 export function checkPptxOps(ops) {
   for (const [i, o] of (Array.isArray(ops) ? ops : []).entries()) {
+    if (o?.op === 'addElement' && o.kind != null && !SHAPE_KINDS.has(o.kind)) {
+      const near = [...SHAPE_KINDS].filter((k) => k.toLowerCase().includes(String(o.kind).toLowerCase().slice(0, 4))).slice(0, 6);
+      throw new OfficeError('BAD_OPS', `ops[${i}] addElement: kind '${String(o.kind).slice(0, 40)}' 은 PowerPoint 에 없는 도형 이름이다 — ${near.length ? `비슷한 이름: ${near.join(', ')}. ` : ''}자주 쓰는 이름: textbox(글상자), rect, roundRect, ellipse, triangle, chevron, rightArrow, line, lineArrow`);
+    }
     const ins = o && typeof o === 'object' ? o.bodyPr?.insetsEmu : undefined;
     if (ins === undefined) continue;
     const keys = ins && typeof ins === 'object' && !Array.isArray(ins) ? Object.keys(ins) : [];
@@ -358,6 +364,34 @@ async function fixPptxMasterIds(zip) {
   return 1;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-30 고친 요소의 id 를 그대로 — GenOffice 는 op 가 고친 요소에 a16:creationId 가 없으면 새로 넣는다(executor.ts hardenTargetIdentity).
+ * slides_read 의 요소 id 는 creationId 가 있으면 그것, 없으면 cNvPr id 라 setText·setTransform 한 번에 'e_10' 이 'e_95180c6b' 로 바뀌었다(AI 가 들고 있던 id·제안 카드의 고친 뒤 글이 어긋남).
+ * 같은 장의 같은 cNvPr id 에 전에 없던 creationId 만 뗀다. 새로 만든 요소와 결과 기록이 말한 id(result)는 그대로 둔다. 바꾼 요소 수를 돌려준다
+ */
+const CNVPR_RE = /<p:cNvPr\b(?:[^>"]|"[^"]*")*(?:(?<=\/)>|(?<!\/)>[\s\S]*?<\/p:cNvPr>)/g;
+const CREATION_EXT_RE = /<a:ext\b[^>]*>\s*<a16:creationId\b[^>]*\bid="\{?([0-9A-Fa-f]{8})-[0-9A-Fa-f-]{27}\}?"[^>]*?(?:\/>|>\s*<\/a16:creationId>)\s*<\/a:ext>/;
+const cNvPrId = (tag) => /^<p:cNvPr\b(?:[^>"]|"[^"]*")*?\sid="(\d+)"/.exec(tag)?.[1];
+export async function keepPptxElementIds(beforeBytes, file, result = '') {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(await fs.readFile(file)); let old = null, kept = 0;
+  for (const name of Object.keys(zip.files).filter((n) => /^ppt\/slides\/[^/]+\.xml$/.test(n))) {
+    const now = await zip.file(name).async('string'); if (!now.includes('a16:creationId')) continue;
+    old ||= await JSZip.loadAsync(beforeBytes); const was = await old.file(name)?.async('string'); if (!was || was === now) continue;
+    const bare = new Set((was.match(CNVPR_RE) || []).filter((t) => !t.includes('a16:creationId')).map(cNvPrId));
+    const count = new Map(); for (const t of now.match(CNVPR_RE) || []) count.set(cNvPrId(t), (count.get(cNvPrId(t)) || 0) + 1);
+    const next = now.replace(CNVPR_RE, (tag) => {
+      const id = cNvPrId(tag), guid = CREATION_EXT_RE.exec(tag)?.[1]?.toLowerCase();
+      if (!guid || !bare.has(id) || count.get(id) !== 1 || was.toLowerCase().includes(`{${guid}-`) || result.includes(`e_${guid}`)) return tag;
+      kept++;
+      return tag.replace(CREATION_EXT_RE, '').replace(/<a:extLst>\s*<\/a:extLst>/, '').replace(/^(<p:cNvPr\b(?:[^>"]|"[^"]*")*)>\s*<\/p:cNvPr>$/, '$1/>');
+    });
+    if (next !== now) zip.file(name, next);
+  }
+  if (kept) await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+  return kept;
+}
+
 async function addMediaTypes(zip) {
   if (!Object.keys(zip.files).some((n) => /^ppt\/(media|embeddings|fonts)\//.test(n))) return 0;
   let ct = await zip.file('[Content_Types].xml')?.async('string');
@@ -434,6 +468,18 @@ const omitKeys = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(
 const exampleNo = (r) => { if (r == null || r === '') return 1; if (Number.isInteger(r)) return r; const m = /(?:^|example-)(\d+)(?:\.pptx)?$/.exec(String(r)); return m ? Number(m[1]) : NaN; };
 /** [hwpx-cowork 2026-12-15] 기관 서식이 켜졌을 때 우리 서버가 PPTX 사본에 직접 하는 op(HWPX 와 같은 이름 — agency_macro 는 2026-12-04) */
 export const PPTX_AGENCY_OPS = new Set(['agency_macro', 'insert_document', 'replace', 'replace_all', 'delete_field']);   // [2026-12-21 Q2] delete_field = 글을 바꿔도 남는 필드(쪽 번호·날짜)를 지우기
+// [hwpx-cowork] 2026-12-30 setChart — GenOffice 가 그래프를 새로 만들어 서식을 지우므로, 쓴 뒤 고치기 전 그래프에 바꾸라고 한 것만 넣어 되돌린다(office-objects.mjs keepPptxCharts)
+const isSetChart = (kind, o) => kind === 'pptx' && o?.op === 'setChart';
+/** GenOffice 에 없는 setChart patch 의 numFmt·fontSize 는 확인하고 빼서 넘긴다 — 우리가 뒤에 넣는다(keepPptxCharts) */
+const OWN_CHART = ['numFmt', 'fontSize'];
+const withoutOwnChart = (list) => (Array.isArray(list) ? list.map((o, i) => {
+  if (o?.op !== 'setChart' || !o.patch || typeof o.patch !== 'object' || !OWN_CHART.some((k) => Object.hasOwn(o.patch, k))) return o;
+  try { chartNumFmt(o.patch.numFmt); chartFontSize(o.patch.fontSize); } catch (e) { throw new OfficeError(e.code || 'BAD_OPS', `ops[${i}] ${e.message}`); }
+  return { ...o, patch: omitKeys(o.patch, OWN_CHART) };
+}) : list);
+// [hwpx-cowork] 2026-12-30 applyTheme — GenOffice 는 직접 지정한 색까지 새 팔레트로 옮긴다. 쓴 뒤 테마 부품만 남긴다(office-objects.mjs keepPptxTheme)
+const isApplyTheme = (kind, o) => kind === 'pptx' && o?.op === 'applyTheme';
+const themeLine = (o, notes) => `applyTheme · 테마 ${[...Object.entries(o.colors || {}).map(([k, v]) => `${k} ${v}`), ...['majorFont', 'minorFont'].filter((k) => o[k]).map((k) => `${k} ${o[k]}`)].join(', ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
 const isServerOp = (kind, o) => !!o && Object.hasOwn(SERVER_OPS, o.op) && SERVER_OPS[o.op].includes(kind);
 /** 제안 카드 한 줄: merge 결과(채운 칸·남은 칸) */
 function mergeLine(out) {
@@ -588,6 +634,7 @@ export class OfficeStore {
 
   async _applyRaw(meta, file, ops, extra = {}) {
     if (meta.kind === 'pptx') {
+      checkPptxOps(Array.isArray(ops) ? ops : ops?.ops);   // 미리 해 보기(dry_run)·매크로 채우기에서도
       if (Array.isArray(ops)) ops = withSetTextAlign(ops);
       else if (Array.isArray(ops?.ops)) ops = { ...ops, ops: withSetTextAlign(ops.ops) };
     }
@@ -595,10 +642,31 @@ export class OfficeStore {
     if (meta.kind === 'xlsx' && ops?.cells?.length && list?.length) throw new OfficeError('BAD_OPS', 'cells와 ops는 한 번에 하나만 보냅니다. 칸 값과 개체를 함께 제안할 때는 ops에 set_cell을 넣으세요.');
     const custom = (op) => isServerOp(meta.kind, op) || (meta.kind === 'pptx' ? isTemplateOp(op) || (agencySkillOn() && PPTX_AGENCY_OPS.has(op?.op)) : op?.op === 'replace_image');
     if (meta.kind === 'docx' && Array.isArray(list) && list.some(docxServerOp)) return this._applyDocxOps(meta, file, list, custom, extra);
-    if (Array.isArray(list) && list.some(custom)) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
+    if (Array.isArray(list) && (list.some(custom) || (!extra.dry_run && list.some((o) => isSetChart(meta.kind, o) || isApplyTheme(meta.kind, o))))) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
+    const env = await this._applyNative(meta, file, ops, extra);
+    const themes = Array.isArray(list) ? list.filter((o) => isApplyTheme(meta.kind, o)) : [];   // 여기 오는 applyTheme 은 검사만(dry_run) — 남는 색을 미리 알린다
+    if (themes.length && Array.isArray(env.detail?.plan)) { const bytes = await fs.readFile(file); for (const o of themes) env.detail.plan.push(themeLine(o, await themeColorNotes(bytes, o.colors))); }
+    return env;
+  }
+
+  /** setTableStyle 의 cells 가 표 밖이면 GenOffice 는 아무것도 바꾸지 않고 성공이라고 한다 → 거절(같은 묶음에서 표·슬라이드 짜임을 바꾼 뒤면 견주지 않는다) */
+  async _checkTableCells(file, ops) {
+    if (!Array.isArray(ops) || !ops.some((o) => o?.op === 'setTableStyle' && Array.isArray(o.cells))) return;
+    let opened; try { opened = await openPptxDeck(await fs.readFile(file)); } catch { return; }
+    for (const [i, o] of ops.entries()) {
+      if (o?.op !== 'setText' && o?.op !== 'setTableCell' && o?.op !== 'setTableStyle') return;
+      if (o.op !== 'setTableStyle' || !Array.isArray(o.cells)) continue; const rows = pptxTableRows(opened, o.target); if (!rows) continue;
+      const bad = o.cells.filter((c) => Number.isInteger(c?.row) && Number.isInteger(c?.col) && !rows[c.row]?.[c.col]);
+      if (bad.length) throw new OfficeError('BAD_OPS', `ops[${i}] setTableStyle: 표에 없는 칸이다 — ${bad.slice(0, 5).map((c) => `{row:${c.row}, col:${c.col}}`).join(', ')}. 이 표는 ${rows.length}줄 ${rows[0]?.length ?? 0}칸이고 번호는 0부터다`);
+    }
+  }
+
+  /** GenOffice 편집 도구 한 번(서버 op·setChart 뒤처리 없이) */
+  async _applyNative(meta, file, ops, extra = {}) {
     // 묶음 꼴(sheet_apply)의 파일 칸은 서버가 정한다 — AI 가 준 file·out·force 는 버린다
     const { file: _f, out: _o, force: _fo, ...given } = Array.isArray(ops) ? {} : (ops || {});
     const payload = this._resolveAttachments(meta, Array.isArray(ops) ? { ops } : given);
+    if (meta.kind === 'pptx') { payload.ops = withoutOwnChart(payload.ops); await this._checkTableCells(file, payload.ops); }
     const tool = OFFICE_KINDS[meta.kind].apply;
     if (extra.dry_run && meta.kind === 'xlsx' && Array.isArray(payload.cells) && payload.cells.length) {
       // GenOffice sheet_apply 의 cells 꼴은 dry_run 을 무시하고 파일을 실제로 쓴다(2026-11-30 실측 — ops 꼴은 지킴).
@@ -613,7 +681,10 @@ export class OfficeStore {
       } finally { await fs.rm(tmp, { force: true }); }
     }
     const original = meta.kind === 'xlsx' && !extra.dry_run ? await fs.readFile(file) : null;
+    // 요소를 가리키는 op 만 — 고친 요소의 id 가 바뀌지 않게(keepPptxElementIds)
+    const before = meta.kind === 'pptx' && !extra.dry_run && payload.ops?.some?.((o) => o?.target?.el != null) ? await fs.readFile(file) : null;
     const result = await this._mcp(meta.kind).call(tool, { file, ...payload, ...extra });
+    if (before) await keepPptxElementIds(before, extra.out || file, JSON.stringify(result?.detail || ''));
     if (original?.includes('xl/charts/')) await refreshWorkbookCharts(original, extra.out || file);
     return result;
   }
@@ -626,6 +697,8 @@ export class OfficeStore {
     const segs = [];
     for (const o of ops) {
       if (custom(o)) segs.push({ local: o });
+      else if (isSetChart(meta.kind, o)) { if (segs.at(-1)?.charts) segs.at(-1).charts.push(o); else segs.push({ charts: [o] }); }
+      else if (isApplyTheme(meta.kind, o)) segs.push({ theme: o });
       else if (segs.at(-1)?.ops) segs.at(-1).ops.push(o);
       else segs.push({ ops: [o] });
     }
@@ -749,6 +822,22 @@ export class OfficeStore {
           catch (e) { if (['BAD_IMAGE', 'NO_PICTURE'].includes(e.code)) throw new OfficeError(e.code, e.message); throw e; }
           plan.push(`그림 교체 · ${picture.name || picture.id} → ${entry.name}`);
           records.push({ op: 'replace_image', picture: picture.id, attachment: entry.aid });
+        } else if (s.theme) {
+          await flushTarget();
+          const before = await fs.readFile(target); const env = await this._applyNative(meta, target, [s.theme], rest); await keepPptxTheme(target, before);
+          const line = themeLine(s.theme, await themeColorNotes(before, s.theme.colors)); plan.push(line); records.push(...(env.detail?.records || []).map((r) => ({ ...r, after: undefined, text: line })));
+        } else if (s.charts) {
+          await flushTarget();
+          // 잇단 setChart 는 한 번에 — 다만 같은 그래프 부품을 또 고치면 앞 결과를 본 뒤에(주소는 's_1'·0, 'e_<guid>'·'e_3' 처럼 여러 꼴이고 복제한 장은 부품을 함께 쓰므로 부품 자리로 가른다)
+          for (let left = s.charts; left.length;) {
+            const before = await fs.readFile(target); const sites = await resolvePptxCharts(before, left); const seen = new Set();
+            let k = 0; for (; k < left.length; k++) { const part = sites[k]?.chartPath; if (part && seen.has(part)) break; seen.add(part); }
+            const env = await this._applyNative(meta, target, left.slice(0, k), rest);
+            const notes = await keepPptxCharts(target, before, sites.slice(0, k).filter(Boolean));
+            plan.push(...(env.detail?.plan || [env.summary]).filter(Boolean), ...notes.map((n) => `setChart · ${n}`));
+            records.push(...(env.detail?.records || []), ...(notes.length ? [{ op: 'setChart', notes }] : []));
+            left = left.slice(k);
+          }
         } else {
           await flushTarget();
           const env = await this._apply(meta, target, sheet ? { ops: s.ops, sheet } : s.ops, rest);
@@ -1073,13 +1162,18 @@ export class OfficeStore {
     return this._tx(id, async () => { await this._load(id); await fs.rm(this._docDir(id), { recursive: true, force: true }); });
   }
 
+  /** 파일 하나를 GenOffice 읽기 도구로 — PPTX 는 글자 토막·넘침 폭을 보탠다(pptx-agency.mjs enrichPptxRead). 문서·dry_run 사본·첨부가 함께 쓴다 */
+  async readFile(kind, tool, args, file) {
+    const env = await this._mcp(kind).call(tool, { ...args, file });
+    return kind === 'pptx' ? enrichPptxRead(tool, args, env, () => fs.readFile(file)) : env;
+  }
+
   /** 읽기 도구(GenOffice 그대로) — file 은 이 문서의 작업 파일 */
   async read(id, tool, args = {}) {
     const meta = await this._load(id);
     if (!OFFICE_KINDS[meta.kind].read.includes(tool)) throw new OfficeError('TOOL', `${meta.kind} 문서에는 ${tool} 를 쓸 수 없습니다(${OFFICE_KINDS[meta.kind].read.join(', ')})`);
     if (meta.kind === TEXT_FILE_KIND && meta.ext) return { status: 'ok', summary: await this._info(meta) };   // 글 파일: GenOffice 가 확장자를 모른다
-    const env = await this._mcp(meta.kind).call(tool, { ...args, file: this._work(meta) });
-    return this._scrub(meta, env);
+    return this._scrub(meta, await this.readFile(meta.kind, tool, args, this._work(meta)));
   }
 
   /**
@@ -1097,7 +1191,7 @@ export class OfficeStore {
       await this._apply(meta, this._work(meta), ops, { out: file, force: true });
       const read = async (tool, args = {}) => {
         if (!kind.read.includes(tool)) throw new OfficeError('TOOL', `${meta.kind} 문서에는 ${tool} 를 쓸 수 없습니다`);
-        return this._scrub(meta, await this._mcp(meta.kind).call(tool, { ...args, file }));
+        return this._scrub(meta, await this.readFile(meta.kind, tool, args, file));
       };
       return await fn({ file, bytes: await fs.readFile(file), read });
     } finally { await fs.rm(file, { force: true }).catch(() => {}); }
@@ -1109,7 +1203,16 @@ export class OfficeStore {
   async dryRun(id, tool, ops) {
     const meta = await this._load(id);
     if (tool !== OFFICE_KINDS[meta.kind].apply) throw new OfficeError('TOOL', `${meta.kind} 문서의 편집 도구는 ${OFFICE_KINDS[meta.kind].apply || '(없음 — 읽기만)'} 입니다(받음: ${tool})`);
-    return this._scrub(meta, await this._apply(meta, this._work(meta), ops, { dry_run: true }));
+    const env = await this._apply(meta, this._work(meta), ops, { dry_run: true }), plan = env.detail?.plan;
+    // [hwpx-cowork] 2026-12-30 fontSize 가 가리킨 것이 그래프에 없는지는 넣어 봐야 안다 — 검사에서도 버릴 사본에 해 보고 같은 알림을 준다
+    if (Array.isArray(ops) && Array.isArray(plan) && ops.some((o) => isSetChart(meta.kind, o) && o.patch?.fontSize != null)) {
+      const tmp = path.join(this._docDir(meta.id), 'tmp', `dry-${crypto.randomUUID()}${officeExt(meta)}`); await fs.mkdir(path.dirname(tmp), { recursive: true });
+      try {
+        const tried = await this._apply(meta, this._work(meta), ops, { out: tmp, force: true });
+        for (const n of (tried.detail?.records || []).flatMap((r) => (r.op === 'setChart' && r.notes) || [])) if (!plan.includes(`setChart · ${n}`)) plan.push(`setChart · ${n}`);
+      } finally { await fs.rm(tmp, { force: true }); }
+    }
+    return this._scrub(meta, env);
   }
 
   /**
@@ -1168,10 +1271,12 @@ export class OfficeStore {
             ...ops.filter((o) => o.op === 'replacePicture' || o.op === 'setChart').map((o) => ({
               type: o.op, text: `${o.op === 'replacePicture' ? '그림 교체' : '차트 변경'} · ${o.target.slide}/${o.target.el}`,
             })),
+            ...(out.detail?.records || []).filter((r) => r.op === 'setChart' && r.notes?.length).map((r) => ({ type: 'setChart', text: `차트 변경 · ${r.notes.join(' · ')}` })),
+            ...(out.detail?.records || []).filter((r) => r.op === 'applyTheme' && r.text).map((r) => ({ type: r.op, text: r.text })),
             ...(out.detail?.records || []).filter((r) => r.op === TEMPLATE_OP).map((r) => ({ type: TEMPLATE_OP, attachment: r.attachment, text: `템플릿 적용 — 레이아웃 ${r.layouts.length}개(${r.layouts.join(', ')}), 슬라이드 ${r.slides.length}장 다시 이음` })),
             ...(out.detail?.records || []).filter((r) => r.op === 'merge').map(() => ({ type: 'merge', text: mergeLine(out) })),
             ...(out.detail?.records || []).filter(r => ['agency_macro', 'insert_document', 'replace', 'replace_all', 'delete_field'].includes(r.op)).map(r => ({ type: r.op, text: r.text })),
-            ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && r.op !== 'merge' && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
+            ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && r.op !== 'merge' && r.op !== 'applyTheme' && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
           ];
         } else if (meta.kind === 'xlsx') {
           // 칸마다 '시트!칸 = 값/식', 통합 문서 op 는 이름(카드에 보일 글)
@@ -1451,6 +1556,9 @@ export class OfficeStore {
     }
     await this._mutate(meta, { kind: 'save', by }, async () => {
       await fs.writeFile(this._work(meta), bytes);
+      // [hwpx-cowork] 2026-12-30 편집기에서 발표자 노트를 처음 적으면 노트 마스터가 슬라이드 마스터와 같은 테마를 가리켜 PowerPoint 가 파일을 열지 못한다 — AI 적용 길(_apply)과 같은 고침.
+      // 고칠 것이 있을 때만 다시 쓴다(노트 없는 파일·이미 바른 파일은 받은 바이트 그대로)
+      if (meta.kind === 'pptx') await fixPptxSharedThemes(this._work(meta)).catch(() => 0);
       if (check) meta.summary = await this._info(meta, bytes);
     });
     if (meta.kind === 'docx') {

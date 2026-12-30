@@ -11,6 +11,12 @@ const KIND = {
   xlsx: { label: 'XLSX(Excel)', memo: null },
 };
 
+/**
+ * [hwpx-cowork] 2026-12-30 PPT 글자 크기의 기본(사용자 지시 — 권하는 글일 뿐, 검사·경고·고치기는 두지 않는다). 실행기의 지침과 /mcp/pptx 서버 안내(server/office-mcp.js)가 같은 글을 쓴다.
+ * 기관 서식 예시의 크기(14.6pt 같은 값)는 그대로 따른다. 크기가 다른 서식을 들일 때의 맞춤은 서버가 한다(integrations/genoffice/pptx-template.mjs scalePartXml)
+ */
+export const PPTX_FONT_SIZE_NOTE = '기본: 글자 크기를 새로 정할 때는 되도록 1pt 단위(12·18·24pt)로, 사이 크기가 필요하면 0.5pt 단위(10.5·12.5pt)로 적는다. 지시·기관 서식·이 덱의 기존 글이 정한 크기는 14.6pt 같은 값이라도 그대로 쓴다.';
+
 /** 모델 지침(Codex model_instructions_file · Claude Code --system-prompt) */
 export function officeSystemInstructions(brief, { web = true } = {}) {
   const k = KIND[brief?.kind] || { label: 'office', memo: null };
@@ -24,7 +30,8 @@ export function officeSystemInstructions(brief, { web = true } = {}) {
 - 기존 그림은 read(view='pictures'), 차트 데이터는 read(view='charts')에서 확인한다. ${brief?.kind === 'pptx' ? '그림은 replacePicture, 차트는 setChart로 고친다.' : "그림은 replace_image {picture,attachment}, 차트는 edit_chart로 고친다."}
 - 원본 파일이 필요하면 download_attachment_file(작업 폴더 in/), 새로 만든 파일(그림·표 등)은 work/out/ 에 저장해 upload_result_file 로 올리고 그 aid 를 'attachment:<aid>' 로 쓴다.${web ? `
 - 웹 자료를 원하면 웹 검색으로 찾아 쓰고, 웹의 파일(서식·그림·자료)은 save_result_file(url)로 이 요청의 첨부로 받아 그 aid 를 'attachment:<aid>' 로 쓴다.` : ''}${brief?.kind === 'pptx' ? `
-- PPTX 첨부의 테마·슬라이드 마스터·레이아웃을 이 덱에 들이는 일은 op applyTemplate(read(view='guide', id='applyTemplate')).` : ''}
+- PPTX 첨부의 테마·슬라이드 마스터·레이아웃을 이 덱에 들이는 일은 op applyTemplate(read(view='guide', id='applyTemplate')).
+- ${PPTX_FONT_SIZE_NOTE}` : ''}
 - 수치·사실은 지시·문서·첨부${web ? '(웹 검색으로 찾은 자료 포함)' : ''}에서 가져온다. 만들어 내지 않는다. 기본은 권장안 하나. 요약에 지시 원문·개인정보를 넣지 않는다.
 - 결과를 저장했으면 목표를 다 못 이뤄도 summary 로 끝내고 못 한 점을 적는다. 쓸 만한 결과를 하나도 못 냈을 때만 finish(error=짧은 사유).
 - CLAIMED·NOT_OWNER·REQUEST_CLOSED·ATTEMPT_CHANGED 오류면 그 요청은 그만둔다.`;

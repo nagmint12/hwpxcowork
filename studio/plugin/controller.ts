@@ -1275,7 +1275,8 @@ export class CoworkController {
     const s = { ...a.cur, offset: toCurOffset(a.map, start, cpLen(a.curText)) };
     const e = { ...b.cur, offset: toCurEnd(b.map, b === a ? start : 0, end, cpLen(b.curText)) };
     if (samePara(s, e) && e.offset < s.offset) e.offset = s.offset;
-    const ok = internals.selectRange(ih, this.geo.toPosition(s), this.geo.toPosition(e));
+    const from = this.geo.caretPosition(s); const to = this.geo.caretPosition(e, samePoint(s, e) ? 'after' : 'before');
+    const ok = internals.selectRange(ih, from, to);
     this.selTimer();
     return ok;
   }
@@ -1333,7 +1334,9 @@ export class CoworkController {
         const np = ok.mapPoint({ sec: pt.sec, para: pt.para, offset: 0 }).para;
         return { ...pos, parentParaIndex: np, ...(pos.paragraphIndex === pt.para ? { paragraphIndex: np } : {}) };
       }
-      return this.geo.toPosition(ok.mapPoint(pt));
+      // [hwpx-cowork] 2026-12-30 캐럿 앞에 놓인 개체의 수(캐럿 자리 − 글자 번호)는 그대로 둔다 — 여기서는 아직 고치기 전 문서라 새 자리를 엔진에 물을 수 없다
+      const next = ok.mapPoint(pt);
+      return this.geo.toPosition({ ...next, offset: next.offset + Math.max(0, (pos.charOffset ?? 0) - pt.offset) });
     };
     const focus = mapPos(ih.getCursorPosition());
     const anchor = sel ? mapPos(sel.anchor) : null;
@@ -1582,7 +1585,7 @@ export class CoworkController {
     const first = [...planned].sort((a, b) => cmpKey(editKey(a), editKey(b)))[0];
     const out: { caret: CurPoint | null } = { caret: null };
     try {
-      internals.placeCaret(ih, this.geo.toPosition(caretBefore(first)));
+      internals.placeCaret(ih, this.geo.caretPosition(caretBefore(first)));
       this.host.transaction(label, (tx) => {
         if (defer) tx.deferPagination();
         const doc = tx.doc();
@@ -1597,7 +1600,7 @@ export class CoworkController {
     }
     this.align.invalidate();
     const caret = out.caret;
-    if (caret) safe('캐럿', () => internals.placeCaret(ih, this.geo.toPosition(caret)));
+    if (caret) safe('캐럿', () => internals.placeCaret(ih, this.geo.caretPosition(caret)));
     return { ok: true };
   }
 

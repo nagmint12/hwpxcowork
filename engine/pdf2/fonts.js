@@ -4,6 +4,8 @@
 //  3) 알려진 PostScript 이름은 표로, 나머지는 굵기·기울임 꼬리를 떼어 가족 이름으로. 4) 이름으로 알 수 없으면 PDF 가 알려 주는
 //     글꼴 갈래(세리프 여부)로 바탕·돋움 계열을 고른다.
 
+import { PDF_NAMES } from './fontnames.js';   // 실측한 PDF 이름 표(생성물)
+
 const KNOWN = new Map(Object.entries({
   hcrbatang: '함초롬바탕', hcrdotum: '함초롬돋움', hcrbatanglvt: '함초롬바탕', hcrdotumlvt: '함초롬돋움',
   haansoftbatang: '한컴바탕', haansoftdotum: '한컴돋움', hancombatang: '한컴바탕', hancomdotum: '한컴돋움',
@@ -27,7 +29,7 @@ const KNOWN = new Map(Object.entries({
   spoqahansansneo: 'Spoqa Han Sans Neo', applesdgothicneo: 'Apple SD Gothic Neo', pretendard: 'Pretendard', suit: 'SUIT',
   hancomeqn: 'HancomEQN',
   // HY 글꼴의 PostScript 이름(한/글 PDF 의 BaseFont): H2hdrM = HY헤드라인M 등(시험 문서 표지·띠 제목 — 함초롬돋움으로 바뀌던 것)
-  // 보통 굵기 TimesNewRomanPSMT 는 꼬리(PSMT)를 떼면 'timesnewroman' — 표에 없어 바탕·돋움으로 갔다(시험 문서·대학 예시·[예시]). 한컴 소망(시험 문서) — 이름은 이 PC 글꼴 파일 name 표(HANSomaB/M.ttf: '한컴 소망 B'·'한컴 소망 M')
+  // 보통 굵기 TimesNewRomanPSMT 는 꼬리(PSMT)를 떼면 'timesnewroman' — 표에 없어 바탕·돋움으로 갔다(시험 문서들·[예시]). 한컴 소망(시험 문서) — 이름은 이 PC 글꼴 파일 name 표(HANSomaB/M.ttf: '한컴 소망 B'·'한컴 소망 M')
   timesnewroman: 'Times New Roman', haansomangb: '한컴 소망 B', haansomangm: '한컴 소망 M',
   h2hdrm: 'HY헤드라인M', h2gtre: 'HY견고딕', h2gtrm: 'HY중고딕', h2mjre: 'HY견명조', h2mjsm: 'HY신명조', h2mjrm: 'HY중명조', h2gsrb: 'HY궁서B', h2gprm: 'HY그래픽', h2porl: 'HY엽서L', h2porm: 'HY엽서M', h2sa1m: 'HY얕은샘물M', h2db1m: 'HY둥근고딕', hyhwpeq: 'HYhwpEQ',
 }));
@@ -69,6 +71,7 @@ const cache = new Map();
 export function resolveFont(pdfName, info = {}, opts = {}) {
   const al = aliases.get(pdfName);
   if (al) return { face: al.face, bold: !!al.bold || !!info.bold || !!info.black, italic: !!info.italic, known: true, alias: true };
+  if (info.face) return { face: info.face, bold: !!info.bold, italic: !!info.italic, known: true };   // [hwpx-cowork] 2026-12-30 글자 그림의 모양으로 알아낸 글꼴(otfmatch.js)
   const key = pdfName + '|' + (info.serif ? 1 : 0) + (info.bold ? 1 : 0) + (info.italic ? 1 : 0) + (opts.keepUnknown ? 1 : 0) + '|' + (info.weight || 0);
   if (cache.has(key)) return cache.get(key);
   let name = decodeCp949(String(pdfName || '').replace(/^[A-Z]{6}\+/, '')).trim();
@@ -92,7 +95,11 @@ export function resolveFont(pdfName, info = {}, opts = {}) {
   const norm = s => s.toLowerCase().replace(/[\s_-]+/g, '');
   let face = null, known = true;
   const full = norm(base), short = norm(stem);
-  if (KNOWN.has(full)) { face = KNOWN.get(full); if (/ (Bold|ExtraBold|Light|Medium)$/.test(face) || /[BM]$/.test(face)) weight = 400; }
+  // [hwpx-cowork] 2026-12-30 이 PC 의 글꼴을 여러 인쇄 길로 찍어 실측한 이름 표 — 아래 짧은 표보다 먼저(한 글자까지 같은 이름만). 굵은체가 없는 글꼴에 붙은 꼬리('NanumPen,Bold')는 줄기로 찾는다
+  const hit = PDF_NAMES[norm(name)] || PDF_NAMES[full], root = hit || KNOWN.has(full) || KNOWN.has(short) ? null : PDF_NAMES[short];
+  if (hit) { face = hit[0]; weight = hit[1] & 1 ? 700 : 400; if (hit[1] & 2) italic = true; if (!(hit[1] & 1) && /,.*bold/i.test(name)) weight = 700; }
+  else if (root) { face = root[0]; if (root[1] & 1) weight = 700; }
+  else if (KNOWN.has(full)) { face = KNOWN.get(full); if (/ (Bold|ExtraBold|Light|Medium)$/.test(face) || /[BM]$/.test(face)) weight = 400; }
   else if (KNOWN.has(short)) face = KNOWN.get(short);
   else if (/[가-힣]/.test(name)) { face = name; weight = /(bold|B)$/i.test(name) ? weight : 400; }      // 한글 이름은 그대로(휴먼명조·HY헤드라인M 등)
   else if (opts.keepUnknown && /^[A-Za-z][A-Za-z0-9 ._-]{2,40}$/.test(stem) && !/^(font|f|t|tt|cid|g)\d+$/i.test(stem) && !/[0-9a-f]{8}/i.test(stem)) {

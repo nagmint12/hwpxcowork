@@ -165,7 +165,7 @@ test('서버: 모든 기본 코스와 모듈 일부만 고른 시작이 예시 �
   fs.mkdirSync(config.dataDir, { recursive: true });
   const service = new Service({ store: new Store(path.join(tmp, 'store')), config, hub: { broadcast() {}, broadcastAll() {} }, ai: { enabled: false } });
   service.agents = { online: () => true, sessions: () => [], sendSession() { return true; }, deliver() { throw new Error('실행기에 전달하면 안 됨'); } };
-  const tut = createTutorial({ service, config });
+  const tut = createTutorial({ service, config, pdf: { hwpxOn: () => true } });   // 「PDF를 한글 문서·PPT로 바꾸기」도 본다
   // 「기관 서식 기능」·「PPT 기관 서식 기능」은 기관 서식(·office 문서)이 켜진 서버에만 있다(이 시험 서버는 꺼짐) — 켠 서버는 tests/tutorial_agency_skill.test.mjs·tutorial_agency_pptx.test.mjs
   for (const course of DEFAULT_TUTORIAL_DEFINITION.courses.filter(c => c.id !== 'admin' && !['agency-skill', 'agency-pptx'].includes(c.sourceId))) {
     const picks = [undefined, ...(course.modules.length > 1 ? [[course.modules[0].key], [course.modules.at(-1).key]] : [])];

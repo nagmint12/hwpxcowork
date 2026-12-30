@@ -4,13 +4,14 @@ import { screenPxToHu } from './page-units';
 import { assertFormActionsEnabled } from '../core/form-action-policy.ts';
 import { applyMarkpenSelection } from './input-handler-markpen'; // [hwpx-cowork] 한/글 형광펜(h2022-format)
 import type { FormActionPlan } from '../../../rhwp-shared/forms/action-runtime';
-import { CommandErrorBoundary, type CommandErrorV1 } from '../core/command-error';
+import { CommandErrorBoundary, type CommandErrorV1, type RollbackOutcome } from '../core/command-error';
 import { isBodyControl } from './picture-hit-policy';
 import { showToast } from '@/ui/toast';
 import { t } from '@/i18n/index';
 import { WasmBridge } from '@/core/wasm-bridge';
 import type { TableColumnBoundaryDrag } from '@/core/wasm-bridge';
 import { isCharFormatError, CharFormatRecoveryError } from '@/core/char-format-error';
+import { caretLength, toTextOffset } from './caret-offset';
 import type { DeferredFocusedPagePatch } from '@/core/wasm-bridge';
 import { EventBus } from '@/core/event-bus';
 import { CursorState, type UnitSelection } from './cursor';
@@ -24,6 +25,7 @@ import { readFormatBrush, storeFormatBrush, formatBrushBytes } from './format-br
 import { showFormatCopyDialog } from '@/ui/format-copy-dialog';
 import type { OperationDescriptor, ParaFormatTarget, RefreshPolicy, TextMutationEffects, EditCommand, EditContext, HeaderFooterSelectionSnapshot, FormValueTarget } from './command';
 import { selectCellIndicesInRange, paraFormatTargetsForCellBlock, withCellPathTarget, excludedCellKey, cellBlockMenuGeometry } from './cell-block-format';
+import { objectHostParagraph, objectTextBlock, refsFromLast } from './object-text'; // [hwpx-cowork]
 import type { SelectedCellBlock, CellBlockMenuGeometry } from './cell-block-format';
 import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-target';
 import type { SelectedOleRefLike } from '@/core/chart-data-target';
@@ -826,6 +828,13 @@ export class InputHandler {
     // [hwpx-cowork] 연속 형광펜도 한/글 형광펜(markpen) — 옛 엔진이면 종전 글자 음영(h2022-format)
     if (!applyMarkpenSelection(this as never, this.highlightPenColor)) this.applyCharFormat({ shadeColor: this.highlightPenColor });
     this.cursor.clearSelection();
+  }
+
+  /** [hwpx-cowork] 이 쪽이 지금 화면에 걸쳐 있는가 */
+  private isPageOnScreen(pageIndex: number | undefined): boolean {
+    if (pageIndex === undefined || !this.virtualScroll || !this.viewportManager) return false;
+    const { width, height } = this.viewportManager.getViewportSize();
+    return this.virtualScroll.getVisiblePages(this.viewportManager.getScrollY(), height, this.viewportManager.getScrollX(), width).includes(pageIndex);
   }
 
   /** 줌·resize 뒤 VirtualScroll 확정 좌표에 캐럿과 선택 오버레이를 다시 투영한다. */
@@ -2203,8 +2212,27 @@ export class InputHandler {
 
   // ─── 서식 적용 ─────────────────────────────────────────
 
-  /** 선택 범위에 글자 서식을 적용한다. 선택이 없으면 캐럿 대기 서식으로 예약한다. */
+  /**
+   * 선택 범위에 글자 서식을 적용한다. 선택이 없으면 캐럿 대기 서식으로 예약한다.
+   * [hwpx-cowork] 2026-12-30 실패하면 화면에 알린다 — 종전에는 서식 전체가 취소되어도 아무 표시가 없었다.
+   */
   private applyCharFormat(props: Partial<CharProperties>): void {
+    try {
+      this.applyCharFormatToSelection(props);
+    } catch (error) {
+      console.error('[InputHandler] 글자 서식 적용 실패:', error);
+      const recovery = [error, (error as { cause?: unknown })?.cause].find(e => e instanceof CharFormatRecoveryError);
+      showToast({ message: recovery ? (recovery as Error).message : t('editor.charFormat.failed'), durationMs: 5000 });
+    }
+  }
+
+  private applyCharFormatToSelection(props: Partial<CharProperties>): void {
+    // [hwpx-cowork] 2026-12-30 개체를 고른 채면 고른 개체 모두의 안 글에만 건다(engine/object-text.ts). 머리말 안 개체도 있어 문맥보다 먼저 본다.
+    const objects = this.getSelectedObjectTextBlocks();
+    if (objects) {
+      if (objects.length) this.applyCharFormatToCellBlocks(objects, props);
+      return;
+    }
     // [#4271 리뷰] cursor.getPosition() 은 머리말/꼬리말·각주 모드 진입 전 본문 위치에
     // 고정돼(Cursor 편집 위치는 hfCharOffset/fnCharOffset 로 별도 추적) 예약 앵커로 쓸 수
     // 없고, 전용 삽입 분기(insertTextInHeaderFooter/insertTextInFootnote)도 예약을 소비하지
@@ -2215,14 +2243,17 @@ export class InputHandler {
       this.applyCharFormatInHeaderFooterSelection(props);
       return;
     }
-    // 각주는 아직 전용 범위 API가 없어 예약 자체를 차단한다.
-    if (this.cursor.isInFootnote()) return;
+    // [hwpx-cowork] 2026-12-30 각주·미주도 고른 글에 건다(종전에는 아무 일도 하지 않고 끝났다). 선택이 없으면 예약하지 않는다.
+    if (this.cursor.isInFootnote()) {
+      this.applyCharFormatInFootnoteSelection(props);
+      return;
+    }
     const block = this.getSelectedCellBlock();
     if (block) {
       // F5 블록에서 Ctrl+클릭으로 모든 셀을 제외한 경우다. 빈 블록을 일반 텍스트
       // 선택 없음으로 fallback하면 앵커 셀 하나를 바꾸므로, history도 만들지 않고 끝낸다.
       if (block.cellIndices.length === 0) return;
-      this.applyCharFormatToCellBlock(block, props);
+      this.applyCharFormatToCellBlocks([block], props);
       return;
     }
     // [#4162] getSelectionOrdered() 는 anchor 만 있어도(빈 range) non-null 을 돌려줘
@@ -2233,9 +2264,35 @@ export class InputHandler {
       this.stagePendingCharShape(props);
       return;
     }
-    if (this.applyBodyRangeIfSupported(sel, props, 'applyCharFormat')) return;
+    // 글자 스타일은 모양 번호째로 바꾸는 명령 길로 보낸다(엔진의 범위 서식은 이 항목을 모른다)
+    if (!('styleCharShapeId' in props) && this.applyBodyRangeIfSupported(sel, props, 'applyCharFormat')) return;
     const cmd = new ApplyCharFormatCommand(sel.start, sel.end, props);
     this.executeOperation({ kind: 'command', command: cmd });
+  }
+
+  /** [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글의 글자 서식 — 스냅샷 하나라 되돌리기 한 번에 돌아온다 */
+  private applyCharFormatInFootnoteSelection(props: Partial<CharProperties>): boolean {
+    const selected = this.getNonEmptyFootnoteSelection();
+    if (!selected) return false;
+    const cur = this.cursor;
+    const [sec, para, ctrl] = [cur.fnSectionIdx, cur.fnParaIdx, cur.fnControlIdx];
+    const { start, end } = selected;
+    const context: EditContext = {
+      mode: 'footnote', sectionIdx: sec, paraIdx: para, controlIdx: ctrl,
+      footnoteIndex: cur.fnFootnoteIndex, pageNum: cur.fnPageNum, innerParaIdx: cur.fnInnerParaIdx, charOffset: cur.fnCharOffset,
+    };
+    const bodyPosition = cur.getPosition();
+    this.executeOperation({
+      kind: 'snapshot',
+      operationType: 'applyCharFormatInFootnote',
+      editContext: context,
+      editContextAfter: context,
+      operation: (wasm) => {
+        wasm.applyCharFormatInFootnote(sec, para, ctrl, start.fnParaIdx, start.charOffset, end.fnParaIdx, end.charOffset, JSON.stringify(props));
+        return { ...bodyPosition };
+      },
+    });
+    return true;
   }
 
   private applyCharFormatInHeaderFooterSelection(props: Partial<CharProperties>): boolean {
@@ -2283,7 +2340,8 @@ export class InputHandler {
    * 새로 예약할 때 그대로 병합돼(굵게@A + 색@B) 요청한 적 없는 서식이 B 로 샌다. */
   private stagePendingCharShape(props: Partial<CharProperties>): void {
     this.getPendingCharShape();
-    this.pendingCharShape = { ...this.pendingCharShape, ...props };
+    // [hwpx-cowork] 2026-12-30 글자 스타일은 글자 모양을 통째로 바꾼다 — 앞서 예약한 서식을 남기지 않는다.
+    this.pendingCharShape = 'styleCharShapeId' in props ? { ...props } : { ...this.pendingCharShape, ...props };
     this.pendingCharShapeAnchor = this.cursor.getPosition();
   }
 
@@ -2316,13 +2374,10 @@ export class InputHandler {
   applyPendingCharShapeToRange(anchor: DocumentPosition, count: number): void {
     const props = this.getPendingCharShape();
     if (!props) return;
-    const textAnchor = this.compositionBodyLogical ? {
-      ...anchor,
-      charOffset: this.wasm.logicalToTextOffset(anchor.sectionIndex, anchor.paragraphIndex, anchor.charOffset),
-    } : anchor;
+    const from = toTextOffset(this.wasm, anchor);
     // 서식 범위는 텍스트 자리지만 예약은 갱신 전후의 논리 캐럿을 따른다.
     const previous = this.compositionBodyLogical ? this.cursor.getPosition() : anchor;
-    applyCharShapeModsToRange(this.wasm, textAnchor, textAnchor.charOffset, textAnchor.charOffset + count, props);
+    applyCharShapeModsToRange(this.wasm, anchor, from, from + count, props);
     this.advancePendingCharShapeAnchor(previous, { ...anchor, charOffset: anchor.charOffset + count });
   }
 
@@ -2360,11 +2415,10 @@ export class InputHandler {
    * [hwpx-cowork] 2026-12-10 한/글 2022 실측: 빈 칸 문단(len 0)도 글자 모양을 받는다
    * (엔진 표 칸 범위 서식과 같게 — 빈 문단은 0..0 이 문단 전체다).
    */
-  private applyCharFormatToCellBlock(block: SelectedCellBlock, props: Partial<CharProperties>): void {
+  private applyCharFormatToCellBlocks(blocks: SelectedCellBlock[], props: Partial<CharProperties>): void {
     // [hwpx-cowork] 2026-11-28 바깥 표의 셀 블록은 칸 서식 한 건(엔진 표 칸 범위 — 보이는 쪽 칸부터, 나머지는 쉬는 동안).
-    // 칸마다 applyCharFormatInCell 을 부르고 문서 전체 스냅샷을 잡던 길은 중첩 표 셀 블록(cellPath)에만 남는다.
-    if (!this.applyCellRangeIfSupported(block, props, 'applyCharFormat')) {
-      // 중첩 표 셀 블록(cellPath)·옛 WASM — 칸마다 글자 서식(문서 스냅샷 하나로 되돌림).
+    // 칸마다 applyCharFormatInCell 을 부르고 문서 전체 스냅샷을 잡던 길은 중첩 표 셀 블록(cellPath)과 개체로 고른 글상자에만 남는다.
+    if (blocks.length !== 1 || !this.applyCellRangeIfSupported(blocks[0], props, 'applyCharFormat')) {
       const propsJson = JSON.stringify(props);
       const cursorBefore = this.cursor.getPosition();
       this.executeOperation({
@@ -2373,21 +2427,23 @@ export class InputHandler {
         operation: (wasm) => {
           // 셀 수만큼 뮤테이터를 호출하므로 재페이지네이션을 묶는다.
           wasm.runInBatch(() => {
-            for (const cellIdx of block.cellIndices) {
-              if (block.cellPath) {
-                const path = block.cellPath;
-                const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(path, cellIdx)));
-                for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
-                  const pathJson = JSON.stringify(withCellPathTarget(path, cellIdx, cellParaIdx));
-                  const len = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, pathJson);
-                  wasm.applyCharFormatInCellByPath(block.sec, block.ppi, pathJson, 0, len, propsJson);
+            for (const block of blocks) {
+              for (const cellIdx of block.cellIndices) {
+                if (block.cellPath) {
+                  const path = block.cellPath;
+                  const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(path, cellIdx)));
+                  for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
+                    const pathJson = JSON.stringify(withCellPathTarget(path, cellIdx, cellParaIdx));
+                    const len = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, pathJson);
+                    wasm.applyCharFormatInCellByPath(block.sec, block.ppi, pathJson, 0, len, propsJson);
+                  }
+                  continue;
                 }
-                continue;
-              }
-              const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
-              for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
-                const len = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx);
-                wasm.applyCharFormatInCell(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx, 0, len, propsJson);
+                const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
+                for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
+                  const len = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx);
+                  wasm.applyCharFormatInCell(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx, 0, len, propsJson);
+                }
               }
             }
           });
@@ -2398,7 +2454,7 @@ export class InputHandler {
     // [#4151] 블록 적용 경로는 텍스트 선택 경로의 "적용 → 상태 재조회·방출" 후처리를 타지
     // 않아 툴바 눌림 상태가 이전 값으로 남는다. 적용 직후 앵커 셀 기준으로 방출해 동기화한다.
     try {
-      this.eventBus.emit('cursor-format-changed', this.getCharPropertiesAtCellBlockAnchor(block));
+      this.eventBus.emit('cursor-format-changed', this.getCharPropertiesAtCellBlockAnchor(blocks[0]));
     } catch {
       // 문서 상태 경합 시 다음 캐럿 이동에서 자연 동기화
     }
@@ -2408,7 +2464,7 @@ export class InputHandler {
   private applyCellRangeIfSupported(
     block: SelectedCellBlock, props: Record<string, unknown>, type: 'applyCharFormat' | 'applyParaFormat',
   ): boolean {
-    if (block.cellPath || block.cellIndices.length === 0 || !this.wasm.supportsCellRangeFormat?.()) return false;
+    if (block.textBox || block.cellPath || block.cellIndices.length === 0 || !this.wasm.supportsCellRangeFormat?.()) return false;
     const position = this.cursor.getPosition();
     const focus = () => {
       const size = this.viewportManager?.getViewportSize?.();
@@ -2445,7 +2501,7 @@ export class InputHandler {
     // 서식이 보이지 않는다 — 두 번째 클릭이 해제가 아니라 재적용이 되는 원인. 블록 모드에선
     // 블록 첫 셀의 첫 글자 서식을 기준으로 삼는다. 빈 블록(전 셀 Ctrl+클릭 제외)은 앵커
     // 셀이 없으므로 커서 기준 폴백 — applyCharFormat 이 어차피 빈 블록에서 조기 종료한다.
-    const toggleBlock = this.getSelectedCellBlock();
+    const toggleBlock = this.getSelectedCellBlock() ?? this.getSelectedObjectTextBlocks()?.[0];
     const current = toggleBlock && toggleBlock.cellIndices.length > 0
       ? this.getCharPropertiesAtCellBlockAnchor(toggleBlock)
       : this.getCharPropertiesAtCursor();
@@ -2493,6 +2549,11 @@ export class InputHandler {
 
   /** 커서 위치의 글자 서식을 조회한다. 선택이 있으면 선택 첫 글자, 없으면 캐럿 앞 글자 기준. */
   private getCharPropertiesAtCursor(): CharProperties {
+    if (this.cursor.isInFootnote() && this.wasm.getCharPropertiesInFootnote) { // [hwpx-cowork] 2026-12-30 종전에는 본문 캐럿 자리의 속성을 보였다
+      const cur = this.cursor;
+      const at = this.getNonEmptyFootnoteSelection()?.start ?? { fnParaIdx: cur.fnInnerParaIdx, charOffset: Math.max(0, cur.fnCharOffset - 1) };
+      return this.wasm.getCharPropertiesInFootnote(cur.fnSectionIdx, cur.fnParaIdx, cur.fnControlIdx, at.fnParaIdx, at.charOffset);
+    }
     if (this.cursor.isInHeaderFooter()) {
       const selection = this.getNonEmptyHeaderFooterSelection();
       const paraIdx = selection?.start.paraIdx ?? this.cursor.hfParaIdx;
@@ -2511,7 +2572,8 @@ export class InputHandler {
     const pos = sel ? sel.start : this.cursor.getPosition();
     // 선택 시작 offset 은 그 자리 글자가 곧 선택 첫 글자다(offset-1 이면 선택 밖을 읽는다).
     // 선택이 없으면 offset이 0인 경우만 그 위치, 아니면 offset-1 위치(커서 앞 글자 기준).
-    const queryOffset = sel ? pos.charOffset : (pos.charOffset > 0 ? pos.charOffset - 1 : 0);
+    // [hwpx-cowork] 2026-12-30 캐럿 자리(논리)를 글자 번호로 — 개체가 든 문단에서 옆 글자의 글꼴·굵기를 보였다.
+    const queryOffset = toTextOffset(this.wasm, pos, sel ? pos.charOffset : (pos.charOffset > 0 ? pos.charOffset - 1 : 0));
     if (pos.parentParaIndex !== undefined) {
       // [#2756] 중첩 표는 최내곽 셀 대상 ...ByPath 로 조회한다. flat controlIndex/cellIndex/
       // cellParaIndex 는 hit-test 가 cellPath[0](최외곽)에서 채우므로 그대로 넘기면 **바깥
@@ -2534,6 +2596,12 @@ export class InputHandler {
   /** 커서 위치 문단에 문단 서식을 적용한다 */
   private applyParaFormat(props: Record<string, unknown>): void {
     try {
+      const objects = this.getSelectedObjectTextBlocks();
+      if (objects) {
+        if (objects.length === 1 && this.applyCellRangeIfSupported(objects[0], props, 'applyParaFormat')) return;
+        if (objects.length) this.executeParaFormatCommand(objects.flatMap(block => this.getParaFormatTargetsForCellBlock(block)), props);
+        return;
+      }
       if (this.applyParaFormatInNoteOrHeader(props)) return;
       const picked = this.getNonEmptySelection();
       const selection = picked && { start: picked.start, end: this.paraFormatEnd(picked.start, picked.end) };
@@ -2670,6 +2738,28 @@ export class InputHandler {
    * 셀 산출 축은 다른 셀 속성 변경과 같은 블록을 대상으로 한다.
    * (getCellTableContext + getSelectedCellRange + getExcludedCells, 중첩 표 제외).
    */
+  /** [hwpx-cowork] 2026-12-30 개체로 고른 표의 칸 전부(F5 로 표 전체를 고른 것과 같은 묶음). 표를 고르지 않았으면 null */
+  private getSelectedTableCells(): SelectedCellBlock | null {
+    const table = this.cursor.isInTableObjectSelection() ? this.cursor.getSelectedTableRef() : null;
+    if (!table) return null;
+    const { sec, ppi, ci, cellPath } = table;
+    const nested = (cellPath?.length ?? 0) > 1 ? cellPath : undefined;
+    const { cellCount } = nested
+      ? this.wasm.getTableDimensionsByPath(sec, ppi, JSON.stringify(nested)) : this.wasm.getTableDimensions(sec, ppi, ci);
+    return { sec, ppi, ci, cellIndices: Array.from({ length: cellCount }, (_, i) => i), ...(nested ? { cellPath: nested } : {}) };
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-30 개체로 고른 것 모두의 안 글 — 표는 모든 칸, 글상자·묶음은 그 안 글상자의 글.
+   * 개체를 고르지 않았으면 null, 골랐지만 안 글이 없으면 [](아무것도 바꾸지 않는다 — 한/글 2022 실측).
+   */
+  private getSelectedObjectTextBlocks(): SelectedCellBlock[] | null {
+    const table = this.getSelectedTableCells();
+    if (table) return [table];
+    if (!this.cursor.isInPictureObjectSelection()) return null;
+    return this.cursor.getSelectedPictureRefs().flatMap(ref => objectTextBlock(this.wasm, ref) ?? []);
+  }
+
   private getSelectedCellBlock(): SelectedCellBlock | null {
     if (!this.cursor.isInCellSelectionMode()) return null;
     const ctx = this.cursor.getCellTableContext();
@@ -2839,7 +2929,6 @@ export class InputHandler {
 
   private getParaFormatTargetsForRange(start: DocumentPosition, end: DocumentPosition): ParaFormatTarget[] {
     if (this.cursor.isInHeaderFooter() || this.cursor.isInFootnote()) return [];
-    if (start.isTextBox || end.isTextBox) return [];
     if ((start.cellPath?.length ?? 0) > 1 || (end.cellPath?.length ?? 0) > 1) {
       if (start.parentParaIndex === undefined || !isSameSelectionCellContainer(start, end)) return [];
       const path = start.cellPath!;
@@ -3642,7 +3731,9 @@ export class InputHandler {
     this.insideCommandBoundary = true;
     try { run(); }
     catch (cause) {
-      throw boundary.fail(operation, cause, eligible ? this.history.lastFailureRecovery : 'unknown', {
+      // [hwpx-cowork] 2026-12-30 고치기 전에 거절된 명령은 조합·미룬 쪽 나눔과 상관없이 문서를 건드리지 않았다.
+      const outcome = this.history.lastFailureRecovery as RollbackOutcome;
+      throw boundary.fail(operation, cause, eligible || outcome === 'rejected' ? outcome : 'unknown', {
         restoreEditing: () => {
           cursor.restore();
           Object.assign(this, structuredClone(editing));
@@ -3700,6 +3791,10 @@ export class InputHandler {
           if (desc.command.type !== 'applyCharFormat' && desc.command.type !== 'applyParaFormat') {
             this.cursor.moveTo(newPos);
             this.cursor.resetPreferredX();
+          } else if (this.isPageOnScreen(beforePageIndex)) {
+            // [hwpx-cowork] 2026-12-30 글 폭이 바뀌었다 — 캐럿 자리는 그대로여도 화면 좌표는 다시 잰다(옛 자리에 남아 글 가운데에 서 있었다).
+            // 모두 선택처럼 캐럿이 화면 밖 먼 쪽에 있으면 재지 않는다(그 쪽까지 조판을 부른다).
+            this.cursor.updateRect();
           }
           // [#4162] 삽입으로 캐럿이 전진한 것은 "이동"이 아니므로 예약을 이어간다.
           if (desc.command.type === 'insertText') {
@@ -5246,6 +5341,14 @@ export class InputHandler {
     }
   }
 
+  /** [hwpx-cowork] 2026-12-30 캐럿 위끝의 화면 y — 펼쳐진 도구 상자가 캐럿을 덮었는지 볼 때 쓴다(`CommandRibbon`). */
+  caretScreenTop(): number | null {
+    const rect = this.cursor.getRect();
+    if (!this.active || !rect) return null;
+    return this.container.getBoundingClientRect().top - this.container.scrollTop
+      + this.virtualScroll.getPageOffset(rect.pageIndex) + rect.y * this.viewportManager.getZoom();
+  }
+
   /** 문서 로딩 후 저장된 캐럿 위치에 캐럿을 배치한다 */
   /**
    * [hwpx-cowork] 2026-12-29 새 문서를 실은 뒤 앞 문서의 머리말/꼬리말·각주 편집 상태를 남기지 않는다 — 남으면 캐럿은 본문에 있는데
@@ -6773,13 +6876,14 @@ export class InputHandler {
   performDelete(): void {
     if (this.editMode === 'form') return;
     if (this.cursor.isInPictureObjectSelection()) {
-      const ref = this.cursor.getSelectedPictureRef();
-      if (ref) {
+      // [hwpx-cowork] 2026-12-30 고른 개체를 모두 지운다(되돌리기 한 번). 앞의 것을 지우면 뒤 개체 번호가 밀리므로 뒤에서부터.
+      const refs = refsFromLast(this.cursor.getSelectedPictureRefs());
+      if (refs.length) {
         this.cursor.moveOutOfSelectedPicture();
         this.pictureObjectRenderer?.clear();
         this.eventBus.emit('picture-object-selection-changed', false);
-        this.executeOperation({ kind: 'snapshot', operationType: 'deleteObject', operation: (wasm: WasmBridge) => {
-          this.deleteObjectControl(ref);
+        this.executeOperation({ kind: 'snapshot', operationType: 'deleteObject', operation: () => {
+          for (const ref of refs) this.deleteObjectControl(ref);
           return this.cursor.getPosition();
         }});
       }
@@ -6948,8 +7052,9 @@ export class InputHandler {
     try {
       const path = this.formatBrushPath(pos);
       const para = pos.parentParaIndex ?? pos.paragraphIndex;
-      const info = this.wasm.getFormatBrushInfo(pos.sectionIndex, para, JSON.stringify(path), pos.charOffset);
-      const preset = this.wasm.exportFormatBrush(pos.sectionIndex, para, JSON.stringify(path), pos.charOffset);
+      const at = toTextOffset(this.wasm, pos); // [hwpx-cowork] 2026-12-30 붓은 글자 번호를 받는다
+      const info = this.wasm.getFormatBrushInfo(pos.sectionIndex, para, JSON.stringify(path), at);
+      const preset = this.wasm.exportFormatBrush(pos.sectionIndex, para, JSON.stringify(path), at);
       showFormatCopyDialog(info, readFormatBrush()?.mode ?? 'character', mode => {
         storeFormatBrush(mode, preset, info);
         this.eventBus.emit('command-state-changed');
@@ -6970,7 +7075,9 @@ export class InputHandler {
     const targets: Array<{ sec: number; para: number; path: number[][]; start: number; end: number }> = [];
     const addCell = (sec: number, para: number, path: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>, start = 0, end?: number) => {
       const length = this.wasm.getCellParagraphLengthByPath(sec, para, JSON.stringify(path));
-      targets.push({ sec, para, path: path.map(p => [p.controlIndex, p.cellIndex, p.cellParaIndex]), start, end: end ?? length });
+      // [hwpx-cowork] 2026-12-30 붓은 글자 번호를 받는다(선택의 끝은 캐럿 자리)
+      const at = (offset: number) => toTextOffset(this.wasm, { sectionIndex: sec, paragraphIndex: para, charOffset: offset, parentParaIndex: para, cellPath: path });
+      targets.push({ sec, para, path: path.map(p => [p.controlIndex, p.cellIndex, p.cellParaIndex]), start: at(start), end: end === undefined ? length : at(end) });
     };
     const block = this.getSelectedCellBlock();
     if (block) {
@@ -7000,8 +7107,8 @@ export class InputHandler {
         const last = sec === end.sectionIndex ? end.paragraphIndex : this.wasm.getParagraphCount(sec) - 1;
         for (let para = first; para <= last; para++) {
           if (sec === end.sectionIndex && para === last && end.charOffset === 0 && (sec !== start.sectionIndex || para !== start.paragraphIndex)) break;
-          targets.push({ sec, para, path: [], start: sec === start.sectionIndex && para === first ? start.charOffset : 0,
-            end: sec === end.sectionIndex && para === last ? end.charOffset : this.wasm.getParagraphLength(sec, para) });
+          targets.push({ sec, para, path: [], start: sec === start.sectionIndex && para === first ? toTextOffset(this.wasm, start) : 0,
+            end: sec === end.sectionIndex && para === last ? toTextOffset(this.wasm, end) : this.wasm.getParagraphLength(sec, para) });
         }
       }
     }
@@ -7030,7 +7137,7 @@ export class InputHandler {
    * 단계 키(fontSizeStep·ratioStep·spacingStep)로 보내고, 캐럿만이면 다음 입력 예약(종전 값)이다.
    */
   private hasFormatRange(): boolean {
-    if (this.getSelectedCellBlock()) return true;
+    if (this.getSelectedCellBlock() || this.getSelectedObjectTextBlocks()) return true;
     if (this.cursor.isInHeaderFooter()) return this.getNonEmptyHeaderFooterSelection() !== null;
     return this.getNonEmptySelection() !== null;
   }
@@ -7077,6 +7184,16 @@ export class InputHandler {
       // [hwpx-cowork] 한/글 2022 실측: 블록을 잡고 적용하면 처음 누름이어도 블록이 걸친 문단의 직접 서식
       // (문단·글자)을 버리고 스타일로 되돌린다. 캐럿만이면 다른 스타일은 직접 서식을 두고(엔진),
       // 같은 스타일을 거듭 누르면 되돌린다(엔진). 셀 블록(F5·끌기·줄·여러 칸)도 블록이다(2026-12-10 실측).
+      // [hwpx-cowork] 2026-12-30 글자 스타일은 고른 글에만 걸고, 고른 글이 없으면 이어서 칠 글에 건다(한/글 2022 실측). 종전에는 문단
+      // 스타일처럼 문단 전체의 글자를 바꿨다. 셀 블록·개체로 고른 것은 안 글 전부라 아래 문단 길 그대로다.
+      if (this.applyStyleToSelectedObjects(styleId)) return;
+      const style = this.wasm.getStyleList().find(item => item.id === styleId);
+      if (style?.type === 1 && !this.cursor.isInCellSelectionMode()) {
+        if (!this.cursor.isInHeaderFooter() && !this.cursor.isInFootnote()) {
+          this.applyCharFormat({ styleCharShapeId: style.charShapeId } as unknown as Partial<CharProperties>);
+        }
+        return;
+      }
       const reset = this.cursor.hasSelection() || this.cursor.isInCellSelectionMode();
       // [hwpx-cowork] 2026-12-22 편집기는 무엇을 고칠지만 넘긴다. 보이는 쪽부터 걸고 나머지를 미루는 일, 바뀐 자리부터
       // 다시 조판하는 일은 엔진이 정한다(`document_core::layout_coordinator`).
@@ -7104,7 +7221,7 @@ export class InputHandler {
         });
         return;
       }
-      // 칸 안 글 일부·중첩 표 칸: 문단마다 걸고 묶음 끝에 한 번 조판한다.
+      // 칸 안 글 일부·중첩 표 칸·글상자: 문단마다 걸고 묶음 끝에 한 번 조판한다.
       this.executeOperation({
         kind: 'snapshot',
         operationType: 'applyStyle',
@@ -7126,6 +7243,49 @@ export class InputHandler {
     } catch (err) {
       console.warn('[InputHandler] applyStyle 실패:', err);
     }
+  }
+
+  private executeStyleOnTargets(targets: ParaFormatTarget[], styleId: number, reset: boolean): void {
+    const cursorBefore = this.cursor.getPosition();
+    this.executeOperation({
+      kind: 'snapshot',
+      operationType: 'applyStyle',
+      operation: (wasm: WasmBridge): DocumentPosition => {
+        wasm.runInBatch(() => {
+          for (const target of targets) {
+            if (target.kind === 'cell') {
+              wasm.applyCellStyle(target.sec, target.parentPara, target.controlIdx, target.cellIdx, target.cellParaIdx, styleId, reset);
+            } else if (target.kind === 'cellPath') {
+              wasm.applyCellStyleByPath(target.sec, target.parentPara, JSON.stringify(target.path), styleId, reset);
+            } else {
+              wasm.applyStyle(target.sec, target.para, styleId, reset);
+            }
+          }
+        });
+        return { ...cursorBefore };
+      },
+    });
+  }
+
+  /** [hwpx-cowork] 2026-12-30 개체를 고른 채 문단 스타일 — 안 글(직접 서식도 걷는다), 글이 없으면 글자처럼 놓인 문단. 개체 선택이 아니면 false */
+  private applyStyleToSelectedObjects(styleId: number): boolean {
+    const table = this.getSelectedTableCells();
+    if (table) {
+      if (!this.applyCellRangeIfSupported(table, { styleId, styleReset: true }, 'applyParaFormat')) {
+        this.executeStyleOnTargets(this.getParaFormatTargetsForCellBlock(table), styleId, true);
+      }
+      return true;
+    }
+    if (!this.cursor.isInPictureObjectSelection()) return false;
+    const style = this.wasm.getStyleList().find(item => item.id === styleId);
+    const targets = this.cursor.getSelectedPictureRefs().flatMap((ref): ParaFormatTarget[] => {
+      const block = objectTextBlock(this.wasm, ref);
+      if (block) return this.getParaFormatTargetsForCellBlock(block);
+      const host = style?.type === 1 ? null : objectHostParagraph(this.wasm, ref);
+      return host ? [host] : [];
+    });
+    if (targets.length) this.executeStyleOnTargets(targets, styleId, true);
+    return true;
   }
 
   /** 개요 수준 변경 (delta: +1=한 수준 증가, -1=한 수준 감소) */
@@ -7352,6 +7512,7 @@ export class InputHandler {
     try {
       // [hwpx-cowork] 2026-12-28 문단 모양 창의 [확인]도 도구 막대와 같은 범위 서식 한 건으로.
       if (this.applyDialogRangeIfSupported(start, end, props as Record<string, unknown>, 'applyParaFormat')) return;
+      if (this.getSelectedObjectTextBlocks()) { this.applyParaFormat(props as Record<string, unknown>); return; } // [hwpx-cowork] 개체를 고른 채 연 창
       const targets = this.getParaFormatTargetsForRange(start, end);
       this.executeParaFormatCommand(targets, props as Record<string, unknown>);
     } catch (err) {
@@ -7475,13 +7636,13 @@ export class InputHandler {
     const pos = this.cursor.getPosition();
     try {
       if (pos.parentParaIndex === undefined) {
-        return pos.charOffset >= this.wasm.getParagraphLength(pos.sectionIndex, pos.paragraphIndex);
+        return pos.charOffset >= caretLength(this.wasm, pos, () => this.wasm.getParagraphLength(pos.sectionIndex, pos.paragraphIndex));
       }
       if (this.cursor.isInTextBox() || (pos.cellPath?.length ?? 0) > 1) return false;
       if (pos.controlIndex === undefined || pos.cellIndex === undefined || pos.cellParaIndex === undefined) return false;
-      return pos.charOffset >= this.wasm.getCellParagraphLength(
-        pos.sectionIndex, pos.parentParaIndex, pos.controlIndex, pos.cellIndex, pos.cellParaIndex,
-      );
+      const { parentParaIndex, controlIndex, cellIndex, cellParaIndex } = pos;
+      return pos.charOffset >= caretLength(this.wasm, pos,
+        () => this.wasm.getCellParagraphLength(pos.sectionIndex, parentParaIndex, controlIndex, cellIndex, cellParaIndex));
     } catch {
       return false;
     }

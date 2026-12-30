@@ -162,8 +162,28 @@ function validRowFormat(doc, row) {
  * 링크 대상/제목이 같은 항목 우선, 새 항목은 같은 역할의 기존 항목 또는 문서에 실제 정의된 차례 스타일을 쓴다.
  * 안내 문구(탭·쪽 번호 없는 일반 글)는 템플릿으로 쓰지 않는다. 원문 문단은 변경하지 않는다(헤더에는 가져온 정의만 추가).
  */
+/**
+ * [hwpx-cowork] 2026-12-30 차례 첫 줄(머리)의 글 — 엔진·한/글이 만드는 '<제목 차례>' 를 기관 서식의 '목 차' 등으로 바꿔 쓴 문서가 많다. 새로 고치면 그 글과 꼴이 풀렸다(클라우드 실험).
+ * tocHeading = 지금 머리 글(만든 그대로면 null), setTocHeading = 첫 '<제목 차례>' 를 그 글로 바꾼다(→ 바꿨으면 그 문단의 물리 차례)
+ */
+const headRow = (rows) => (rows[0] && !rows[0].entry && !rows[0].tab && rows[0].text.trim() && [...rows[0].text.trim()].length <= 30 ? rows[0] : null);
+export function tocHeading(doc, reg) {
+  const row = headRow(tocRows(regionXml(doc, reg))); const t = row?.text.trim();
+  return t && !/^<(제목|표|그림|수식)\s*차례>$/.test(t) ? t : null;
+}
+export function setTocHeading(doc, reg, text) {
+  const sec = doc.sections[reg.sec]; const phys = physicalParas(sec);
+  for (let i = reg.start; i <= reg.end; i++) {
+    const x = sec.xml.slice(phys[i].start, phys[i].end); const next = x.replace(/(<hp:t\b[^>]*>)&lt;제목\s*차례&gt;(<\/hp:t>)/, (m, a, b) => `${a}${escapeText(text)}${b}`);
+    if (next === x) continue;
+    sec.load(sec.xml.slice(0, phys[i].start) + next + sec.xml.slice(phys[i].end)); return i;
+  }
+  return null;
+}
+const escapeText = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export function preserveTocFormatting(doc, beforeReg, source, srcReg) {
-  const old = tocRows(regionXml(doc, beforeReg));
+  const old = tocRows(regionXml(doc, beforeReg)); const custom = headRow(old); if (custom) custom.role = 'head';
   const imported = importRegionXml(doc, source, srcReg); const rows = tocRows(imported);
   const receipt = { preserved: 0, inherited: 0, restored: 0, generated: 0 };
   const edits = [];
@@ -396,13 +416,35 @@ export function inferTocLevels(doc, reg, names) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-30 이 차례가 지금 수준마다 쓰는 꼴 → Map(수준 → { id, paraPr, charPr }). 처음 만들 때 준 수준 스타일(기관 서식의 차례 역할 등)을
+ * 새로 고친 뒤에도 잇기 위한 것 — 예전에는 {op:'toc', at} 로 새로 고치면 '차례 1·2' 로 바뀌고 3수준은 2수준 꼴이 됐다(클라우드 실험).
+ * 편집기·한/글이 새로 고쳐 모두 '차례 1' 이 된 항목처럼 기본 차례 스타일이면 싣지 않는다(그 수준의 기본 꼴이 맞다). 같은 수준에서 가장 많은 꼴
+ */
+export function tocLevelLooks(doc, reg, levels, names) {
+  const match = matchTocRows(tocTitleRows(doc, reg), tocStyleSources(doc, [...new Set([...names, ...Object.keys(levels || {})])], reg), true);
+  const styles = new Map(headerStyles(doc).map((s) => [s.id, s]));
+  const sec = doc.sections[reg.sec]; const phys = physicalParas(sec); const count = new Map();
+  for (const [i, src] of match) {
+    if (!Object.hasOwn(levels || {}, src.style)) continue;
+    const head = /^<hp:p\b[^>]*>/.exec(sec.xml.slice(phys[i].start, phys[i].end))?.[0] || '';
+    const id = xmlAttr(head, 'styleIDRef'); const st = styles.get(id);
+    if (!st || levelOfTocStyle(st)) continue;
+    const paraPr = xmlAttr(head, 'paraPrIDRef'); const charPr = phys[i].rec.runs.find((r) => r.charPr != null)?.charPr ?? st.charPr;
+    const level = Number(levels[src.style]) || 1; const key = `${id}/${paraPr}/${charPr}`;
+    const c = count.get(level) || new Map(); c.set(key, { n: (c.get(key)?.n || 0) + 1, look: { id, paraPr, charPr } }); count.set(level, c);
+  }
+  return new Map([...count].map(([level, c]) => [level, [...c.values()].sort((a, b) => b.n - a.n)[0].look]));
+}
+
+/**
  * 차례 항목을 수준의 꼴로: levels = { 스타일 이름: 수준(1부터) }, names = 이 차례가 모으는 스타일 모두(맞추기용 — levels 에 없는 스타일 항목은 그대로).
  * 스타일로 모은 항목(원문을 찾은 것)만 바꾼다 — 개요·차례 코드·표·그림 항목은 그대로.
  * 꼴 = 엔진이 그 수준에 쓰는 꼴(toc_shapes): 스타일 = tocLevelStyle, 문단 모양 = 그 스타일 문단 모양 + 이 차례의 탭 정의(지금 항목의 tabPrIDRef),
  * 글자 모양 = 그 스타일 글자 모양(스타일로 모은 항목은 링크가 없다). 줄 정보(linesegarray)는 지운다(한/글·편집기가 다시 잰다).
+ * looks = Map(수준 → { id, paraPr, charPr }) — 있으면 그 수준의 꼴(tocLevelLooks — 새로 고치기 전 이 차례가 쓰던 꼴), 없는 수준은 '차례 N'.
  * → { rows: [{ phys, ref, level, source }](맞춘 항목 — 바꾸지 않은 수준 1 포함), changed(바꾼 문단 수) }
  */
-export function applyTocLevels(doc, reg, levels, names = Object.keys(levels || {})) {
+export function applyTocLevels(doc, reg, levels, names = Object.keys(levels || {}), looks = null) {
   const rows = tocTitleRows(doc, reg); const match = matchTocRows(rows, tocStyleSources(doc, [...new Set([...names, ...Object.keys(levels || {})])], reg));
   const sec = doc.sections[reg.sec]; const phys = physicalParas(sec);
   const edits = []; const done = [];
@@ -412,7 +454,7 @@ export function applyTocLevels(doc, reg, levels, names = Object.keys(levels || {
     if (!Object.hasOwn(levels, src.style)) continue;
     const level = Number(levels[src.style]) || 1;
     done.push({ phys: i, ref: phys[i].rec.ref, level, source: src });
-    const st = tocLevelStyle(doc, level, styles); if (!st) continue;
+    const st = looks?.get(level) || tocLevelStyle(doc, level, styles); if (!st) continue;
     const x = sec.xml.slice(phys[i].start, phys[i].end);
     const head = /^<hp:p\b[^>]*>/.exec(x)[0];
     const tabId = xmlAttr(doc.header.block('paraPr', xmlAttr(head, 'paraPrIDRef')) || '', 'tabPrIDRef');

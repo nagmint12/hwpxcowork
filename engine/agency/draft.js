@@ -18,6 +18,7 @@ import { objectConventions } from '../object-conventions.js';
 import { blankParagraph, blankShape } from './spacing.js';
 import { paragraphLevels } from './frame.js';
 import { charBreakParagraphs, charBreakNote, rolePeers } from './style-from.js';   // [hwpx-cowork] 2026-12-19 L10 글자 단위 줄 나눔 알림 · 2026-12-21 S4 학습의 자동 표본
+import { fillText, headRowCount } from './head-rows.js';
 import { textKind } from './same-look.js';   // 서로 불러오지만(frame.js 는 roleMark 를 쓴다) 둘 다 함수 선언이라 부를 때 풀린다
 
 const ROLE_MAX = 40;          // 역할 스타일(skill_save.styles 는 200 까지 — 초안은 쓰인 꼴 16개, 나머지는 후보 목록) — 표 칸·캡션 자리 몫을 먼저 잡는다
@@ -53,11 +54,12 @@ const HINT_BARE_MAX = 20;     // 괄호 밖 서식 지정('줄간격 170이상�
 const FORMAT_STRONG = /\d+(?:\.\d+)?\s*(?:pt|포인트|%|mm|cm|㎜)(?![A-Za-z가-힣])|굵게|진하게|기울임|밑줄|줄\s*간격|글꼴|글자\s*크기|자간|장평|들여\s*쓰기|내어\s*쓰기|명조|고딕|돋움|바탕체|볼드/u;
 const FORMAT_WEAK = /가운데|왼쪽|오른쪽|정렬|여백/u;
 
-/** 머리행 수 — 맨 위부터 줄의 칸이 모두 머리 칸인 줄 수. 모든 줄이 머리 칸이면(한/글이 표 전체에 머리 칸을 켠 꼴) 머리 표시를 믿지 않고 0 */
-function headRows(t) {
-  let head = 0;
-  for (let r = 0; r < t.rows; r++) { const row = t.cells.filter((c) => c.row === r); if (row.length && row.every((c) => c.header)) head++; else break; }
-  return head >= t.rows ? 0 : head;
+/** 머리행 수(셈은 head-rows.js — 단위 줄·두 줄 머리글까지). 모든 칸이 머리 칸이면(한/글이 표 전체에 머리 칸을 켠 꼴) 머리 표시를 믿지 않고 0. t = doc._tableIndex 의 표 */
+function headRows(doc, sec, t) {
+  if (t.cells.every((c) => c.header)) return 0;
+  const near = t.cells.filter((c) => c.row < 8);   // 머리행은 앞쪽 몇 줄 — 큰 표를 통째로 읽지 않는다
+  return headRowCount(near.map((c) => ({ row: c.row, col: c.col, rowSpan: c.rowSpan || 1, colSpan: c.colSpan || 1, header: !!c.header,
+    text: c.row > 4 ? '' : c.paras.map((p) => Section.text(p, 'final')).join(' '), fill: fillText(doc.header, c.attrs?.get('borderFillIDRef')) })), t.rows).rows;
 }
 // 같은 꼴 표(되풀이 양식의 칸 자리 셈) — 줄·칸 수·병합·머리행
 const tableSig = (t, head) => `${t.rows}|${t.cols}|${t.cells.some((c) => c.rowSpan > 1 || c.colSpan > 1) ? 'm' : '-'}|${head}`;
@@ -93,14 +95,15 @@ const bare = (s) => String(s ?? '').replace(/[\s\p{P}\p{S}]/gu, '');
 
 /** 문서 이름 → 짧은 제목(확장자·밑줄·괄호 꼬리·날짜·판 표시를 걷고 20자 안 낱말까지). 없으면 '' */
 export function shortTitle(label) {
-  let t = String(label ?? '').replace(/\.(hwpx?|skill|pdf|docx?)$/iu, '').replace(/_+/gu, ' ');
+  // [hwpx-cowork] 2026-12-30 올린 파일에 붙은 임시 이름('e37affdd-…')은 제목이 아니다
+  let t = String(label ?? '').replace(/\.(hwpx?|skill|pdf|docx?)$/iu, '').replace(/^(?=[0-9a-f-]*[a-f])(?=[0-9a-f-]*\d)[0-9a-f]{8}(?:(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?(?:\s*[-_]+\s*|$)/iu, '').replace(/_+/gu, ' ');
   t = t.replace(/[([{（［【][^)\]}）］】]*[)\]}）］】]/gu, ' ');
   t = t.replace(/(?<!\d)\d{2,4}\s*[.\-/년]\s*\d{1,2}(?:\s*[.\-/월]\s*\d{1,2}\s*일?)?\.?(?!\d)/gu, ' ');
   t = t.replace(/(?<=^|\s)(?:v\d+(?:\.\d+)*|최종본?|수정본?|사본|복사본|copy)(?=\s|$)/giu, ' ');
   t = nameSafe(t);
   let out = '';
   for (const w of t.split(' ').filter(Boolean)) { const next = out ? `${out} ${w}` : w; if ([...next].length > 20) break; out = next; }
-  return out || clip(t, 20);
+  return /[\p{L}]/u.test(out || t) ? out || clip(t, 20) : '';   // 숫자뿐인 이름('2407')은 쓰지 않는다
 }
 
 /** 짧은 서식 지정이면 그 글, 아니면 null — 괄호 안 지정('(16pt)'·'(굵게, 가운데)') 또는 글머리·개조식 끝맺음 없는 짧은 지정('줄간격 170이상으로 기재').
@@ -117,8 +120,10 @@ export function formatHint(match) {
 /** 표 칸·캡션 문단 자리 · 칸 → 표(꼴 열쇠) */
 function placeMaps(doc) {
   const area = new Map(); const cellOf = new Map();
+  const index = new Map(); for (const sec of doc.sections) for (const t of doc._tableIndex(sec).tables) index.set(t.key, { sec, t });
   for (const t of doc.tables({ captionParagraphs: true })) {
-    const head = headRows(t);
+    const x = index.get(t.key);
+    const head = x ? headRows(doc, x.sec, x.t) : 0;
     const sig = tableSig(t, head);
     for (const c of t.cells) for (const r of c.refs) { area.set(r, c.row < head ? 'table_head' : 'table_cell'); cellOf.set(r, { key: t.key, sig, table: t, cell: c }); }
     for (const p of t.caption?.paragraphs ?? []) area.set(p.ref, 'caption');
@@ -199,6 +204,17 @@ function paragraphGroups(doc, area, skip) {
     if (!g.firstText) g.firstText = text.trim();
     g.refs.push(p.ref);
   }
+  // [hwpx-cowork] 2026-12-30 글머리 없는 본문 글이 첫 줄 들여쓰기로 뚜렷이 둘로 갈리면(들여 씀 · 들여 쓰지 않음 · 내어 씀) 다른 역할이다 — 예전에는 여백 차이로 보아
+  // '첫 줄 10pt 들여쓴 본문'과 '들여쓰지 않은 본문'이 한 역할로 묶였다(클라우드 실험). 갈래마다 문단 셋·묶음의 20% 이상이고 여러 줄에 걸칠 만큼 긴 글(평균 40자)일 때만
+  const byIndent = (m) => {
+    if (m.area !== 'body' || m.parts.length < 2 || (top(m.marks) ?? '')) return [m];
+    const kindOf = (g) => { const v = Number(paras.get(g.paraPrId)?.indentPt) || 0; return v > 3 ? 'in' : v < -3 ? 'out' : 'flat'; };
+    const kinds = new Map(); for (const g of m.parts) { const k = kindOf(g); const x = kinds.get(k) || { all: 0, chars: 0, parts: [] }; x.all += g.all; x.chars += g.chars; x.parts.push(g); kinds.set(k, x); }
+    const own = [...kinds.values()].filter((x) => x.all >= 3 && x.all >= m.all * 0.2 && x.chars / x.all >= 40);
+    if (own.length < 2) return [m];
+    const main = own.sort((a, b) => b.all - a.all)[0]; for (const x of kinds.values()) if (!own.includes(x)) { main.parts.push(...x.parts); main.all += x.all; main.chars += x.chars; }   // 적은 갈래는 큰 쪽에
+    return own.map((x, i) => { const marks = new Map(); for (const g of x.parts) for (const [k, n] of g.marks) marks.set(k, (marks.get(k) || 0) + n); return { ...m, key: `${m.key}|${i}`, all: x.all, chars: x.chars, parts: x.parts, marks, refs: [] }; });
+  };
   // 눈에 보이는 꼴이 같은 묶음 합치기
   const { charProperties, paragraphProperties } = formattingCatalogReadOnly(doc);
   const chars = new Map(charProperties.map((c) => [String(c.id), c.props]));
@@ -215,7 +231,7 @@ function paragraphGroups(doc, area, skip) {
     m.parts.push(g); m.all += g.all; m.chars += g.chars;
     for (const [k, n] of g.marks) m.marks.set(k, (m.marks.get(k) || 0) + n);
   }
-  return [...merged.values()].map((m) => {
+  return [...merged.values()].flatMap(byIndent).map((m) => {
     const parts = m.parts.slice().sort((x, y) => y.all - x.all);   // 가장 흔한 정확한 꼴이 대표
     const { parts: _parts, leads: _leads, ...rest } = m;
     const leads = new Map(); for (const x of parts) for (const [k, n] of x.leads) leads.set(k, (leads.get(k) || 0) + n);
@@ -369,7 +385,7 @@ function tableCandidates(doc, skeletons) {
     for (const t of doc._tableIndex(sec).tables) {
       if (t.hidden || !t.owner || t.owner.parent || !t.cells.length) continue;
       if (skeletons.some((k) => inRange(t.owner.ref, k.from, k.to))) continue;
-      const head = headRows(t);
+      const head = headRows(doc, sec, t);
       const numbered = t.attrs.get('numberingType') === 'TABLE';
       const merged = t.cells.some((c) => c.rowSpan > 1 || c.colSpan > 1);
       const sig = `${numbered ? 'n' : 'b'}|${t.cols}|${merged ? 'm' : '-'}|${head}`;

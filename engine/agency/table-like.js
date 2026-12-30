@@ -17,7 +17,7 @@ const MM = 7200 / 25.4;
 // [hwpx-cowork] 2026-12-13 avoid = AI 가 준 병합('r0c0:r1c1' — 이미 planMerges 로 맞춘 목록). 본보기의 합친 칸이 그 하나와 겹치면 본보기 것을 빼고 AI 것을 따른다
 // (사례 e4-cx-1: 39×14 같은 크기 본보기의 합친 칸 (5, 2)~(6, 4) 를 먼저 합친 뒤 AI 의 merges r4c1:r5c4 가 그 가운데를 잘라 TABLE_RANGE 로 거절됐다 —
 //  같은 문서 표의 like 는 AI merges 가 본보기 병합을 대신한다: server/service.js 반영 길 'p.table.merges || likeMerges'). 뺀 것은 dropped 로 돌려준다
-function sameGridGeometry(work, likeKey, rows, headerRows = 1, avoid = []) {
+function sameGridGeometry(work, likeKey, rows, headerRows = 1, avoid = [], totalRow = null) {
   // [hwpx-cowork] 2026-12-03 엔진이 표 소유자별로 읽은 칸을 쓴다. 안쪽 표가 바깥 칸의 주소·너비보다 먼저 나올 수 있다.
   const { t: ex } = work._tableTarget(likeKey);
   const nCols = Math.max(...rows.map((r) => r.length));
@@ -43,7 +43,9 @@ function sameGridGeometry(work, likeKey, rows, headerRows = 1, avoid = []) {
   // 줄 수가 다르면 머리행 안에 든 합친 칸만(머리행 꼴은 그대로 — 「시 간」 두 칸 합침)
   const want = avoid.map((s) => { const [r0, c0, r1, c1] = String(s).match(/\d+/g).map(Number); return { r0, c0, r1, c1 }; });
   const dropped = [];
-  for (const x of cells.filter((c) => (c.rowSpan > 1 || c.colSpan > 1) && c.row + c.rowSpan <= rows.length && (sameRows || c.row + c.rowSpan <= headerRows))) {
+  // [hwpx-cowork] 2026-12-30 예시 합계 줄의 합친 칸('합계' 두 칸)은 새 표의 그 줄도 합계 줄일 때만(engine/doc.js tableMergesLike 와 같게)
+  const m = sameRows ? work._tableModel(likeKey) : null; const plain = m?.picked ? work._plainOverTotal(m, out, headerRows, totalRow) : null;
+  for (const x of cells.filter((c) => (c.rowSpan > 1 || c.colSpan > 1) && !plain?.(c) && c.row + c.rowSpan <= rows.length && (sameRows || c.row + c.rowSpan <= headerRows))) {
     const r1 = x.row + x.rowSpan - 1; const c1 = x.col + x.colSpan - 1;
     // 같은 범위면 본보기대로 합친다(덮이는 자리의 되풀이 글 비우기 포함 — 뒤의 같은 AI 병합은 할 일이 없다)
     const same = want.some((w) => w.r0 === x.row && w.c0 === x.col && w.r1 === r1 && w.c1 === c1);
@@ -78,14 +80,14 @@ function baseOf(source, key) {
 }
 
 /** 원본 사본에서 본보기 표를 만들고 표 문단만 남긴 작은 원본(예전과 같은 차례 — 사본은 저장했다 다시 읽은 것과 같은 내용) */
-function makeProduct(source, base, likeKey, rows, headerRows, caption, avoid = []) {
+function makeProduct(source, base, likeKey, rows, headerRows, caption, avoid = [], totalRow = null) {
   const work = new source.constructor(new HwpxContainer(new Map(base.files), [...base.order]));
   const rev = work.container.revision;
   if (base.headerXml === null) base.headerXml = work.header.xml;
   const ws = work.sections[Number(/^s(\d+)/.exec(likeKey)?.[1] ?? 0)];
   const wsi = work.sections.indexOf(ws);
-  const geo = sameGridGeometry(work, likeKey, rows, headerRows, avoid);
-  const made0 = work.insertTableAfter(wsi, ws.bodyParas.length - 1, { rows: geo?.rows || rows, headerRows, caption, like: likeKey });
+  const geo = sameGridGeometry(work, likeKey, rows, headerRows, avoid, totalRow);
+  const made0 = work.insertTableAfter(wsi, ws.bodyParas.length - 1, { rows: geo?.rows || rows, headerRows, caption, like: likeKey, totalRow });
   if (typeof work.changes === 'function' && work.changes().length) work.acceptAll();
   if (geo?.ops.length) work.editTable(made0.tableKey, geo.ops);
   const s = work.sections[wsi]; const p = s.bodyParas.at(-1);
@@ -121,16 +123,16 @@ function docOf(snap) {
 /**
  * @returns 새 표 열쇠(target 의 's{si}/p{after+1}#t0' 꼴)
  */
-export function insertTableLikeExternal(target, si, after, source, likeKey, rows, { headerRows = 1, caption = '', avoidMerges = [], info = null } = {}) {
+export function insertTableLikeExternal(target, si, after, source, likeKey, rows, { headerRows = 1, caption = '', avoidMerges = [], info = null, totalRow = null } = {}) {
   // [hwpx-cowork] 2026-12-13 avoidMerges = AI 가 준 병합(본보기의 겹치는 합친 칸은 빼고 그것을 따른다 — sameGridGeometry), info.dropped = 뺀 본보기 합친 칸
   const base0 = docContentKey(source);
   let key = null;
-  if (base0) { try { key = `${base0}|${JSON.stringify([String(likeKey), rows, headerRows, caption, ...(avoidMerges.length ? [avoidMerges] : [])])}`; } catch { key = null; } }
+  if (base0) { try { key = `${base0}|${JSON.stringify([String(likeKey), rows, headerRows, caption, ...(avoidMerges.length ? [avoidMerges] : []), ...(typeof totalRow === 'boolean' ? [{ totalRow }] : [])])}`; } catch { key = null; } }
   let snap = products.get(key); let work; let dropped;
   if (snap) { work = docOf(snap); dropped = snap.dropped || []; }
   else {
     const base = baseOf(source, base0);
-    const made = makeProduct(source, base, likeKey, rows, headerRows, caption, avoidMerges);
+    const made = makeProduct(source, base, likeKey, rows, headerRows, caption, avoidMerges, totalRow);
     work = made.work; dropped = made.dropped;
     if (key) { const [one, size] = snapshotOf(work, base, made.sameFiles); one.dropped = dropped; products.set(key, one, size); }
   }

@@ -172,8 +172,10 @@ pub(crate) fn find_next_tab_stop(
         // 여백을 뺀 available_width만 비교하면 정상 들여쓰기 정지도 짧아진다.
         let pos = if ts.tab_type == 1 && available_width > 0.0 && ts.position > right_edge {
             right_edge
-        } else if ts.tab_type != 1 && ts.position > available_width && available_width > 0.0 {
-            available_width
+        } else if ts.tab_type != 1 && ts.position > right_edge && available_width > 0.0 {
+            // [hwpx-cowork] 2026-12-30 왼쪽·가운데 정지도 단 기준 자리라 여백을 뺀 폭이 아니라 줄의 우단과 견준다(줄 채움 `line_list.rs tab_stop` 과 같다).
+            // 한/글 2022 PDF 실측: 왼쪽 여백 2700 인 칸의 정지 7434 에 글자가 선다 — 여백을 뺀 폭과 견주면 그 정지를 지나 기본 탭 8000 으로 갔다.
+            right_edge
         } else {
             ts.position
         };
@@ -2162,6 +2164,9 @@ fn local_font_char_width<'a>(
             (None, (size0 * 75.0).round() as i64, (ratio0 * 100.0).round() as i64),
         (_, Some((size, ratio))) if c == ' ' && em.is_some() && !style.inherited_half_space_em =>
             (em, (size * 75.0).round() as i64, (ratio * 100.0).round() as i64),
+        // [hwpx-cowork] 2026-12-30 한/글 2022 PDF 실측(글꼴 4 × 위·아래 첨자 × 크기 2 × 장평·자간·상대 크기·굵게 96경우): 첨자 글자 모양의
+        // 반각 공백은 줄이지 않은 글자 크기의 절반이다(첨자 배율은 글리프와 글꼴 공백폭만). 줄 채움(`line_list.rs`)은 이미 그렇게 센다.
+        _ if is_space && em.is_none() => (None, (style.effective_font_size() * 75.0).round() as i64, ratio_pct),
         _ => (em, size_hu, ratio_pct),
     };
     let hu = crate::renderer::local_font_width::hancom_advance_hu(
@@ -2257,7 +2262,7 @@ fn char_width_decision_with_hft_tracking<'a>(
     } else {
         super::super::composer::single_scalar_display_char(chars[i])
     };
-    let font_size = if style.layout_half_space && matches!(c, ' ' | '\u{00A0}') {
+    let font_size = if (style.layout_half_space || style.font_space_em.is_none()) && matches!(c, ' ' | '\u{00A0}') {
         reflow_space_font_size(style)
     } else {
         font_size
@@ -4705,6 +4710,42 @@ mod tests {
         };
         let styles = super::super::super::style_resolver::resolve_styles(&info, 96.0);
         resolved_to_text_style(&styles, 0, 1)
+    }
+
+    /// [hwpx-cowork] 2026-12-30 한/글 2022 PDF 실측(첨자 시험지 112경우): 첨자의 반각 공백은 줄이지 않은 크기의 절반, 글리프는 0.64배다.
+    /// 위첨자 14.5pt `* * *` 의 빈칸 둘 = 14.51pt(724HU 둘), 자간 −10% 13.07pt(652HU 둘).
+    #[test]
+    fn script_half_space_keeps_the_body_size() {
+        use crate::model::{document::DocInfo, style::{CharShape, Font}};
+        for (superscript, subscript) in [(true, false), (false, true)] {
+            for (spacing, expected) in [(0, 724.0), (-10, 652.0)] {
+                let info = DocInfo {
+                    font_faces: vec![vec![Font { name: "함초롬바탕".to_string(), alt_type: 1, ..Default::default() }]; 7],
+                    char_shapes: vec![CharShape { base_size: 1450, ratios: [100; 7], relative_sizes: [100; 7], spacings: [spacing; 7],
+                        superscript, subscript, ..Default::default() }],
+                    ..Default::default()
+                };
+                let styles = super::super::super::style_resolver::resolve_styles(&info, 96.0);
+                let style = resolved_to_text_style(&styles, 0, 1);
+                let positions = EmbeddedTextMeasurer.compute_char_positions("* *", &style);
+                let (star, space) = ((positions[1] - positions[0]) * 75.0, (positions[2] - positions[1]) * 75.0);
+                assert!((space - expected).abs() < 0.5, "첨자 빈칸 {space} (자간 {spacing}%)");
+                assert!(star < 0.64 * 1450.0, "첨자 글리프는 줄인 크기 {star}");
+            }
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-30 한/글 2022 PDF 실측(탭 시험지 96경우 · 신청서식의 '년 월 일' 칸): 왼쪽·가운데 정지는 단 기준 자리라 여백을 뺀 폭이
+    /// 아니라 줄의 우단과 견준다. 왼쪽 여백 2700 · 남은 폭 5400(HU) 인 칸에서 정지 7434 에 서야 한다(전에는 기본 탭 8000).
+    #[test]
+    fn left_tab_stop_is_bounded_by_the_line_end_not_the_text_width() {
+        let px = |hu: f64| hu / 75.0;
+        let stops = [5070.0, 7434.0].map(|at| TabStop { position: px(at), tab_type: 0, fill_type: 0 });
+        let next = |from: f64, width: f64| find_next_tab_stop(px(from), &stops, px(4000.0), false, px(width), px(2700.0)).0 * 75.0;
+        assert!((next(3570.0, 5400.0) - 5070.0).abs() < 0.5);
+        assert!((next(5940.0, 5400.0) - 7434.0).abs() < 0.5);
+        // 줄의 우단을 넘는 정지는 우단에서 멈춘다(여백 2700 + 폭 4000 = 6700).
+        assert!((next(5940.0, 4000.0) - 6700.0).abs() < 0.5);
     }
 
     #[test]

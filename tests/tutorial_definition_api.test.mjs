@@ -142,7 +142,7 @@ test('원본 문서가 없어도 모든 원본 선택지와 사용 가능 여부
       store: { list: () => [], listSessions: () => [] }, tutorialAiStatus: () => ({}),
     } });
     const snapshot = tutorial.definition({ name: '관리자', role: 'admin' });
-    assert.deepEqual(snapshot.sources.map(source => source.id), ['report', 'overview', 'clipboard', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'agency-skill', 'agency-pptx', 'admin']);
+    assert.deepEqual(snapshot.sources.map(source => source.id), ['report', 'overview', 'clipboard', 'ai-requests', 'ai-connect', 'ai-advanced', 'example-doc', 'agency-skill', 'agency-pptx', 'pdf-convert', 'admin']);
     assert.ok(snapshot.sources.every(source => source.available === false && source.title && !('file' in source) && !('attachments' in source)));
     assert.deepEqual(tutorial.status({ name: '연습자', role: 'editor' }).items, []);
     assert.equal(tutorial.introFor({ name: '연습자', role: 'editor' }), false);
@@ -152,7 +152,7 @@ test('원본 문서가 없어도 모든 원본 선택지와 사용 가능 여부
   }
 });
 
-test('관리자 참고에 안내를 붙이면 실행 코스가 되고 기존 제목 설정은 처음 구성에 반영된다', async () => {
+test('관리자 참고는 기본으로 꺼져 있고 켜면 참고 문서로, 안내를 붙이면 실행 코스가 되고 기존 제목 설정은 처음 구성에 반영된다', async () => {
   const srv = await startServer({ config: { tutorial: { title: '기존 서버 보고서 제목' } } });
   try {
     const initial = await read(srv);
@@ -161,8 +161,15 @@ test('관리자 참고에 안내를 붙이면 실행 코스가 되고 기존 제
     assert.ok(initial.sources.every(source => source.available === !['agency-skill', 'agency-pptx'].includes(source.id)));
     const definition = initial.definition;
     definition.courses.find(course => course.id === 'report').title = '구성 편집에서 정한 제목';
-    definition.courses.find(course => course.id === 'admin').modules.push({ key: 'extra-guide', moduleId: 'guide', title: '확인할 내용', text: '참고 문서를 읽은 뒤 확인하세요.' });
-    await save(srv, definition, initial.revision);
+    // 2026-12-30 사용자 지시: 기본 구성에서는 메뉴에 없다 → 관리자가 켜면 참고 문서로 나온다
+    const A = srv.api('a'); const admin = definition.courses.find(course => course.id === 'admin');
+    assert.equal(admin.enabled, false); assert.ok(!(await A('/api/tutorial')).items.some(course => course.id === 'admin'));
+    admin.enabled = true; const saved = await save(srv, definition, initial.revision);
+    const reference = (await A('/api/tutorial')).items.at(-1); assert.deepEqual([reference.id, reference.reference], ['admin', true]);
+    const session = await A('/api/tutorial/start', { method: 'POST', body: { tutorialId: 'admin' } }); assert.equal(session.guided, false);
+    const text = (await A(`/api/docs/${session.docId}/paragraphs`)).map(p => p.text).join('\n'); assert.ok(!text.includes('서버를 처음 켤 때 자동으로') && !text.includes('.manuals-seeded.json'));
+    admin.modules.push({ key: 'extra-guide', moduleId: 'guide', title: '확인할 내용', text: '참고 문서를 읽은 뒤 확인하세요.' });
+    await save(srv, definition, saved.revision);
     const item = (await srv.api('a')('/api/tutorial')).items.find(course => course.id === 'admin');
     assert.equal(item.guided, true);
     assert.equal(item.reference, false);

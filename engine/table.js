@@ -170,6 +170,34 @@ export function numericColumns(rows, headerRows) {
   return out;
 }
 
+// [hwpx-cowork] 2026-12-30 합계 줄(위 줄들을 모은 줄 — 합계·소계·총계·누계·평균·Total …) 알아보기. 본보기 표의 합계 줄 꼴을 합계가 아닌 새 줄에 옮기지 않으려고 본다(engine/doc.js _tableStyle).
+// 글머리와 괄호 안 단위는 떼고 본다('▷ 합계'·'합계(A+B)'·'(소계)'). 첫 글 칸은 앞뒤 말이 붙은 것도('지출 합계'·'합계 금액'·'학부 전체'·'Grand Total'), 그 뒤 글 칸(첫 열이 세로로 합친 분류일 때)은 그 말뿐일 때만.
+// 글자를 벌려 쓴 낱말('설 계'·'계 약 금 액')과 '단계·회계·연계'는 합계가 아니다. 공개 문서 183개의 표 1,321개(본문 줄 8,439)로 확인. 수를 더해 보고 알아내지 않는다(2026-12-30 사용자 지시 — 합계는 드물다, 적힌 글과 수를 그대로 옮긴다). 여기에 없는 이름('총 인원'·'전국')은 보통 줄이고, 표 op 의 total_row 로 정할 수 있다
+const SUM_WORD = '(?:총\\s*합\\s*계|합\\s*계|소\\s*계|총\\s*계|누\\s*계|총\\s*[합액점원]|合\\s*[計计]|小\\s*[計计]|[總総总]\\s*[計计]|累\\s*[計计])';
+const SUM_EN = '(?:(?:grand|sub|overall|net)[\\s-]*)?totals?';
+const SUM_ONLY = new RegExp(`^(?:${SUM_WORD}|계|[計计]|${SUM_EN}|sum)$`, 'iu');
+const SUM_LEAD = new RegExp([`^(?:${SUM_WORD}|${SUM_EN})(?![\\p{L}\\p{N}_])`, '^계(?:[^\\p{L}\\p{N}\\s]|\\s+(?:\\p{N}|\\p{L}{2}))', '^(?:합\\s*계|총\\s*계|누\\s*계)\\s*(?:금액|액|인원|건수|점수)$',
+  '^(?:전\\s*체|평\\s*균|average|avg|mean)$', '(?:합\\s*계|소\\s*계|총\\s*계|누\\s*계|[\\p{L}\\p{N})]{2}\\s+(?:계|전체|평균)|(?:수입|지출|세입|세출|수익|비용|자산|부채)계|\\btotals?)$'].join('|'), 'iu');
+const sumLabel = (text) => String(text ?? '').trim().slice(0, 81).replace(/^.{81}$/su, '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s*[(（[［〔<〈].*$/su, '').replace(/[^\p{L}\p{N}]+$/u, '');
+/** 줄의 첫 글 칸이 합계 줄 이름인가 */
+export const isTotalLabel = (text) => { const s = sumLabel(text); return !!s && (SUM_ONLY.test(s) || SUM_LEAD.test(s)); };
+/**
+ * 줄마다 합계 줄인가: true 합계 줄 · false 아님(머리행도) · null 빈 줄이라 알 수 없음. rows = 칸 글 2차원 배열(합친 칸이 덮는 자리는 '').
+ * lastIs = 끝 줄이 합계 줄인지 부르는 쪽이 정한 값(표 op 의 total_row) — 글보다 앞선다
+ */
+export function totalRows(rows, headerRows = 0, lastIs = null) {
+  let block = false;   // 첫 칸 '합계'가 여러 줄에 걸친 묶음('합계' 아래 첫 칸이 빈 줄 — 건수 줄과 비율 줄)
+  const out = rows.map((row, r) => {
+    if (r < headerRows) return false;
+    const cells = row.map((v) => String(v ?? '').trim()); if (cells.every((v) => !v)) { block = false; return null; }
+    if (cells[0]) block = isTotalLabel(cells[0]); if (block) return true;
+    const num = cells.findIndex(isNumericCell); const lead = cells.slice(0, num < 0 ? cells.length : num).filter(Boolean);
+    return lead.length > 0 && ((!cells[0] && isTotalLabel(lead[0])) || lead.slice(1, 3).some((s) => SUM_ONLY.test(sumLabel(s))));
+  });
+  if (typeof lastIs === 'boolean' && rows.length > headerRows) out[rows.length - 1] = lastIs;
+  return out;
+}
+
 /** 글 한 줄의 대략 폭(em): 한글·한자 같은 넓은 글자 1, 빈칸 0.5, 숫자·영문·기호 0.55 */
 function lineEm(s) { let w = 0; for (const ch of s) w += ch === ' ' ? 0.5 : ch.codePointAt(0) >= 0x1100 ? 1 : 0.55; return w; }
 
@@ -182,7 +210,7 @@ const chunkEm = (s) => Math.max(0, ...s.split(/\s+/).map((w) => (KO.test(w) ? Ma
  * 모자라면 좁은 열('순서'·숫자 열)은 바라는 폭 그대로, 넓은 열은 끊지 않을 덩어리의 폭을 먼저 받고 남은 폭을 칸 글의 평균 길이에 비례해 나눈다(긴 글 열만 여러 줄로 접힌다).
  * em = 칸 글자 크기(HWPUNIT), pad = 칸 안 여백 몫.
  * [hwpx-cowork] 2026-12-25(9) 넓은 열끼리 똑같이 나누던 것을 바꿨다: 글 25자 열과 48자 열이 같은 폭이라 AI 가 너비를 손으로 고쳤다(운영 실험 52건의 보통 표 239개 중 28개).
- * 그 표들과 표 꼴 표 290개로 견줌 — 줄 합 3,094 → 2,989, 숫자가 칸 안에서 끊긴 칸 143 → 122, 줄이 준 표 28 · 는 표 2(artifacts/mcp-exp-20261224/tools/width-candidates.mjs)
+ * 그 표들과 표 꼴 표 290개로 견줌 — 줄 합 3,094 → 2,989, 숫자가 칸 안에서 끊긴 칸 143 → 122, 줄이 준 표 28 · 는 표 2
  */
 export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000 } = {}) {
   const nCols = Math.max(...rows.map((r) => r.length));
@@ -238,7 +266,8 @@ export function tableLines(rows, widths, { em = 1000, pad = 1000 } = {}) {
  * 새 표 XML(hp:tbl 하나). 모양 값은 style 에서 받는다.
  * @param {object} o { id, zOrder, rows: string[][], headerRows, width, style, textXml(글 → 인라인 XML), numbering('TABLE'|'NONE'), captionXml(hp:caption 요소 | '') }
  *   merges = 만든 뒤 합칠 칸들('r0c0:r0c5' — 여기서는 합치지 않고 열 너비 셈에서만 뺀다)
- *   style: { tblAttrs: Map, pos, outMargin, inMargin, em(칸 글자 크기), cell(r, c, nRows, nCols, headerRows, { numeric }) → { borderFill, paraPr, styleId, charPr, vertAlign, margin, height, hasMargin, colPr?, colCharPr? } }
+ *   totals = 줄마다 합계 줄인지(totalRows — 안 주면 글로 본다). 본보기의 합계 줄 꼴은 새 표의 합계 줄에만 쓴다
+ *   style: { tblAttrs: Map, pos, outMargin, inMargin, em(칸 글자 크기), cell(r, c, nRows, nCols, headerRows, { numeric, totals }) → { borderFill, paraPr, styleId, charPr, vertAlign, margin, height, hasMargin, colPr?, colCharPr? } }
  * 열 너비는 글 길이에 맞춘다(columnWidths). 캡션은 한글 순서대로 outMargin 과 inMargin 사이.
  */
 function scaleWidths(ws, width) {
@@ -248,7 +277,7 @@ function scaleWidths(ws, width) {
   return out;
 }
 
-export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, numbering = 'NONE', captionXml = '', merges = null }) {
+export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, numbering = 'NONE', captionXml = '', merges = null, totals = totalRows(rows, headerRows) }) {
   const nRows = rows.length; const nCols = Math.max(...rows.map((r) => r.length));
   // style.colWidths(본보기 표 열 폭 — like, 2026-11-20): 비율대로 표 폭에 맞춘다(합이 표 폭과 같게 끝 열에서 맞춤)
   const widths = Array.isArray(style.colWidths) && style.colWidths.length === nCols ? scaleWidths(style.colWidths, width) : columnWidths(withoutSpans(rows, merges), width, { em: style.em || 1000 });   // merges = 만든 뒤 합칠 칸(너비 셈에만 쓴다)
@@ -257,7 +286,7 @@ export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, 
   for (let r = 0; r < nRows; r++) {
     const tcs = []; let rowH = 0;
     for (let c = 0; c < nCols; c++) {
-      const s = style.cell(r, c, nRows, nCols, headerRows, { numeric: numeric[c] });
+      const s = style.cell(r, c, nRows, nCols, headerRows, { numeric: numeric[c], totals });
       const text = rows[r][c] == null ? '' : String(rows[r][c]);
       rowH = Math.max(rowH, s.height);
       // [hwpx-cowork] 2026-12-21 칸 글의 '\n'(과 문단 구분자) = 칸 안 문단 나눔 — 문단마다 같은 모양, 줄 구분자 = 문단 안 줄바꿈(textXml — cellParagraphs)

@@ -1,3 +1,4 @@
+import { hasInlineSlots, toCaretOffsetAfterObjects, toCaretOffsetBeforeObjects } from './caret-offset';
 import { isBodyControl } from './picture-hit-policy';
 /** input-handler keyboard methods — extracted from InputHandler class */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -641,6 +642,11 @@ function handleHeaderFooterNavigationShortcut(this: any, e: KeyboardEvent): bool
     return true;
   }
   return false;
+}
+
+/** [hwpx-cowork] 2026-12-30 칸 붙이기가 돌려준 글자 번호 → 캐럿 자리(본문 붙이기는 이미 논리 자리를 준다) */
+function cellCaretAfterPaste(wasm: WasmBridge, pos: DocumentPosition): DocumentPosition {
+  return pos.parentParaIndex === undefined ? pos : { ...pos, charOffset: toCaretOffsetBeforeObjects(wasm, pos, pos.charOffset) };
 }
 
 function positionAfterPasteResult(pos: DocumentPosition, parsed: any): DocumentPosition {
@@ -2721,7 +2727,10 @@ export function onPaste(this: any, e: ClipboardEvent): void {
       // [hwpx-cowork] 2026-12-15 붙여넣기도 글 넣기 자리(화살표로 온 틈 끝 = 숫자) — cursor.getEditPosition
       const p = this.cursor.getEditPosition?.() ?? this.cursor.getPosition();
       let result: string;
-      if (isNestedCellPosition(p)) {
+      if (p.parentParaIndex !== undefined && hasInlineSlots(wasm, p)) {
+        // [hwpx-cowork] 2026-12-30 개체가 든 칸 문단은 논리 자리에 붙인다(본문과 같다)
+        result = wasm.pasteInternalLogicalInCellByPath(p.sectionIndex, p.parentParaIndex, JSON.stringify(cellPathForEdit(p)), p.charOffset);
+      } else if (isNestedCellPosition(p)) {
         result = wasm.pasteInternalInCellByPath(
           p.sectionIndex, p.parentParaIndex!, JSON.stringify(p.cellPath), p.charOffset,
         );
@@ -2739,7 +2748,7 @@ export function onPaste(this: any, e: ClipboardEvent): void {
         if (parsed.containsField === true) {
           this.pastedFieldEndOutsidePending = true;
         }
-        return positionAfterPasteResult(p, parsed);
+        return cellCaretAfterPaste(wasm, positionAfterPasteResult(p, parsed));
       }
       return p;
     }});
@@ -2882,7 +2891,7 @@ function chooseCellPaste(
             format, bytes, mode, origin));
           if (!result.ok) throw new Error(result.error || '셀 붙이기 실패');
           releasePasteCellBlock.call(this);
-          return positionAfterPasteResult(p, result);
+          return mode === 'nested' ? cellCaretAfterPaste(wasm, positionAfterPasteResult(p, result)) : positionAfterPasteResult(p, result);
         },
       });
       return true;
@@ -2908,7 +2917,7 @@ function pasteDocumentFragment(this: any, bytes: Uint8Array, hasSelection: boole
       const mode = pageMode ?? (wasm.canAdoptDocumentFragment(p.sectionIndex, target.para, target.path, p.charOffset) ? 'source' : 'destination');
       const result = JSON.parse(wasm.pasteClipboardWithPage(p.sectionIndex, target.para, target.path, p.charOffset, bytes, mode, p.codeGap));
       if (!result.ok) throw new Error(result.error || '붙여넣기 실패');
-      return positionAfterPasteResult(p, result);
+      return cellCaretAfterPaste(wasm, positionAfterPasteResult(p, result));
     }});
   } catch (error) {
     console.warn('[paste] 원본 문서 구조 붙여넣기 실패:', error);
@@ -3004,7 +3013,7 @@ function pasteHwpJsonModel(this: any, model: string, hasSelection: boolean): boo
         const parsed = JSON.parse(result);
         if (!parsed.ok) throw new Error(parsed.error || '한글 모델 붙여넣기 실패');
         ok = true;
-        return positionAfterPasteResult(at, parsed);
+        return cellCaretAfterPaste(wasm, positionAfterPasteResult(at, parsed));
       },
     });
   } catch (error) {
@@ -3040,7 +3049,9 @@ function pasteExternalHtml(this: any, html: string, text: string, hasSelection: 
       }
       const p = this.cursor.getPosition();
       let result: string;
-      if (isNestedCellPosition(p)) {
+      if (p.parentParaIndex !== undefined && hasInlineSlots(wasm, p)) {
+        result = wasm.pasteHtmlLogicalInCellByPath(p.sectionIndex, p.parentParaIndex, JSON.stringify(cellPathForEdit(p)), p.charOffset, htmlForCore); // [hwpx-cowork] 2026-12-30
+      } else if (isNestedCellPosition(p)) {
         result = wasm.pasteHtmlInCellByPath(
           p.sectionIndex, p.parentParaIndex!, JSON.stringify(p.cellPath), p.charOffset, htmlForCore,
         );
@@ -3056,7 +3067,7 @@ function pasteExternalHtml(this: any, html: string, text: string, hasSelection: 
       console.debug('[paste] pasteHtml 결과:', String(result).slice(0, 200));
       if (parsed.ok) {
         htmlPasted = true;
-        return positionAfterPasteResult(p, parsed);
+        return cellCaretAfterPaste(wasm, positionAfterPasteResult(p, parsed));
       }
       console.warn('[paste] HTML 가져오기 거절(ok=false) — 텍스트로 폴백:', parsed.error ?? parsed);
       throw new Error(parsed.error || 'HTML 붙여넣기 실패');
@@ -3235,7 +3246,8 @@ export function handleF11(this: any): void {
       this.dispatcher?.dispatch('insert:bookmark');
     } else if (result.type === 'field') {
       // 누름틀: 필드 텍스트 블록 선택 (charPos = 필드의 텍스트 내 위치)
-      const fieldPos = { sectionIndex: result.sec, paragraphIndex: result.para, charOffset: result.charPos ?? 0 };
+      const fieldPara = { sectionIndex: result.sec, paragraphIndex: result.para, charOffset: 0 };
+      const fieldPos = { ...fieldPara, charOffset: toCaretOffsetAfterObjects(this.wasm, fieldPara, result.charPos ?? 0) }; // [hwpx-cowork] charPos 는 글자 번호
       const fi = this.wasm.getFieldInfoAt(fieldPos);
       if (fi.inField && fi.startCharIdx !== undefined && fi.endCharIdx !== undefined) {
         const startPos = { sectionIndex: result.sec, paragraphIndex: result.para, charOffset: fi.startCharIdx };

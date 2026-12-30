@@ -10,6 +10,7 @@ export async function buildSeed(root, target, { office = false } = {}) {
   const add = name => zip.file(name, fs.readFileSync(path.join(root, name)), { createFolders: false });
   for (const file of ['결과보고서.hwpx', 'AI 연결 — 사용자 가이드.hwpx', 'AI 활용 심화 — 연습 보고서.hwpx',
     '재수강 경험자 설문 결과(가상).xlsx', '보고서 작성 규칙(예시).skill', 'report-answers.json', 'ai-advanced-answers.json', 'motion-answers.json',
+    'PDF 변환 연습.hwpx', '데이터로 읽는 대학과 AI(가상보고서).pdf',   // 2026-12-30 튜토리얼 「PDF를 한글 문서·PPT로 바꾸기」
     '예시 문서 작성.hwpx', 'example-doc-answers.json',   // 2026-12-15 튜토리얼 「예시 문서 작성」
     // 2026-12-15 오후 튜토리얼 「기관 서식 기능」(Pages 도 기관 서식 켬 — browser/service.js): 연습 문서·예시 답·G1 이 결과 첨부로 올리는 원문 사본
     '기관 서식 기능.hwpx', 'agency-skill-answers.json', 'agency-skill/[0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx']) add('tutorial/' + file);

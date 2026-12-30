@@ -2,10 +2,11 @@
 
 use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
-    build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, parse_json_i16_array,
+    has_inline_object_at, text_to_logical_offset, text_to_logical_offset_after_objects,
+    build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, parse_char_shape_mods, parse_json_i16_array,
     parse_para_shape_mods,
 };
-use super::formatting::{para_shape_mods_affect_text_flow, restore_para_meta};
+use super::formatting::{char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -489,6 +490,79 @@ impl DocumentCore {
         Ok("{\"ok\":true}".to_string())
     }
 
+    /// [hwpx-cowork] 2026-12-30 각주·미주 안 글자의 속성 — 머리말·꼬리말의 `get_char_properties_in_header_footer_native` 와 짝.
+    pub fn get_char_properties_in_footnote_native(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        fn_para_idx: usize,
+        char_offset: usize,
+    ) -> Result<String, HwpError> {
+        let para = self
+            .get_footnote_paragraph_ref(section_idx, para_idx, control_idx, fn_para_idx)
+            .ok_or_else(|| HwpError::RenderError("각주/미주 문단을 찾을 수 없음".to_string()))?;
+        if char_offset > para.text.chars().count() {
+            return Err(HwpError::RenderError("각주/미주 문자 범위 초과".to_string()));
+        }
+        Ok(self.build_char_properties_json(para, char_offset))
+    }
+
+    /// [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글(여러 문단까지)에 글자 서식을 건다. 종전에는 이 길이 없어 각주 글을 골라 글꼴·크기를
+    /// 바꿔도 아무 일도 일어나지 않았다. 자리는 다른 각주 편집 함수와 같은 글자 번호다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_char_format_in_footnote_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        start: (usize, usize),
+        end: (usize, usize),
+        props_json: &str,
+    ) -> Result<String, HwpError> {
+        let length = |core: &Self, p: usize| {
+            core.get_footnote_paragraph_ref(section_idx, para_idx, control_idx, p)
+                .map(|para| para.text.chars().count())
+                .ok_or_else(|| HwpError::RenderError(format!("각주/미주 문단 {p} 를 찾을 수 없음")))
+        };
+        if start > end || start.1 > length(self, start.0)? || end.1 > length(self, end.0)? {
+            return Err(HwpError::RenderError("각주/미주 문자 범위 초과".to_string()));
+        }
+        let mut mods = parse_char_shape_mods(props_json);
+        if json_has_border_keys(props_json) {
+            mods.border_fill_id = Some(self.create_border_fill_from_json(props_json));
+        }
+        for p in start.0..=end.0 {
+            let from = if p == start.0 { start.1 } else { 0 };
+            let to = if p == end.0 { end.1 } else { length(self, p)? };
+            if from >= to {
+                continue;
+            }
+            let base = self
+                .get_footnote_paragraph_mut(section_idx, para_idx, control_idx, p)?
+                .char_shape_ids_in_range(from, to);
+            let ids = self.document.modified_char_shape_ids(base, &mods);
+            self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, p)?
+                .try_map_char_shape_range(from, to, |id| {
+                    ids.get(&id)
+                        .copied()
+                        .ok_or_else(|| HwpError::RenderError(format!("글자 모양 변환 ID {id} 누락")))
+                })?;
+            if char_shape_mods_affect_text_flow(&mods) {
+                self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, p);
+            }
+            self.event_log.push(DocumentEvent::CharFormatChanged { section: section_idx, para: para_idx, start: from, end: to });
+        }
+        self.document.sections[section_idx].raw_stream = None;
+        self.rebuild_resolved_styles();
+        for p in start.0..=end.0 {
+            self.refresh_edited_endnote(section_idx, para_idx, control_idx, p);
+        }
+        self.mark_section_dirty_from(section_idx, para_idx);
+        self.request_interactive_layout();
+        Ok("{\"ok\":true}".to_string())
+    }
+
     /// 각주 문단 정보를 반환한다.
     /// JSON: `{"ok":true,"paraCount":N,"textLen":N,"text":"..."}`
     pub fn get_footnote_info_native(
@@ -560,7 +634,8 @@ impl DocumentCore {
         let new_chars_count = text.chars().count();
         let fn_para =
             self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
-        fn_para.insert_text_at(char_offset, text);
+        let after_object = has_inline_object_at(fn_para, char_offset); // [hwpx-cowork] 2026-12-30 개체 뒤에 넣는다
+        fn_para.insert_text_at_caret(char_offset, text, after_object);
 
         self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, fn_para_idx);
 
@@ -628,6 +703,8 @@ impl DocumentCore {
         restore_meta: Option<ParaMeta>,
     ) -> Result<String, HwpError> {
         // 문단 분할
+        // [hwpx-cowork] 2026-12-30 `split_at` 은 논리 자리를 받는다(머리말·꼬리말과 같은 규칙).
+        let to_logical = if restore_meta.is_some() { text_to_logical_offset } else { text_to_logical_offset_after_objects };
         let mut new_para = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -646,7 +723,8 @@ impl DocumentCore {
                             fn_para_idx
                         )));
                     }
-                    f.paragraphs[fn_para_idx].split_at(char_offset)
+                    let at = to_logical(&f.paragraphs[fn_para_idx], char_offset);
+                    f.paragraphs[fn_para_idx].split_at(at)
                 }
                 Control::Endnote(e) => {
                     if fn_para_idx >= e.paragraphs.len() {
@@ -655,7 +733,8 @@ impl DocumentCore {
                             fn_para_idx
                         )));
                     }
-                    e.paragraphs[fn_para_idx].split_at(char_offset)
+                    let at = to_logical(&e.paragraphs[fn_para_idx], char_offset);
+                    e.paragraphs[fn_para_idx].split_at(at)
                 }
                 _ => {
                     return Err(HwpError::RenderError(

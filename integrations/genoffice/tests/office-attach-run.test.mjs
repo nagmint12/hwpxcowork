@@ -311,4 +311,5 @@ test('브리지 office 작업 정책·첫 입력·CLI 설정: 다섯 도구만, 
   assert.match(sys, /웹 검색/); assert.match(sys, /save_result_file\(url\)/);
   assert.match(prompt, /tools\.mcp__pptx__save_result_file\(\{doc_id/);
   assert.ok(!/office_/.test(sys));
+  assert.match(sys, /되도록 1pt 단위.*0\.5pt 단위/); assert.doesNotMatch(officeSystemInstructions({ ...brief, kind: 'docx' }), /1pt 단위/);
 });

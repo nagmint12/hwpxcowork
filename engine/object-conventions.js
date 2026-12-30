@@ -367,8 +367,27 @@ const setAttr = (tag, k, v) => (new RegExp(`\\s${k}="[^"]*"`).test(tag) ? tag.re
  *  - 옆 캡션이면 표 + 간격 + 캡션 폭이 본문 폭 안에 들게 표 폭을 줄인다(table_edit caption_position 과 같은 셈 — engine/table-edit.js)
  * → { width, caption }
  */
+/**
+ * [hwpx-cowork] 2026-12-30 예시에서 본 번호 꼴('<표 -#>'·'[그림 #]'·'표 #.(글)') → 새 캡션에 쓸 수 있는 꼴 | null.
+ * 번호 앞에 장 번호('<표 2-#>'·'<표 Ⅱ-#>')가 글로 든 꼴은 그 장에서만 맞으므로 쓰지 않는다
+ */
+export function usableNumberForm(form) {
+  const s = String(form ?? '').replace(/\(글\)$/u, '').trim();
+  const m = /^([^#]{1,12})#([\])>〉》】）.:：]{0,3})$/u.exec(s);
+  // 낱말(표·그림·Table·Fig.)을 빼고 글자·숫자가 남으면 장을 가리키는 글이다('<표 2-#>'·'<표 가-#>'·'<표 A-#>')
+  return m && /표|그림|table|fig/iu.test(m[1]) && !/[\p{L}\p{N}]/u.test(m[1].replace(/표|그림|tables?|figures?|fig/giu, '')) ? s : null;
+}
+/** 캡션 꼴의 번호 앞뒤 글을 그 번호 꼴로 — 꼴이 없으면 그대로 */
+export function captionNumbered(caption, form) {
+  const s = caption && usableNumberForm(form);
+  if (!s) return caption;
+  const [prefix, suffix] = s.split('#');
+  return { ...caption, prefix, suffix: `${suffix} ` };
+}
+
 /** 캡션 꼴(_captionModel·_pictureStyle 의 caption)을 conv.caption({side, align}) 자리로 — 없으면 그대로 */
 export function captionAt(caption, conv) {
+  if (conv?.number_form) caption = captionNumbered(caption, conv.number_form);
   if (!conv?.caption?.side || !caption?.open) return caption;
   const side = String(conv.caption.side).toUpperCase();
   const align = side === 'LEFT' || side === 'RIGHT' ? String(conv.caption.align || 'TOP').toUpperCase() : 'TOP';

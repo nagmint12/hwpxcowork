@@ -1,38 +1,19 @@
 {
-  "capturedOn": "2026-11-01",
-  "browser": "Ego Lite, authenticated user sessions",
-  "privacy": "Account identity, conversation lists, existing keys and usage excluded. No connection or API key creation was submitted.",
+  "capturedOn": "2026-12-30",
   "images": [
     {
-      "file": "chatgpt-add-menu.png",
-      "source": "https://chatgpt.com/plugins",
-      "method": "Ego Lite page screenshot; account sidebar excluded",
-      "width": 1908,
-      "height": 951
+      "file": "runner-add.png",
+      "source": "scripts/build-connect-guide-assets.py",
+      "method": "Real AI runner window of the Windows app (deploy/desktop/runners.html) opened with a display-only state; no account or token",
+      "width": 1560,
+      "height": 960
     },
     {
-      "file": "chatgpt-mcp-form.png",
-      "source": "https://chatgpt.com/plugins",
-      "method": "Ego Lite live DOM and computed-style capture of the real MCP dialog; background excluded",
-      "width": 1200,
-      "height": 1520
-    },
-    {
-      "file": "api-keys.png",
-      "source": "scripts/build-api-guide-assets.py",
-      "method": "Locally generated generic API guide illustration; no real account or provider UI",
-      "width": 1200,
-      "height": 480,
-      "kind": "illustration"
-    },
-    {
-      "file": "api-create-key.png",
-      "source": "scripts/build-api-guide-assets.py",
-      "method": "Locally generated generic API guide illustration; no real account or provider UI",
-      "width": 1200,
-      "height": 480,
-      "kind": "illustration"
+      "file": "runner-on.png",
+      "source": "scripts/build-connect-guide-assets.py",
+      "method": "Real AI runner window of the Windows app (deploy/desktop/runners.html) opened with a display-only state; no account or token",
+      "width": 1560,
+      "height": 500
     }
-  ],
-  "updatedOn": "2026-11-12"
+  ]
 }

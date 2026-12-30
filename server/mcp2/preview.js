@@ -21,7 +21,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { woff2ToSfnt, renameFamily } from '../woff2.js';
-import { paintFacts, prepareSvgForResvg } from './preview-paint.js';
+import { inlineSvgImages, paintFacts, prepareSvgForResvg } from './preview-paint.js';
 import { agencySkillOn } from '../agency-flag.js';
 
 const WORKER_KIND = 'hwpx-page-preview';
@@ -106,8 +106,9 @@ export async function previewFonts(cfg) {
   const pick = (names) => names.map((n) => index.get(n)).find(Boolean);
   const serif = pick(['hanbatang.ttf', 'hcrbatang.ttf', 'nanummyeongjo.ttf', 'notoserifkr-regular.otf', 'notoserifkr-regular.ttf', 'batang.ttc']);
   const dotum = pick(['handotum.ttf', 'hcrdotum.ttf']);
+  const equation = ['hyhwpeq.ttf', 'hancomeqn.ttf'].map((n) => index.get(n)).filter(Boolean);   // [hwpx-cowork] 2026-12-30 한컴 수식 글꼴(설치돼 있으면) — 없으면 preview-paint.js equationText
   const notoSerif = notoSerifInstalled(index) || studioWoff2Fonts(cfg, 'Noto Serif KR', ['NotoSerifKR-Regular', 'NotoSerifKR-Bold']);
-  cachedFonts = [...new Set([...figureFonts(cfg), ...(serif ? [serif] : []), ...(dotum ? [dotum] : []), ...notoSerif])];
+  cachedFonts = [...new Set([...figureFonts(cfg), ...(serif ? [serif] : []), ...(dotum ? [dotum] : []), ...notoSerif, ...equation])];
   return cachedFonts;
 }
 
@@ -643,9 +644,12 @@ async function runWorker() {
   };
   const sigOf = (p) => { if (!sigMemo.has(p)) sigMemo.set(p, crypto.createHash('sha1').update(svgOf(p)).digest('hex').slice(0, 20)); return sigMemo.get(p); };
   let facts = null;
-  const parasMemo = new Map();
+  const parasMemo = new Map(); let foreign = null;
   const parasOf = async (p) => {
-    if (!parasMemo.has(p)) { const { pageParas } = await import('./page-facts.js'); parasMemo.set(p, pageParas(d, p)); }
+    if (!parasMemo.has(p)) {
+      // [hwpx-cowork] 2026-12-30 쪽 사실표(view='pages')와 같은 판정으로 — PDF 를 바꾼 문서는 앞 쪽 문단에 붙은 개체가 쪽마다 있어 모든 쪽이 's0/p0(이어짐)'으로 나왔다
+      const { pageParas, foreignControl, paraFirsts } = await import('./page-facts.js'); foreign ??= foreignControl(paraFirsts(d)); parasMemo.set(p, pageParas(d, p, foreign));
+    }
     return parasMemo.get(p);
   };
   const firstOf = async (p) => {
@@ -665,7 +669,7 @@ async function runWorker() {
     facts0 = process.env.HWPX_PREVIEW_PAINT === '0' ? null : paintFacts(fontBuffers);
   };
   /** resvg 로 칠할 SVG — 글자 자리는 엔진 그대로, 칠할 글꼴·합성 굵기만 편집기와 맞춘다 */
-  const paintSvgOf = (p) => (facts0 ? prepareSvgForResvg(svgOf(p), facts0).svg : svgOf(p));
+  const paintSvgOf = (p) => (facts0 ? prepareSvgForResvg(svgOf(p), facts0).svg : inlineSvgImages(svgOf(p)));
   const tileSize = (p) => { const i = infos[p]; const sc = Math.min(SHEET_TILE / i.w, SHEET_TILE_H / i.h); return [Math.max(40, Math.round(i.w * sc)), Math.max(40, Math.round(i.h * sc))]; };
   const sheetSize = (sizes) => {
     const cols = Math.min(SHEET_COLS, sizes.length); const rows = Math.ceil(sizes.length / cols);

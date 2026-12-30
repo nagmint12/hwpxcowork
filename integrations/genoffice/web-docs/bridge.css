@@ -13,3 +13,14 @@
 .hwpx-flash { outline: 2px solid #d9700b; outline-offset: 2px; border-radius: 2px; transition: outline-color .3s; }
 /* Markdown: '이미지 호스트 설정'(모든 사용자가 함께 쓰는 서버 설정·바깥 올리기 — 웹 탭에서는 막음, channels.mjs) — 화면 말은 늘 한국어(app:get-language) */
 button[aria-label="이미지 호스트 설정"] { display: none !important; }
+/* Slides 왼쪽 작은 그림: 스크롤 막대가 자리를 차지하면 그림의 오른쪽이 잘린다 — 막대를 얇게 하고 오른쪽 여백을 막대 자리로 쓴다(2026-12-30) */
+.slide-list { scrollbar-width: thin; padding-left: 9px !important; padding-right: 0 !important; }
+.slide-list .thumb { width: fit-content; }   /* 상자 = 그림 폭 — 스크롤 막대가 없을 때 오른쪽에 빈 띠가 남지 않게 */
+/* Slides 좁은 창·휴대폰: 탭 글자를 세로로 접지 않고 한 줄로 두어 옆으로 민다. 줄이 넘침을 자르므로 [파일] 메뉴가 열린 동안에는 자르지 않는다 */
+@media (max-width: 760px) {
+  body:has(.slide-list) .ribbon-tabs { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  body:has(.slide-list) .ribbon-tabs::-webkit-scrollbar { display: none; }
+  body:has(.slide-list) .ribbon-tabs > * { flex-shrink: 0; }
+  body:has(.slide-list) :is(.ribbon-tab, .autosave-toggle) { white-space: nowrap; }
+  body:has(.slide-list) .ribbon-tabs:has(.file-menu) { overflow: visible; }
+}

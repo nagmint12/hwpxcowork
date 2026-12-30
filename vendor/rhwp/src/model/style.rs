@@ -1037,6 +1037,8 @@ pub struct CharShapeMods {
     pub engrave: Option<bool>,
     /// 언어별 개별 글꼴 ID (7개: 한글/영문/한자/일어/기타/기호/사용자)
     pub font_ids: Option<[u16; 7]>,
+    /// [hwpx-cowork] 2026-12-30 (언어 칸, 글꼴 번호) — 그 언어의 글꼴만 바꾸고 나머지 언어는 글자마다 제 글꼴을 지킨다.
+    pub lang_font: Option<(usize, u16)>,
     /// 글자 테두리/배경 ID (1-based, 0=없음)
     pub border_fill_id: Option<u16>,
     /// 강조점 종류 (0~6)
@@ -1172,6 +1174,9 @@ impl CharShapeMods {
             if v {
                 cs.emboss = false;
             }
+        }
+        if let Some((lang, id)) = self.lang_font.filter(|(lang, _)| *lang < 7) {
+            cs.font_ids[lang] = id;
         }
         if let Some(ids) = self.font_ids {
             cs.font_ids = ids;

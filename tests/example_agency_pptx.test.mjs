@@ -36,7 +36,7 @@ async function open(t, { office = true } = {}) {
 
 test('묶음: 대기 제안 하나 · 이름 자리 {{OWNER}} · 개인·기관 이름 없음(.skill 과 PPTX 속까지) · 배운 예시의 글이 새 자료에 남지 않음', async () => {
   const b = bundle();
-  assert.equal(exampleKind(EXAMPLES_DIR, ID), 'pptx'); assert.deepEqual(b.requires, ['agencySkill', 'office']); assert.equal(seedIds()[3], ID, '처음 넣는 예시의 넷째');
+  assert.equal(exampleKind(EXAMPLES_DIR, ID), 'pptx'); assert.deepEqual(b.requires, ['agencySkill', 'office']); assert.equal(seedIds()[4], ID, '처음 넣는 예시의 다섯째(2026-12-30 넷째는 example-data-ai-report)');
   assert.deepEqual(b.proposals.map((p) => [p.status, p.mode, p.by]), [['pending', 'held', '{{OWNER}}(예시 답변)']]);
   assert.deepEqual(b.requests.map((r) => [r.rid, r.status, r.by, r.options]), [[1, 'done', '{{OWNER}}', undefined], [2, 'done', '{{OWNER}}', undefined]]);
   assert.deepEqual(b.requests[0].attachments.map((a) => a.kind), ['doc']); assert.deepEqual(b.requests[1].attachments.map((a) => a.aid), ['a1']);

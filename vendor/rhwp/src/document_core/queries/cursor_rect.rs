@@ -2,7 +2,8 @@
 
 use super::super::helpers::{
     find_char_at_x, find_logical_control_positions, is_treat_as_char_object_control,
-    navigable_text_len, LineInfoResult,
+    logical_to_text_offset, navigable_text_len, text_to_logical_offset, text_to_logical_offset_after_objects,
+    LineInfoResult,
 };
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -407,6 +408,13 @@ pub(crate) fn resolve_x_on_line(line_runs: &[LineRunView], x: f64) -> (usize, us
     let last = line_runs.len() - 1;
     let r = &line_runs[last];
     (last, r.char_start + r.char_count)
+}
+
+/// [hwpx-cowork] 2026-12-30 어느 글 조각 위도 아닌 x 에서 가장 가까운 조각과 그쪽 가장자리(왼쪽이면 true).
+fn nearest_run_edge<'a, R>(runs: impl Iterator<Item = (&'a R, f64, f64)>, x: f64) -> Option<(&'a R, bool)> {
+    runs.flat_map(|(run, left, width)| [(run, true, (x - left).abs()), (run, false, (x - left - width).abs())])
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(run, left, _)| (run, left))
 }
 
 impl DocumentCore {
@@ -4660,6 +4668,12 @@ impl DocumentCore {
         // 머리말/꼬리말 문단의 para_index 마커 값
         // layout_header_footer_paragraphs에서 para_index = usize::MAX - i 로 설정됨
         let marker_para_idx = usize::MAX - hf_para_idx;
+        // [hwpx-cowork] 2026-12-30 받은 글자 번호를 글 조각의 논리 자리로(누른 자리와 짝 — `hit_test_in_header_footer_target_native`).
+        let char_offset = self
+            .get_hf_paragraphs_ref(section_idx, is_header, apply_to)
+            .ok()
+            .and_then(|paragraphs| paragraphs.get(hf_para_idx))
+            .map_or(char_offset, |p| text_to_logical_offset_after_objects(p, char_offset));
 
         // Header/Footer 노드 타입 판별
         let is_target_node = |nt: &RenderNodeType| -> bool {
@@ -5317,23 +5331,6 @@ impl DocumentCore {
             ));
         }
 
-        // hitTest용 헬퍼: char_positions에서 x 좌표로 문자 오프셋 찾기
-        fn find_char_at_x_hf(positions: &[f64], local_x: f64) -> usize {
-            for (i, &px) in positions.iter().enumerate() {
-                if i == 0 {
-                    if local_x < px / 2.0 {
-                        return 0;
-                    }
-                } else {
-                    let mid = (positions[i - 1] + px) / 2.0;
-                    if local_x < mid {
-                        return i;
-                    }
-                }
-            }
-            positions.len()
-        }
-
         /// 표시 인덱스를 모델 인덱스로 옮긴다.
         ///
         /// 머리말/꼬리말 필드는 모델 1자가 화면에서 N자로 보이므로 두 공간의 길이가
@@ -5356,9 +5353,18 @@ impl DocumentCore {
             (model_idx * display_len + run.char_count / 2) / run.char_count
         }
 
+        // [hwpx-cowork] 2026-12-30 글 조각의 자리(`char_start`)는 글자처럼 취급한 개체를 한 칸으로 센 논리 자리인데, 머리말·꼬리말의
+        // 캐럿 이동·글 넣기·지우기·글자 서식은 개체를 세지 않는 글자 번호다. 로고가 든 머리말의 글을 누르면 개체 수만큼 뒤 글자가
+        // 고쳐지고 끝에서는 '문자 범위 초과'로 실패했다 — 누른 자리도 글자 번호로 낸다(캐럿·선택 사각형은 받을 때 되돌린다).
+        let paragraphs = self.get_hf_paragraphs_ref(section_idx, is_header, apply_to)?;
+        let text_offset = |run: &HfRunInfo, logical: usize| {
+            paragraphs.get(run.hf_para_idx).map_or(logical, |p| logical_to_text_offset(p, logical).0)
+        };
+
         fn format_hf_hit(
             run: &HfRunInfo,
             char_offset: usize,
+            text_offset: usize,
             page_num: u32,
             section_idx: usize,
             apply_to: u32,
@@ -5382,7 +5388,7 @@ impl DocumentCore {
                 section_idx,
                 apply_to,
                 run.hf_para_idx,
-                char_offset,
+                text_offset,
                 page_num,
                 cursor_x,
                 cursor_y,
@@ -5398,11 +5404,14 @@ impl DocumentCore {
                 && y <= run.bbox_y + run.bbox_h
             {
                 let local_x = x - run.bbox_x;
-                let display_idx = find_char_at_x_hf(&run.char_positions, local_x);
+                // [hwpx-cowork] 2026-12-30 위치표의 첫 칸은 글 조각의 시작(0)이다 — 공용 함수로 잰다. 종전 함수는 0 이 없는 표로 읽어
+                // 글자의 왼쪽 절반을 눌러도 다음 글자로 잡았다(0.9.3 원본도 고침).
+                let display_idx = find_char_at_x(&run.char_positions, local_x);
                 let char_offset = model_index_in_run(run, display_idx);
                 return Ok(format_hf_hit(
                     run,
                     run.char_start + char_offset,
+                    text_offset(run, run.char_start + char_offset),
                     page_num,
                     resolved_section_idx,
                     resolved_apply_to,
@@ -5421,15 +5430,22 @@ impl DocumentCore {
                 return Ok(format_hf_hit(
                     run,
                     run.char_start,
+                    text_offset(run, run.char_start),
                     page_num,
                     resolved_section_idx,
                     resolved_apply_to,
                 ));
             }
+            // [hwpx-cowork] 2026-12-30 글 조각 사이(개체 위)를 누르면 가까운 조각의 가장자리 — 종전에는 늘 줄 끝이었다.
+            if let Some((run, at)) = nearest_run_edge(same_line.iter().map(|r| (*r, r.bbox_x, r.bbox_w)), x) {
+                let at = if at { run.char_start } else { run.char_start + run.char_count };
+                return Ok(format_hf_hit(run, at, text_offset(run, at), page_num, resolved_section_idx, resolved_apply_to));
+            }
             let last = same_line.last().unwrap();
             return Ok(format_hf_hit(
                 last,
                 last.char_start + last.char_count,
+                text_offset(last, last.char_start + last.char_count),
                 page_num,
                 resolved_section_idx,
                 resolved_apply_to,
@@ -5459,6 +5475,7 @@ impl DocumentCore {
             return Ok(format_hf_hit(
                 run,
                 run.char_start,
+                text_offset(run, run.char_start),
                 page_num,
                 resolved_section_idx,
                 resolved_apply_to,
@@ -5468,11 +5485,12 @@ impl DocumentCore {
         for run in &line_runs {
             if x >= run.bbox_x && x <= run.bbox_x + run.bbox_w {
                 let local_x = x - run.bbox_x;
-                let display_idx = find_char_at_x_hf(&run.char_positions, local_x);
+                let display_idx = find_char_at_x(&run.char_positions, local_x);
                 let char_offset = model_index_in_run(run, display_idx);
                 return Ok(format_hf_hit(
                     run,
                     run.char_start + char_offset,
+                    text_offset(run, run.char_start + char_offset),
                     page_num,
                     resolved_section_idx,
                     resolved_apply_to,
@@ -5484,6 +5502,7 @@ impl DocumentCore {
         Ok(format_hf_hit(
             last,
             last.char_start + last.char_count,
+            text_offset(last, last.char_start + last.char_count),
             page_num,
             resolved_section_idx,
             resolved_apply_to,
@@ -5514,7 +5533,7 @@ impl DocumentCore {
             return Ok("[]".to_string());
         }
 
-        {
+        let (start_char_offset, end_char_offset) = {
             let paragraphs = self.get_hf_paragraphs_ref(section_idx, is_header, apply_to)?;
             if start_hf_para_idx >= paragraphs.len() || end_hf_para_idx >= paragraphs.len() {
                 return Err(HwpError::RenderError(format!(
@@ -5532,7 +5551,12 @@ impl DocumentCore {
                     start_char_offset, start_len, end_char_offset, end_len
                 )));
             }
-        }
+            // [hwpx-cowork] 2026-12-30 받은 글자 번호를 글 조각의 논리 자리로(위 `hit_test_in_header_footer_target_native` 의 되짚기).
+            (
+                text_to_logical_offset_after_objects(&paragraphs[start_hf_para_idx], start_char_offset),
+                text_to_logical_offset(&paragraphs[end_hf_para_idx], end_char_offset),
+            )
+        };
 
         let tree = if actual_target == (section_idx, apply_to) {
             self.build_page_tree_cached(page_num)?
@@ -5874,23 +5898,13 @@ impl DocumentCore {
             ));
         }
 
-        fn find_char_at_x(positions: &[f64], local_x: f64) -> usize {
-            for (i, &px) in positions.iter().enumerate() {
-                if i == 0 {
-                    if local_x < px / 2.0 {
-                        return 0;
-                    }
-                } else {
-                    let mid = (positions[i - 1] + px) / 2.0;
-                    if local_x < mid {
-                        return i;
-                    }
-                }
-            }
-            positions.len()
-        }
+        // [hwpx-cowork] 2026-12-30 머리말·꼬리말과 같이 논리 자리를 각주 편집 함수가 받는 글자 번호로 낸다.
+        let text_offset = |run: &FnRunInfo, logical: usize| {
+            self.page_note_paragraph(page_num, run.footnote_index, run.fn_para_idx)
+                .map_or(logical, |p| logical_to_text_offset(p, logical).0)
+        };
 
-        fn format_fn_hit(run: &FnRunInfo, char_offset: usize, page_num: u32) -> String {
+        fn format_fn_hit(run: &FnRunInfo, char_offset: usize, text_offset: usize, page_num: u32) -> String {
             let cursor_x = if char_offset <= run.char_start {
                 run.bbox_x
             } else {
@@ -5907,7 +5921,7 @@ impl DocumentCore {
             let cursor_y = run.bbox_y + run.baseline - ascent;
             format!(
                 "{{\"hit\":true,\"fnParaIndex\":{},\"charOffset\":{},\"footnoteIndex\":{},\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}}}",
-                run.fn_para_idx, char_offset, run.footnote_index, page_num, cursor_x, cursor_y, run.font_size
+                run.fn_para_idx, text_offset, run.footnote_index, page_num, cursor_x, cursor_y, run.font_size
             )
         }
 
@@ -5920,7 +5934,7 @@ impl DocumentCore {
             {
                 let local_x = x - run.bbox_x;
                 let char_offset = find_char_at_x(&run.char_positions, local_x);
-                return Ok(format_fn_hit(run, run.char_start + char_offset, page_num));
+                return Ok(format_fn_hit(run, run.char_start + char_offset, text_offset(run, run.char_start + char_offset), page_num));
             }
         }
 
@@ -5932,14 +5946,14 @@ impl DocumentCore {
         if !same_line.is_empty() {
             if x < same_line[0].bbox_x {
                 let run = same_line[0];
-                return Ok(format_fn_hit(run, run.char_start, page_num));
+                return Ok(format_fn_hit(run, run.char_start, text_offset(run, run.char_start), page_num));
+            }
+            if let Some((run, at)) = nearest_run_edge(same_line.iter().map(|r| (*r, r.bbox_x, r.bbox_w)), x) {
+                let at = if at { run.char_start } else { run.char_start + run.char_count };
+                return Ok(format_fn_hit(run, at, text_offset(run, at), page_num)); // [hwpx-cowork] 머리말과 같이 가까운 조각
             }
             let last = same_line.last().unwrap();
-            return Ok(format_fn_hit(
-                last,
-                last.char_start + last.char_count,
-                page_num,
-            ));
+            return Ok(format_fn_hit(last, last.char_start + last.char_count, text_offset(last, last.char_start + last.char_count), page_num));
         }
 
         // 3단계: 가장 가까운 줄
@@ -5962,15 +5976,11 @@ impl DocumentCore {
 
         if x < line_runs[0].bbox_x {
             let run = line_runs[0];
-            return Ok(format_fn_hit(run, run.char_start, page_num));
+            return Ok(format_fn_hit(run, run.char_start, text_offset(run, run.char_start), page_num));
         }
 
         let last = line_runs.last().unwrap();
-        Ok(format_fn_hit(
-            last,
-            last.char_start + last.char_count,
-            page_num,
-        ))
+        Ok(format_fn_hit(last, last.char_start + last.char_count, text_offset(last, last.char_start + last.char_count), page_num))
     }
 
     /// 각주/미주 내부 선택 영역의 줄별 사각형을 계산한다.
@@ -5985,6 +5995,13 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
+        // [hwpx-cowork] 2026-12-30 받은 글자 번호 → 글 조각의 논리 자리(누른 자리와 짝).
+        let start_char_offset = self
+            .page_note_paragraph(page_num, footnote_index, start_fn_para_idx)
+            .map_or(start_char_offset, |p| text_to_logical_offset_after_objects(p, start_char_offset));
+        let end_char_offset = self
+            .page_note_paragraph(page_num, footnote_index, end_fn_para_idx)
+            .map_or(end_char_offset, |p| text_to_logical_offset(p, end_char_offset));
         let tree = self.build_page_tree(page_num)?;
         let indices = self.page_note_fragment_indices(page_num, footnote_index);
 
@@ -6409,6 +6426,9 @@ impl DocumentCore {
         };
 
         let marker_para = usize::MAX - 2000 - fn_para_idx;
+        let char_offset = self
+            .page_note_paragraph(page_num, footnote_index, fn_para_idx)
+            .map_or(char_offset, |p| text_to_logical_offset_after_objects(p, char_offset)); // [hwpx-cowork] 2026-12-30 누른 자리와 짝
 
         // 해당 각주/문단의 TextRun 찾기
         struct FnCursorRun {
@@ -6538,6 +6558,17 @@ impl DocumentCore {
 
     /// [hwpx-cowork] X2: same-page fragments share one body note's text offsets.
     /// The editor can retain the first fragment's id after another click.
+    /// [hwpx-cowork] 2026-12-30 이 쪽의 각주(본문에 달린 것) 문단 — 화면의 논리 자리와 편집 함수의 글자 번호를 서로 바꿀 때 쓴다.
+    fn page_note_paragraph(&self, page_num: u32, footnote_index: usize, note_para: usize) -> Option<&Paragraph> {
+        use crate::renderer::pagination::FootnoteSource;
+        let (section, _) = self.find_section_for_page(page_num);
+        let (page, _, _) = self.find_page(page_num).ok()?;
+        let FootnoteSource::Body { para_index, control_index } = &page.footnotes.get(footnote_index)?.source else {
+            return None;
+        };
+        self.get_footnote_paragraph_ref(section, *para_index, *control_index, note_para)
+    }
+
     fn page_note_fragment_indices(&self, page_num: u32, footnote_index: usize) -> Vec<usize> {
         use crate::renderer::pagination::FootnoteSource;
 

@@ -1,3 +1,4 @@
+import { toCaretOffsetAfterObjects, toCaretRange, toTextPosition } from '../engine/caret-offset';
 import { publishPreparedPdf } from './pdf-open';
 import { RecoveryCipher } from '../recovery/recovery-crypto';
 import init, { HwpDocument, version } from '@wasm/rhwp.js';
@@ -2226,6 +2227,41 @@ export class WasmBridge {
     return this.doc.logicalToTextOffset(sec, para, logicalOffset);
   }
 
+  // [hwpx-cowork] 2026-12-30 칸·글상자 문단의 논리 자리(캐럿) ↔ 글자 번호(engine/caret-offset.ts). 옛 엔진에 없으면 개체가 없는 것으로 본다.
+  getLogicalLengthInCellByPath(sec: number, parentPara: number, pathJson: string): number {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    const doc = this.doc as any;
+    return typeof doc.getLogicalLengthInCellByPath === 'function'
+      ? doc.getLogicalLengthInCellByPath(sec, parentPara, pathJson)
+      : doc.getCellParagraphLengthByPath(sec, parentPara, pathJson);
+  }
+
+  logicalToTextOffsetInCellByPath(sec: number, parentPara: number, pathJson: string, logicalOffset: number): number {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).logicalToTextOffsetInCellByPath(sec, parentPara, pathJson, logicalOffset);
+  }
+
+  textToLogicalOffsetInCellByPath(sec: number, parentPara: number, pathJson: string, textOffset: number): number {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).textToLogicalOffsetInCellByPath(sec, parentPara, pathJson, textOffset);
+  }
+
+  /** 붙이기 결과의 charOffset 은 글자 번호다 — 부르는 쪽이 캐럿 자리로 바꾼다 */
+  pasteInternalLogicalInCellByPath(sec: number, parentPara: number, pathJson: string, logicalOffset: number): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).pasteInternalLogicalInCellByPath(sec, parentPara, pathJson, logicalOffset);
+  }
+
+  pasteHtmlLogicalInCellByPath(sec: number, parentPara: number, pathJson: string, logicalOffset: number, html: string): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).pasteHtmlLogicalInCellByPath(sec, parentPara, pathJson, logicalOffset, html);
+  }
+
+  insertTextLogicalInCellByPath(sec: number, parentPara: number, pathJson: string, logicalOffset: number, text: string): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).insertTextLogicalInCellByPath(sec, parentPara, pathJson, logicalOffset, text);
+  }
+
   getLogicalLength(sec: number, para: number): number {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return this.doc.getLogicalLength(sec, para);
@@ -3723,6 +3759,18 @@ export class WasmBridge {
     return JSON.parse((this.doc as any).getParaPropertiesInFootnote(sec, para, controlIdx, fnParaIdx));
   }
 
+  /** [hwpx-cowork] 2026-12-30 각주·미주에서 고른 글의 글자 서식(자리 = 글자 번호) */
+  applyCharFormatInFootnote(sec: number, para: number, controlIdx: number, startPara: number, startOffset: number, endPara: number, endOffset: number, propsJson: string): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).applyCharFormatInFootnote(sec, para, controlIdx, startPara, startOffset, endPara, endOffset, propsJson);
+  }
+
+  /** [hwpx-cowork] 2026-12-30 각주·미주 안 글자의 속성 */
+  getCharPropertiesInFootnote(sec: number, para: number, controlIdx: number, fnParaIdx: number, charOffset: number): CharProperties {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse((this.doc as any).getCharPropertiesInFootnote(sec, para, controlIdx, fnParaIdx, charOffset));
+  }
+
   applyParaFormatInFootnote(sec: number, para: number, controlIdx: number, fnParaIdx: number, propsJson: string): string {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return (this.doc as any).applyParaFormatInFootnote(sec, para, controlIdx, fnParaIdx, propsJson);
@@ -5110,7 +5158,15 @@ export class WasmBridge {
   }
 
   /** 커서 위치의 필드 범위 정보를 조회한다. */
-  getFieldInfoAt(pos: DocumentPosition): FieldInfoResult {
+  /** [hwpx-cowork] 2026-12-30 받는 자리와 돌려주는 범위 모두 캐럿 자리다. 엔진의 누름틀 함수는 글자 번호라 여기서 바꾼다. */
+  getFieldInfoAt(caret: DocumentPosition): FieldInfoResult {
+    const info = this.readFieldInfoAt(toTextPosition(this, caret));
+    if (info.startCharIdx === undefined || info.endCharIdx === undefined) return info;
+    const { start, end } = toCaretRange(this, caret, info.startCharIdx, info.endCharIdx);
+    return { ...info, startCharIdx: start, endCharIdx: end };
+  }
+
+  private readFieldInfoAt(pos: DocumentPosition): FieldInfoResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     // 중첩 표 (depth > 1): path 기반 API 사용
     if ((pos.cellPath?.length ?? 0) > 1 && pos.parentParaIndex !== undefined) {
@@ -5131,8 +5187,9 @@ export class WasmBridge {
   }
 
   /** 커서 위치의 누름틀 필드와 내용을 제거한다. */
-  removeFieldAt(pos: DocumentPosition): { ok: boolean } {
+  removeFieldAt(caret: DocumentPosition): { ok: boolean } {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    const pos = toTextPosition(this, caret); // [hwpx-cowork] 캐럿 자리 → 글자 번호
     if (pos.parentParaIndex !== undefined && pos.controlIndex !== undefined) {
       return JSON.parse((this.doc as any).removeFieldAtInCell(
         pos.sectionIndex, pos.parentParaIndex, pos.controlIndex,
@@ -5146,8 +5203,9 @@ export class WasmBridge {
   }
 
   /** 활성 필드를 설정한다 (안내문 숨김용). 변경 시 true 반환. */
-  setActiveField(pos: DocumentPosition): boolean {
+  setActiveField(caret: DocumentPosition): boolean {
     if (!this.doc) return false;
+    const pos = toTextPosition(this, caret); // [hwpx-cowork] 캐럿 자리 → 글자 번호
     // 중첩 표 (depth > 1): path 기반 API 사용
     if ((pos.cellPath?.length ?? 0) > 1 && pos.parentParaIndex !== undefined) {
       return (this.doc as any).setActiveFieldByPath(
@@ -5187,13 +5245,22 @@ export class WasmBridge {
 
   /** 현재 커서 위치에 누름틀 필드를 삽입한다. */
   insertClickHereField(
-    pos: DocumentPosition,
+    caret: DocumentPosition,
     guide: string,
     memo: string,
     name: string,
     editable: boolean,
   ): { ok: boolean; fieldId?: number; charOffset?: number } {
     if (!this.doc) return { ok: false };
+    const pos = toTextPosition(this, caret); // [hwpx-cowork] 2026-12-30 캐럿 자리 → 글자 번호, 결과는 다시 캐럿 자리로
+    const result = this.insertClickHereFieldAtText(pos, guide, memo, name, editable);
+    return result.ok && typeof result.charOffset === 'number' && pos !== caret
+      ? { ...result, charOffset: toCaretOffsetAfterObjects(this, caret, result.charOffset) } : result;
+  }
+
+  private insertClickHereFieldAtText(
+    pos: DocumentPosition, guide: string, memo: string, name: string, editable: boolean,
+  ): { ok: boolean; fieldId?: number; charOffset?: number } {
     const doc = this.doc as any;
     if ((pos.cellPath?.length ?? 0) > 1 && pos.parentParaIndex !== undefined) {
       return JSON.parse(doc.insertClickHereFieldByPath(

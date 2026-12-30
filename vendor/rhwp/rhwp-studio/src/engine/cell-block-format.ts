@@ -16,6 +16,8 @@ export type SelectedCellBlock = {
   cellIndices: number[];
   /** 중첩 표일 때만 존재. cellIndices 의 각 값으로 이 경로의 마지막 엔트리 cellIndex 를 대체해 사용한다. */
   cellPath?: CellPathEntry[];
+  /** [hwpx-cowork] 표가 아니라 개체로 고른 글상자·묶음의 안 글(cellIndices = 글상자 차례) */
+  textBox?: true;
 };
 
 export type CellRowCol = { row: number; col: number };

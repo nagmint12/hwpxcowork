@@ -1,3 +1,4 @@
+import { toCaretRange } from './caret-offset';
 import { navigateLink } from '../core/link-navigation';
 import { showLinkDestinationDialog } from '../ui/link-destination-dialog';
 /** 링크의 실제 글자 선택 영역 안에서만 hover/열기/우클릭 대상을 찾는다. */
@@ -34,7 +35,9 @@ export function hyperlinkAtPointer(self: any, e: MouseEvent, internal = false): 
     const hit = self.wasm.hitTest(page, px, py);
     const target = hyperlinkTarget(hit);
     const context = self.wasm.getHyperlinkContext(target);
-    for (const link of context.links as HyperlinkInfo[]) {
+    // [hwpx-cowork] 2026-12-30 링크 범위는 글자 번호, 누른 자리와 선택 사각형은 캐럿 자리다
+    for (const info of context.links as HyperlinkInfo[]) {
+      const link = { ...info, ...toCaretRange(self.wasm, hit, info.start, info.end) };
       if (!self.wasm.classifyHyperlinkDestination(link.uri)) continue;
       // [hwpx-cowork] 문서 안 연결(책갈피·차례)은 internal(Ctrl+클릭 경로)일 때만 잡는다 — 0.9.0 분류 위에 얹은 우리 규칙.
       if (isInternalLink(link.uri) && !internal) continue;
@@ -46,7 +49,7 @@ export function hyperlinkAtPointer(self: any, e: MouseEvent, internal = false): 
         path[path.length - 1][2], link.start, path[path.length - 1][2], link.end)
         : self.wasm.getSelectionRects(target.section, target.para, link.start, target.para, link.end);
       if (rects.some((r: any) => r.pageIndex === page && px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height)) {
-        return { target, link, position: { ...hit, charOffset: link.start } };
+        return { target, link: info, position: { ...hit, charOffset: link.start } };
       }
     }
   } catch { /* 미지원 문서 컨텍스트는 일반 글자 편집으로 처리한다. */ }

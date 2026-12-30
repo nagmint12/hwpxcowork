@@ -13,6 +13,30 @@ export function publicOnboardingText(relative, text) {
   return text;
 }
 
+// 2026-12-30 영문 약자처럼 짧은 이름은 부호화된 자료(글꼴 모양 표·data: 그림)의 긴 글에 우연히 나온다. 이름이 놓인 자리를 보고 가린다:
+// 끊김 없이 120자 넘게 이어지고, 앞뒤 40자 안에 대문자·소문자·숫자가 모두 있으며 글자 셋에 하나 넘게 그 종류가 바뀌는 곳만 자료로 본다.
+// 경로·이어 붙인 낱말(a-b-c)·같은 값이 늘어선 곳은 자료로 보지 않는다. 파일 이름으로 빼지 않으므로 같은 파일의 다른 자리에 적힌 이름은 그대로 걸린다.
+const DATA_CHAR = /[A-Za-z0-9+/_=~-]/, SHORT_NAME = /^[A-Za-z]{2,5}$/;
+const kindOf = (char) => (/[A-Z]/.test(char) ? 'A' : /[a-z]/.test(char) ? 'a' : /[0-9]/.test(char) ? '0' : '');
+export function insideEncodedData(text, at, length) {
+  let from = at, to = at + length;
+  while (from > 0 && at - from < 4096 && DATA_CHAR.test(text[from - 1])) from--;
+  while (to < text.length && to - at < 4096 && DATA_CHAR.test(text[to])) to++;
+  if (to - from < 120) return false;
+  const kinds = [...text.slice(Math.max(from, at - 40), Math.min(to, at + length + 40))].map(kindOf).filter(Boolean);
+  const turns = kinds.filter((kind, i) => i && kind !== kinds[i - 1]).length;
+  return new Set(kinds).size === 3 && turns * 3 >= kinds.length;
+}
+/** 남으면 안 되는 이름 찾기. terms = [[이름의 종류, 정규식]…]. 한글 이름·긴 이름·경로는 어디에 있든 잡고, 짧은 영문 약자만 부호화된 자료 속의 것을 거른다. */
+export function findPrivateTerm(text, terms) {
+  for (const [label, pattern] of terms) {
+    for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '') + 'g'))) {
+      if (match[0] && !(SHORT_NAME.test(match[0]) && insideEncodedData(text, match.index, match[0].length))) return { label, word: match[0], index: match.index };
+    }
+  }
+  return null;
+}
+
 // Scan extracted bytes too: an archive's compressed bytes cannot establish that its contents are safe.
 export async function inspectPublicBytes(data, { patterns = [], values = [], logoHashes = new Set(), hash, scrubAuthors = false } = {}, location = '', depth = 0) {
   const findings = [];

@@ -1,6 +1,8 @@
 // PDF → PPTX(server/pdf-pptx.js 자리). 설치판은 같은 엔진(engine/pdf2/pptx.js — 순수 JS)을 작업자 스레드에서 돌리고, 서비스 워커에는 스레드가 없어 그 자리에서 돌린다.
 // 오류 부호와 글은 설치판과 같다. OCR 모델은 싣지 않아 글자가 그림(윤곽)인 쪽은 그림으로 들어간다.
-import { pdfToPptx as convert } from '../../../engine/pdf2/pptx.js';
+import { pdfEngine } from 'pdf:engine';   // 처음 바꿀 때 켠다(pdf-engine.js)
+
+const convert = async bytes => (await pdfEngine()).pdfToPptx(bytes);
 
 const MAX_BYTES = 100 * 1024 * 1024;
 const failure = (code, message, status = 400, detail = null) => Object.assign(new Error(message), { code, status, ...(detail ? { detail: String(detail).slice(0, 500) } : {}) });

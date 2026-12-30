@@ -225,10 +225,14 @@ export function boxedNumber(contours) {
 
 // PDF 글자의 사용자 영역 되살리기: U+F000 글자의 윤곽 → 코드(없으면 null)
 const fontCache = new WeakMap();
-export function recoverPua(font, fontChar) {
-  if (!font?.data || !fontChar) return null;
+const ttfOf = font => {
   let ttf = fontCache.get(font);
   if (ttf === undefined) { try { ttf = parseTTF(font.data); } catch { ttf = null; } fontCache.set(font, ttf); }
+  return ttf;
+};
+export function recoverPua(font, fontChar) {
+  if (!font?.data || !fontChar) return null;
+  const ttf = ttfOf(font);
   if (!ttf) return null;
   const g = ttf.glyphOf(fontChar.codePointAt(0));
   if (g == null) return null;
@@ -240,6 +244,16 @@ export function recoverPua(font, fontChar) {
   let n = null;
   try { n = boxedNumber(contours); } catch { n = null; }
   return n == null ? null : String.fromCodePoint(0xF02B0 + n);
+}
+// [hwpx-cowork] 2026-12-30 그림이 없는 글자인가 — 나눔고딕은 빈칸 글리프가 U+0000~U+0020 에 함께 걸려 있어 Chrome 이 만든 PDF 의 유니코드 표에 빈칸이 U+0001 로 적힌다.
+// pdf.js 는 윤곽이 없는 글리프를 다시 만든 글꼴의 글자표에 넣지 않는다 — 글자표에 없거나 윤곽이 0 개면 화면에 아무것도 그려지지 않는다. 트루타입(glyf)이 아니면 알 수 없으므로 false
+export function blankGlyph(font, fontChar) {
+  if (!font?.data || !fontChar) return false;
+  const ttf = ttfOf(font);
+  if (!ttf) return false;
+  const g = ttf.glyphOf(fontChar.codePointAt(0));
+  if (g == null) return true;
+  try { return !ttf.contoursOf(g).length; } catch { return false; }
 }
 let TABLE = null;
 function tableCode(fp) {

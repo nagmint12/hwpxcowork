@@ -11,8 +11,9 @@
 | `example` | 요청을 보낸다. 서버가 예시 답변으로 끝낸다 | 결과보고서(`report-flow`·`report-ai-edit`·`report-memo-ai`·`report-toc`), AI 활용 심화 5개, AI 작업 카드 3개, 예시 문서 작성(`example-doc`), 기관 서식 기능(`agency-skill`), PPT 기관 서식 기능(`agency-pptx`), `custom` | 보내는 요청마다 준비된 답이 있어야 한다 — 결과보고서는 `tutorial/report-answers.json`의 `when`(글 고치기 T1·메모 답글 T2·차례 T3), 작업 카드는 `tutorial/ai-advanced-answers.json`의 단계 답. 안내 글은 '미리 준비한 예시 답변'이라고 말하고 '연결된 AI·관리자 API가 처리'라고 말하지 않는다 |
 | `prepared` | 요청을 보내지 않는다. 미리 넣어 둔 요청·제안으로만 연습 | `ai-review`(AI 작업 맡기기) | 요청 창을 보여 줄 때 `s.composer.tutorialPreview = true`로 [보내기]를 잠근다(`web/ui.js` `canSend`). 지시를 대신 쳐 넣거나 [대신 예시 작성하기]·가상 커서로 창을 누르는 연출을 하지 않는다(`motionMode: 'none'`). [보내기]를 누르라는 `press`를 두지 않는다 |
 | `connect` | 실제 연결 방법을 글로만 안내 | `ai-connections` | 이 모듈 안에서 요청을 보내지 않는다 |
-| `none` | AI 요청과 관계없음 | 기본 편집·복사·편집 명령·한글로 저장·그림 장면·관리자 참고·직접 쓴 안내 | [보내기]·[AI에게 요청]을 누르라는 단계를 두지 않는다 |
+| `none` | AI 요청과 관계없음 | 기본 편집·복사·편집 명령·한글로 저장·그림 장면·PDF 바꾸기(`pdf-convert`)·관리자 참고·직접 쓴 안내 | [보내기]·[AI에게 요청]을 누르라는 단계를 두지 않는다 |
 
+- **PDF를 한글 문서·PPT로 바꾸기**(`pdf-convert`, 2026-12-30): AI 없이 **실제 변환 엔진**으로 연습용 PDF 를 바꾼다. 첫 문서(PDF 쪽을 그림으로 보여 줌)에서 [파일 열기] → PDF 열기 창 → 형식 고르기, 그다음 `POST /api/tutorial/:id/convert` 가 만든 새 연습 문서에서 그 형식의 단계만 잇는다(모듈 항목의 `stage: 'hwpx'|'pptx'` — 단계 설명의 `conditional: 'stage'`). 끝에서 다른 형식으로도 바꿔 볼 수 있다. PDF 변환이 꺼진 서버에는 과정이 없고, PPTX 를 못 하는 서버(웹판 등)에서는 HWPX 만 권한다. 연습 자료 두 파일은 `py -3.11 scripts/build-tutorial-pdf.py` 로 만든다(원본 `scripts/example-sources/pdf-tutorial.html`). 시험 `tests/tutorial_pdf_convert.test.mjs`, 화면 `test-lab/cases/web/pdf-tutorial-walk.py`·`pdf-tutorial-first-pptx.py`.
 - **예시 문서 작성**(`example-doc`, 2026-12-15): 빈 문서(`tutorial/예시 문서 작성.hwpx`)에 지시 하나 → 5쪽 예시 논문. 단계는 지시 입력([보내기]) → 진행(기다림) → 예시 답변 생성(살펴보기 — 반영은 고르게 둔다, 가상 커서 없음). 요청은 단계 번호 `E1` 을 실어 지시를 고쳐 써도 `tutorial/example-doc-answers.json` 의 같은 답이 들어간다. 같은 답으로 만든 '반영 직전' 문서가 개인용 앱·Pages 문서함에 처음부터 들어간다(`server/examples/tutorial-example-doc` — 답이나 빈 문서 틀이 바뀌면 `node scripts/build-example-tutorial-doc.mjs`). 시험 `tests/tutorial_example_doc.test.mjs`.
 - **기관 서식 기능**(`agency-skill`, 2026-12-15): 빈 문서(`tutorial/기관 서식 기능.hwpx`)에 ① 학습 지시(G1 — 'OO부의 … 업무보고 hwpx 를 … 기관서식 스킬로 저장해줘') → 원문 첨부·.skill 저장 ② 작성 지시(G2 — '학습한 기관서식으로 2026년 12월 특별 OO부 업무보고 …') → 가상 업무보고 제안 41건. 단계는 학습 지시 입력 → 학습 진행 → 기관 서식 저장 → 작성 지시 입력 → 작성 진행 → 예시 답변 생성. 답 `tutorial/agency-skill-answers.json`(원문 첨부는 가짜 호출 `result_file` 이 `tutorial/agency-skill/` 의 가린 사본을 올린다). 기관 서식이 켜진 서버에만 보인다(`server/tutorial-catalog.js agencySkillCatalog`), 묶음 `server/examples/tutorial-agency-skill` 도 그 서버에만. 시험 `tests/tutorial_agency_skill.test.mjs`.
 - **PPT 기관 서식 기능**(`agency-pptx`, 2026-12-29): PowerPoint 연습 문서(빈 발표자료 + 첨부 '솔빛시_야간도서관_추진계획.pptx')에 ① 학습 지시(P1) → 내 skill 저장·이 문서의 기관 서식으로 지정 ② [기관 서식] 탭에서 배운 장 보기 ③ 작성 지시(P2) → 12장 제안 한 건 ④ [반영]. 답은 앱에 실리는 예시 묶음 `server/examples/tutorial-agency-pptx`(실제 AI 의 학습·작성 그대로)에서 꺼낸다(`server/tutorial-office.js`). 안내 카드·진행 저장·다시 하기는 HWPX 와 같은 실행기(`web/tutorial.js`)이고, PowerPoint 화면에 잇는 부분은 `web/office-tutorial.js`(단계는 `d.desk` 로 오른쪽 AI 작업 탭을 다룬다), 단계는 `web/tutorial-modules/agency-pptx.js`. 기관 서식과 office 문서가 둘 다 켜진 서버에만 메뉴에 나온다(웹판에는 없음). 시험 `tests/tutorial_agency_pptx.test.mjs`(서버)·`tutorial_agency_pptx_steps.test.mjs`(단계).
@@ -60,7 +61,7 @@ custom의 선택자는 앱 내부 요소를 가리킵니다. 예를 들어 AI �
 
 - **결과보고서 독립 모듈 4종 추가**: 기존 `report-flow`(15단계 전체)는 유지하면서, `report-ai-edit`(AI 문장 수정 1~5), `report-memo-ai`(메모·답글 AI 6~12), `report-toc`(차례 갱신 13~14), `report-export`(한글로 저장 15)를 독립 모듈로 등록해 원하는 묶음만 골라 조합하거나 제거할 수 있습니다.
 - **모듈 경계 자동 정리 및 의존성 검증 확대**: 다른 모듈로 넘어갈 때 앞 모듈이 열어 둔 떠 있는 창(`composer`·`popover`·`reply`·편집기 대화상자)을 자동 정리합니다(`compose.js`). 저장 전 선행 단계 의존성 검증을 `editor-basics`·`ai-review`·`clipboard-transfer`까지 확대했고, 단계 편집기(`tutorial-step-editor.js`)에서 선행 단계를 끄면 후속 단계를 함께 끄고 후속 단계를 켜면 선행 단계를 함께 켜는 연쇄 토글과 묶음별 일괄 토글을 제공합니다.
-- **과도한 길이 안내 및 학습자 선택 실행**: 관리자 구성 편집기에 총 모듈·활성 단계·예상 시간 안내 배너(14단계 초과 시 경고)를 표시합니다. 학습자 메뉴(`tutorial-menu.js`)에서는 다중 모듈 코스의 각 모듈을 체크박스로 골라 시작할 수 있고(`POST /api/tutorial/start`의 선택 `moduleKeys`), 실행 중 상단 진행 배지(`1 / N ▾`)를 눌러 전체 목차 확인 및 **이 모듈 건너뛰기**를 할 수 있습니다.
+- **과도한 길이 안내 및 학습자 선택 실행**: 관리자 구성 편집기에 총 모듈·활성 단계·예상 시간 안내 배너(14단계 초과 시 경고)를 표시합니다. 학습자 메뉴에서 모듈을 고르던 ‘실습 모듈 선택’은 2026-12-30 사용자 지시로 뺐습니다(되살리지 않습니다 — 서버의 `moduleKeys`는 앞 판 화면을 위해 받기만 합니다). 실행 중 상단 진행 배지(`1 / N ▾`)를 눌러 전체 목차 확인 및 **이 모듈 건너뛰기**를 할 수 있습니다.
 
 ## 그림 장면(촬영 영상 대신, 2026-11-12)
 
@@ -74,18 +75,14 @@ custom의 선택자는 앱 내부 요소를 가리킵니다. 예를 들어 AI �
 
 단계를 해제하면 기본 다음 버튼도 남은 단계에 맞춰 바뀝니다. 조판 부호 단계는 사용자가 충분히 살펴본 뒤 다음으로 이동하며, 이동·닫기 때 원래 표시 상태로 복구합니다.
 
-## AI 연결 모듈(2026-11-13)
+## AI 연결 모듈(2026-12-30 다시 씀 — Windows 앱을 혼자 쓰는 기준)
 
-연결 우선순위(앱 전체 같은 결정)대로 단계를 줄였습니다. 단계 수는 예전 21개에서 12개입니다(Gemini 안내 9단계는 뺐고, 절차는 `web/tutorial-gemini.js`에 남겨 두었습니다).
+사용자 지시('지금 상황과 너무 동떨어져 있다, Windows PC 판·혼자 쓰기 기준으로')로 토큰 저장·VS Code 설정 파일·PowerShell 명령·ChatGPT 웹 등록을 모두 뺐습니다. 다시 넣지 않습니다 — 그 길은 사용 설명서 2.1의 접힌 칸에 있습니다.
 
-1. **내 PC의 구독 AI · 기본**(추가 비용 없이 바로 처리): 내 개인 토큰 저장 → VS Code 대화창용 MCP 등록(Codex `config.toml`, Claude Code 작업 폴더의 `.mcp.json`; 실행기만 쓰면 생략 가능) → Codex 실행기 → Claude Code 실행기 → 연결 확인. 실행기는 Windows 앱의 [AI → 실행기 관리…] 또는 명령줄 `npm.cmd run worker -- --provider codex|claude-code`로 켭니다(2026-11-17 `start-codex-agent.bat`·`start-claude-worker.bat`을 지운 뒤 — `web/tutorial-connect.js`). Claude Code 채널 `start-agent.bat`는 대안입니다.
-2. **선택(고급) — ChatGPT 웹 앱**: Plugins → Add custom MCP server → 주소와 OAuth → 대화에서 처리. 실제 계정 화면 `chatgpt-*.png` 두 장을 씁니다.
-3. **선택(유료) — API 키**: 문서함 [내 AI 키]. 일반 예시 그림 `api-*.png`를 씁니다.
-
-- 글은 `web/tutorial-connect.js`(`connectGuide(mcpUrl)`) 하나에 있고, 화면(`web/tutorial-modules/ai-connections.js`)과 한/글 가이드 생성기(`scripts/build-tutorial-connection.mjs` → `tutorial/AI 연결 — 사용자 가이드.hwpx`)가 함께 씁니다.
-- **붙여넣을 내용과 사람에게 하는 말을 나눕니다.** 붙여넣을 내용은 단계의 `blocks`(이름표 `VS Code에 붙여넣을 내용 — …`·`PowerShell에 붙여넣을 내용 — …`)이며 화면에서는 [복사] 상자, 한/글 가이드에서는 `(… 붙여넣을 내용)` 머리말 뒤 바탕글 줄입니다. 화면의 상자에는 지금 서버의 MCP 주소가, 한/글 가이드에는 예시 주소가 들어갑니다. 토큰·키 값은 넣지 않습니다(`HWPX_COWORK_TOKEN` 환경 변수 참조만).
-- 첫 고르기 단계 [내 PC의 구독 AI · 기본]·[ChatGPT 앱 연결 · 선택]·[내 AI 키 · 선택 · 사용료 별도]는 각 묶음의 첫 단계로 갑니다. 연결 확인 단계의 다음 버튼은 완료로 가고, 선택 연결은 [선택 연결도 보기]로 봅니다. PowerShell의 실행기 명령은 옵션이 그대로 전달되도록 `npm.cmd`를 씁니다.
-- 모듈 버전을 2로 올렸습니다. 진행 중이던 예전 연습은 저장된 숫자 위치로 이어집니다.
+1. 단계 여덟: 쓸 AI 고르기 → 실행기 관리 열기 → AI 추가하고 켜기 → 처음 한 번 로그인하기 → 연결 확인하기 → 첫 일 맡기기 → 잘 안 될 때 → 다른 연결 방법. 연결하지 않아도 끝까지 볼 수 있습니다.
+2. 글은 `web/tutorial-connect.js`(`connectGuide()`) 하나에 있고 화면(`web/tutorial-modules/ai-connections.js`)과 연습 문서(`node scripts/build-tutorial-connection.mjs`)가 함께 씁니다. 단추·상태 이름은 앱의 실행기 창(`deploy/desktop/runners.*`)과 같은 글이어야 하고 시험이 견줍니다.
+3. 앱에서는 [실행기 관리 열기]가 진짜 창을 엽니다(`window.hwpxDesktopEnvironment.openRunnerManager`). 브라우저에서는 그 단추 대신 앱에서 열라고 알립니다. '연결 확인하기'는 지금 연결된 AI 이름을 보입니다(`env.connectedAi`). 웹 편집기(Pages)는 두 단계의 글이 다릅니다(`connectGuide({ web: true })`).
+4. 그림은 앱의 실제 실행기 창을 찍은 것입니다(`py -3.11 scripts/build-connect-guide-assets.py`). 창이 바뀌면 다시 찍습니다. 화면 확인 `test-lab/cases/web/ai-connect-walk.py`.
 
 ## 메뉴 번호와 문서 제목
 

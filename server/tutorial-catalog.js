@@ -16,12 +16,12 @@ const DESCRIPTIONS = [
   '문서 열기와 편집, 메모, 저장을 둘러봅니다.',
   '한글과 복사·붙여넣기, 표와 그림 편집을 연습합니다.',
   'AI 요청, 제안 검토와 반영, 메모와 답글을 연습합니다.',
-  '내 PC에서 쓰는 Codex·Claude Code를 연결해 요청을 바로 처리하게 합니다. 구독 요금제 그대로라 추가 비용이 없습니다. ChatGPT 웹(고급)과 API 키(유료)는 필요할 때만 고릅니다.',
+  'ChatGPT·Claude·Google 가운데 구독하는 AI를 앱에 연결합니다. 설정 파일이나 명령어 없이 앱에서 누르기만 하면 됩니다(약 3분).',
   '관리자 앱, 계정과 문서함 관리를 알아봅니다.',
 ];
 
 // 설명서 파일 이름의 '00 '~'04 ' 는 파일 차례일 뿐 튜토리얼 메뉴 번호가 아니다 — 제목에서는 뺀다(메뉴 번호는 /api/tutorial 이 순서대로 매긴다).
-export const CONNECT_TITLE = 'AI 연결 — 내 PC의 Codex·Claude Code';
+export const CONNECT_TITLE = 'AI 연결 — 내가 구독하는 AI 쓰기';
 export function manualCatalog(root) {
   const dir = path.join(root, 'docs', 'manuals');
   let manifest;
@@ -114,6 +114,18 @@ export function agencyPptxCatalog(root, { office = false } = {}) {
   const file = path.join(root, 'server', 'examples', 'tutorial-agency-pptx', 'base.pptx');
   if (!office || !agencySkillOn() || !fs.existsSync(file)) return [];
   return [{ id: 'agency-pptx', kind: 'pptx', title: 'PPT 기관 서식 기능', description: '발표자료 하나를 기관 서식 skill 로 배우고, 그 서식으로 새 발표자료를 만들어 반영하는 흐름을 봅니다.', file, guided: true, source: 'agency-pptx', ownAi: true }];
+}
+
+/**
+ * [hwpx-cowork] 2026-12-30 튜토리얼 「PDF를 한글 문서·PPT로 바꾸기」(사용자 지시). 첫 화면은 연습용 PDF 의 쪽을 그림으로 보여 주는 문서이고, [파일 열기] → PDF 열기 창에서
+ * 고른 형식으로 서버가 PDF_TUTORIAL_FILE 을 실제 변환 엔진으로 바꿔 새 연습 문서를 만든다(server/tutorial.js convert). AI 는 쓰지 않는다.
+ * 두 파일은 scripts/build-tutorial-pdf.py 가 만든다. PDF 변환이 꺼진 서버는 항목을 내지 않는다(메뉴에서 빠진다)
+ */
+export const PDF_TUTORIAL_FILE = path.join('tutorial', '데이터로 읽는 대학과 AI(가상보고서).pdf');
+export function pdfConvertCatalog(root, { hwpx = false } = {}) {
+  const file = path.join(root, 'tutorial', 'PDF 변환 연습.hwpx');
+  if (!hwpx || !fs.existsSync(file) || !fs.existsSync(path.join(root, PDF_TUTORIAL_FILE))) return [];
+  return [{ id: 'pdf-convert', title: 'PDF를 한글 문서·PPT로 바꾸기', description: 'PDF를 열어 고칠 수 있는 한글 문서(HWPX)나 프레젠테이션(PPTX)으로 바꿔 봅니다.', file, guided: true, source: 'pdf-convert', ownAi: true }];
 }
 
 /**

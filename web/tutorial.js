@@ -4,13 +4,14 @@ import { focusIn } from './ui.js';
 import { buildTutorialSteps } from './tutorial-steps.js';
 import { buildComposedTutorialSteps, resolveTutorialPosition } from './tutorial-modules/compose.js';
 import { createTutorialProgress } from './tutorial-progress.js';
-import { api, state, toastError, docWorkEnv } from './util.js';
+import { api, state, toastError, docWorkEnv, workEnv } from './util.js';
 import { tutorialNavigation } from './tutorial-navigation.js';
 import { tutorialDock, clippedRect, fitTutorialCard, tutorialInlineHost } from './tutorial-layout.js';
 import { createAppliedReview, appliedReviewRange } from './tutorial-apply-review.js';
 import { createTutorialMotion, tutorialMotionSpec, typeTutorialInput } from './tutorial-motion.js';
 import { createTutorialTimeline, createTutorialRecoveryWatch, createTutorialRecoveryHistory, tutorialRecoveryPoint, tutorialViewSnapshot, tutorialStoredView, restoreTutorialView } from './tutorial-recovery.js';
 import { tutorialStepKey } from './tutorial-step-id.js';
+import { askPdfOpen } from './pdf-open-choice.js';
 import * as motionThemes from './motion-preference-bridge.js';
 import { observeTutorialInput, createTutorialDrag } from './tutorial-interaction.js';
 
@@ -157,6 +158,23 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   // 휴대폰·태블릿은 마우스 대신 길게 누른 뒤 끌어 고른다(studio 터치 선택)
   const touch = (() => { try { return matchMedia('(pointer: coarse)').matches; } catch { return false; } })();
   const dragHow = touch ? '길게 누른 뒤 끌어' : '마우스로 끌어';
+  /**
+   * 「PDF를 한글 문서·PPT로 바꾸기」: 서버가 연습용 PDF 를 to('hwpx'|'pptx')로 바꾼 새 연습 문서를 열고 안내를 그 문서로 옮긴다.
+   * complete = 지금 문서를 먼저 완료해 문서함에 둔다(다른 형식으로도 바꿔 볼 때). 아니면 PDF 를 보여 주던 첫 문서는 새 문서를 연 뒤 버린다
+   */
+  async function convertPractice(to, { complete = false } = {}) {
+    if (complete && !(await onComplete())) return;
+    let made;
+    try { made = await api(`/api/tutorial/${docId}/convert`, { method: 'POST', body: { to } }); }
+    catch (e) { if (!complete) throw e; toastError(e, '문서는 저장했지만 다른 형식으로 바꾸지 못했습니다: '); return; }   // 안내는 완료하며 이미 닫혔다
+    saveTour({ docId: made.docId, i: 1, ctx: ctx.motionEnabled === false ? { motionEnabled: false } : {} });   // 1 = 소개 다음(소개는 첫 문서에서 봤다)
+    await flushTour(made.docId);
+    location.hash = `#/doc/${made.docId}`;
+    if (complete) return;
+    stop(false); clearTour(docId);
+    state.tutorialReplacedDocId = docId;   // 버린 첫 문서의 탭은 알림 없이 닫는다(app.js documentUnavailable)
+    api(`/api/tutorial/${docId}`, { method: 'DELETE' }).catch(() => { /* 남으면 튜토리얼 메뉴에서 버린다 */ });
+  }
   // 실행기는 모듈 내용을 모르며, 새 세션은 시작 시 저장한 구성을 실행합니다.
   // 이전 세션은 기존 숫자 단계와 평평한 ctx를 그대로 이어갑니다.
   const course = s.info?.tutorialSourceId || s.info?.tutorialId || 'report';
@@ -165,7 +183,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     locate, selectFor, activate, phraseRect, toolbarBtn, toolbarShown, selHas, clipboard, touch, dragHow, besideOrBelow, saveButton,
     advance: () => go(i + 1), isCurrentStep: (title, moduleKey) => !stopped && (STEPS[i]?.originalTitle || STEPS[i]?.title) === title && (moduleKey == null || STEPS[i]?.moduleKey === moduleKey),
     stepIdentity: () => stopped ? null : timeline.ticket(),
-    docEnv: () => docWorkEnv(s), motionReduced, motionThemes,
+    docEnv: () => docWorkEnv(s), connectedAi: () => { try { return workEnv({ agentMe: s.agentMe }).agent; } catch { return ''; } }, motionReduced, motionThemes, convertPractice, askPdfOpen,
   };
   const STEPS = s.info?.tutorialModules
     ? buildComposedTutorialSteps({ sourceId: course, modules: s.info.tutorialModules, title: s.info.tutorialTitle || s.info.title, description: s.info.tutorialDescription }, env)

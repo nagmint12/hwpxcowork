@@ -10,5 +10,7 @@ export function installTutorialRoutes({ app, auth, wrap, tutorial }) {
   app.put('/api/tutorial/:id/progress', auth, wrap(async (req, res) => res.json(await tutorial.saveProgress(req.user, req.params.id, req.body))));
   app.post('/api/tutorial/:id/restore', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await tutorial.restore(req.user, req.params.id, req.body))));
   app.post('/api/tutorial/:id/complete', auth, wrap(async (req, res) => res.json(await tutorial.complete(req.user, req.params.id))));
+  // 2026-12-30 「PDF를 한글 문서·PPT로 바꾸기」: 연습용 PDF 를 고른 형식({ to: 'hwpx' | 'pptx' })으로 바꿔 새 연습 문서를 만든다
+  app.post('/api/tutorial/:id/convert', auth, wrap(async (req, res) => res.status(201).json(await tutorial.convert(req.user, req.params.id, req.body?.to))));
   app.delete('/api/tutorial/:id', auth, wrap(async (req, res) => res.json(await tutorial.discard(req.user, req.params.id))));
 }

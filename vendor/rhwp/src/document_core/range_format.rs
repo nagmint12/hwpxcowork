@@ -448,7 +448,10 @@ impl DocumentCore {
                     } else {
                         para.text.chars().count()
                     };
-                    if from >= to {
+                    // [hwpx-cowork] 2026-12-30 글 없는 문단도 문단 끝까지 고른 범위면 글자 모양을 받는다(한/글 2022 실측 — 그 문단에 이어
+                    // 칠 글의 모양). 범위가 그 문단의 처음에서 끝나면 문단 끝을 고르지 않은 것이다.
+                    let empty_paragraph = para.text.is_empty() && from == 0 && key < (c.end.0, c.end.1);
+                    if from >= to && !empty_paragraph {
                         continue;
                     }
                     if stored_layout && old_spaces.is_none() {

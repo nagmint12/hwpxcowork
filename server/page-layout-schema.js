@@ -140,10 +140,12 @@ export const TableLikeOpSchema = z.object({
   edits: z.array(z.record(z.string(), z.unknown())).min(1).max(2000).optional(),
   rows: z.array(z.array(z.string().max(20000)).min(1).max(60)).min(1).max(1000),
   header_rows: z.number().int().min(0).max(20).optional(),
+  total_row: z.boolean().optional(),   // [hwpx-cowork] 2026-12-30 끝 줄이 합계 줄인지 — 글로 알 수 있는 것과 다를 때만 싣는다(server/mcp2/ops.js totalRowSaid)
   caption: z.string().max(500).optional(),
   // [hwpx-cowork] 2026-12-10 보통 표 op 와 같은 단위 줄·주석·병합(server/mcp2/ops.js 가 table 의 것을 그대로 옮긴다)
   unit: z.string().max(200).optional(), notes: z.union([z.string().max(5000), z.array(z.string().max(2000)).max(50)]).optional(),
   merges: z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).min(1).max(2000).optional(),
+  blanks: z.object({ before: z.array(z.record(z.string(), z.unknown())).max(20).optional(), after: z.array(z.record(z.string(), z.unknown())).max(20).optional() }).strict().optional(),   // [hwpx-cowork] 2026-12-30 개체 관례로 더하는 앞뒤 빈 문단(서버가 싣는다)
   page_break_before: z.boolean().optional(),   // [hwpx-cowork] 2026-12-11 표 문단(단위 줄이 있으면 그 줄)을 새 쪽에서 · 2026-12-21 false = 표 꼴(look)의 새 쪽도 끈다(넣기 op 와 같은 뜻)
 }).strict();
 // 그림 캡션 자리(MCP v3 — 2026-11-27, docs/MCP_REDESIGN_2026-11-16.md §25): 있는 그림의 캡션 자리만(engine/doc.js setFigureCaption). 그림 주소는 read 의 그림 주소 그대로.

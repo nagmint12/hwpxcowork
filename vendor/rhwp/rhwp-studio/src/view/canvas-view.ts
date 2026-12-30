@@ -158,6 +158,8 @@ export class CanvasView {
   private autoRendererReselectionTimer: ReturnType<typeof setTimeout> | null = null;
   private documentLoadPrepared = false;
   private layoutViewportSize = { width: 0, height: 0 };
+  /** [hwpx-cowork] 마지막 배치 때 스크롤 영역의 위끝(화면 y) */
+  private layoutViewportTop = 0;
   private blankPagePlaceholder: HTMLElement | null = null;
   /**
    * [#6902] 문서 교체가 만든 리사이즈 한 번은 스크롤 앵커를 걸지 않는다.
@@ -213,6 +215,7 @@ export class CanvasView {
       }),
       eventBus.on('zoom-raster-ready', generation => this.onZoomRasterReady(generation)),
       eventBus.on('viewport-resize', () => this.onViewportResize()),
+      eventBus.on('viewport-chrome-changed', () => this.viewportManager.syncChromeResize()),
       eventBus.on('zoom-changed', (zoom, anchor) => {
         if (this.applyingPageViewSettingsTransaction) return;
         this.onZoomChanged(
@@ -576,6 +579,7 @@ export class CanvasView {
     // [hwpx-cowork] 쪽 원점을 맞춘 뒤 바깥 자동 여백이 다시 반 픽셀 옮기지 않게 한다.
     this.scrollContent.style.marginLeft = `${centeredPageStripMargin(viewport.width, stripWidth)}px`;
     this.layoutViewportSize = viewport;
+    this.layoutViewportTop = this.viewportManager.getScreenTop();
 
     // 그리드 모드 CSS 클래스 토글
     this.scrollContent.classList.toggle('grid-mode', this.virtualScroll.isGridMode());
@@ -1856,8 +1860,15 @@ export class CanvasView {
     this.suppressResizeScrollAnchor = false;
 
     const previousViewport = this.layoutViewportSize;
+    // [hwpx-cowork] 2026-12-30 창은 그대로인데 위쪽 도구 상자만 펼쳐지거나 접히면(아래끝이 제자리) 읽던 글을 화면의 같은 자리에 둔다.
+    // 가운데 맞춤은 밀린 높이의 절반만 되돌려, 표 칸을 누르고 끄는 사이에 글이 한 줄 밀려 다른 줄이 선택됐다.
+    const chromeShift = this.viewportManager.getScreenTop() - this.layoutViewportTop;
+    const chromeOnly = !suppressAnchor && chromeShift !== 0 && previousViewport.height > 0
+      && !this.virtualScroll.isGridMode()
+      && previousViewport.width === nextViewport.width
+      && Math.abs(previousViewport.height - nextViewport.height - chromeShift) <= 1;
     const canPreserveCenter =
-      !suppressAnchor && previousViewport.width > 0 && previousViewport.height > 0;
+      !suppressAnchor && !chromeOnly && previousViewport.width > 0 && previousViewport.height > 0;
     const scrollLeft = this.viewportManager.getScrollX();
     const scrollTop = this.viewportManager.getScrollY();
     const focusPage = canPreserveCenter
@@ -1875,7 +1886,9 @@ export class CanvasView {
     this.recalcLayout();
     const isGrid = this.virtualScroll.isGridMode();
 
-    if (oldBox) {
+    if (chromeOnly) {
+      this.viewportManager.setScrollTop(scrollTop + chromeShift);
+    } else if (oldBox) {
       const newBox = this.getZoomPageBox(focusPage, nextViewport.width);
       const nextScroll = calculateAnchoredScroll(
         oldBox,

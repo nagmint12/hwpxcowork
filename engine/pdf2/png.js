@@ -167,12 +167,11 @@ async function resvg() {
 /** Resvg 생성자(@resvg/resvg-wasm — 처음 부를 때 WASM 을 읽는다) — ocrrows.js 가 RGBA 를 바로 얻으려고 쓴다(2026-12-21) */
 export const resvgClass = () => resvg();
 /** SVG 글 → PNG(투명 바탕). widthPx = 그릴 폭 */
-export async function svgToPng(svg, widthPx) {
+export async function svgToPng(svg, widthPx, { bmp = false } = {}) {
   const Resvg = await resvg();
   const r = new Resvg(svg, { fitTo: { mode: 'width', value: Math.max(2, Math.round(widthPx)) }, shapeRendering: 2 });
   const img = r.render();
-  const png = Buffer.from(img.asPng());
-  const out = { png, width: img.width, height: img.height };
+  const out = { png: bmp ? null : Buffer.from(img.asPng()), ...(bmp ? { bmp: encodeBmp(img.pixels, img.width, img.height) } : {}), width: img.width, height: img.height };
   img.free(); r.free();
   return out;
 }

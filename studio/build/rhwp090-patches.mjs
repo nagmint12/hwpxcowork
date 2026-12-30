@@ -139,6 +139,7 @@ export function adaptRhwp090Patches(patches) {
   // [hwpx-cowork] 2026-12-23 본문 캐럿은 글자처럼 놓인 표·그림도 한 칸으로 센다(논리 자리). 범위 서식 엔진은 글자 자리로 받으므로
   // 바꿔 넘긴다 — 문서 맨 끝이 표면 모두 선택한 뒤 정렬·스타일이 '본문 서식 범위가 현재 문서와 다릅니다'로 실패했고,
   // 표·그림이 든 문단에서 끝나는 범위는 개체 수만큼 어긋난 자리로 넘어갔다.
+  // 2026-12-30 편집기 원본이 직접 바꾸는 판(src/engine/caret-offset.ts)에는 대지 않는다 — 두 번 바꾸면 거꾸로 어긋난다(patches.mjs patchesForStudio).
   extra('rhwp090-body-range-format-text-offsets', 'src/engine/command.ts',
     '      : wasm.applyBodyRangeFormat(this.start, this.end, this.props, this.focusPage(), paragraph);',
     () => '      : wasm.applyBodyRangeFormat(bodyTextPosition(wasm, this.start), bodyTextPosition(wasm, this.end), this.props, this.focusPage(), paragraph);',

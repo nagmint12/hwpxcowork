@@ -100,6 +100,23 @@ pub(crate) fn text_to_logical_offset(para: &Paragraph, text_offset: usize) -> us
     text_offset + before_count
 }
 
+/// [hwpx-cowork] 2026-12-30 글자 번호 → 그 자리에 붙은 개체들의 **뒤** 논리 자리(그 글자 바로 앞).
+///
+/// 머리말·꼬리말·각주의 캐럿은 글자 번호라 개체의 앞과 뒤를 가리지 못한다. 글을 눌러 온 캐럿이 대부분이므로 개체 뒤로 본다 —
+/// 로고 뒤 제목의 맨 앞에서 친 글이 로고 앞으로 가지 않는다.
+pub(crate) fn text_to_logical_offset_after_objects(para: &Paragraph, text_offset: usize) -> usize {
+    if text_offset < para.text.chars().count() {
+        text_to_logical_offset(para, text_offset + 1) - 1
+    } else {
+        logical_paragraph_length(para)
+    }
+}
+
+/// [hwpx-cowork] 2026-12-30 그 글자 번호 자리에 한 칸으로 세는 개체가 붙어 있는가.
+pub(crate) fn has_inline_object_at(para: &Paragraph, text_offset: usize) -> bool {
+    text_to_logical_offset_after_objects(para, text_offset) != text_to_logical_offset(para, text_offset)
+}
+
 /// 논리적 문단 길이 (텍스트 문자 + 텍스트 흐름에 위치하는 컨트롤 수).
 /// find_control_text_positions에 의해 텍스트 위치가 결정되는 컨트롤만 포함.
 pub(crate) fn logical_paragraph_length(para: &Paragraph) -> usize {
@@ -439,6 +456,10 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
     // 언어별 배열
     if let Some(arr) = json_u16_array(json, "fontIds") {
         mods.font_ids = Some(arr);
+    }
+    // [hwpx-cowork] 2026-12-30 언어 하나만 — 종전에는 캐럿 자리의 일곱 글꼴을 통째로 넘겨 고른 글의 다른 언어 글꼴까지 덮었다.
+    if let (Some(lang), Some(id)) = (json_u16(json, "langFontSlot"), json_u16(json, "langFontId")) {
+        mods.lang_font = Some((lang as usize, id));
     }
     if let Some(arr) = json_u8_array(json, "ratios") {
         mods.ratios = Some(arr);

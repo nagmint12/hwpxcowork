@@ -423,12 +423,12 @@ export class Header {
     return this.addItem('borderFills', 'borderFill', xml);
   }
 
-  /** baseId 테두리에서 왼쪽·오른쪽 선만 다른 borderFill(left·right id)의 것으로 바꾼 항목. 바뀔 것이 없으면 baseId */
-  borderFillSides(baseId, { left = null, right = null } = {}) {
+  /** baseId 테두리에서 준 변의 선만 다른 borderFill(변마다 id)의 것으로 바꾼 항목. 바뀔 것이 없으면 baseId */
+  borderFillSides(baseId, { left = null, right = null, top = null, bottom = null } = {}) {
     const src = this.block('borderFill', baseId);
     if (!src) return String(baseId);
     let xml = src;
-    for (const [s, id] of [['left', left], ['right', right]]) {
+    for (const [s, id] of [['left', left], ['right', right], ['top', top], ['bottom', bottom]]) {
       const re = new RegExp(`<hh:${s}Border\\b[^>]*/>`);
       const from = id != null ? re.exec(this.block('borderFill', id) || '') : null;
       if (from) xml = xml.replace(re, from[0]);

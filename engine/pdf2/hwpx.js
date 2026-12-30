@@ -280,7 +280,7 @@ export function rect(doc, w, h, o = {}) {
   w = Math.max(1, R(w)); h = Math.max(1, R(h));
   const m = o.margin || [0, 0, 0, 0];
   const dt = o.paras ? `<hp:drawText lastWidth="${w}" name="" editable="0">${sublist(o.paras, o.valign || 'TOP', o.direction || 'HORIZONTAL')}<hp:textMargin left="${m[0]}" right="${m[1]}" top="${m[2]}" bottom="${m[3]}"/></hp:drawText>` : '';
-  return head(doc, 'rect', { z: o.z, wrap: o.wrap, extra: ` ratio="${R(o.ratio || 0)}"` }) + comp(w, h) + lineShape(o.line?.color, o.line?.lw, dashStyle(o.line)) + fillXml(o.fill, o.hatch, o.clear) + SHADOW + dt +
+  return head(doc, 'rect', { z: o.z, wrap: o.wrap, extra: ` ratio="${R(o.ratio || 0)}"` }) + comp(w, h) + lineShape(o.line?.color, o.line?.lw, dashStyle(o.line)) + (o.image ? `<hc:fillBrush><hc:imgBrush mode="TOTAL"><hc:img binaryItemIDRef="${o.image}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush></hc:fillBrush>` : fillXml(o.fill, o.hatch, o.clear)) + SHADOW + dt +
     `<hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/>` + sz(w, h) + (o.p || pos()) + om() + '</hp:rect>';
 }
 export function ellipse(doc, w, h, o = {}) {

@@ -8,6 +8,7 @@
 //    op 는 GenOffice 그대로). HWPX 의 /mcp 에는 싣지 않는다(2026-12-01 사용자 결정 — 섞지 않는다). PDF·MD·HTML 은 AI 요청 없음
 //  - 켜기 = config.office.enabled(기본 끔) + GenOffice CLI 번들이 있을 때. 꺼져 있으면 라우트·MCP 가 없는 것처럼 군다
 import path from 'node:path';
+import JSZip from 'jszip';
 import crypto from 'node:crypto';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -132,10 +133,55 @@ const BLANK_BUNDLE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..
 let blankMod = null;
 const blankBuilders = () => (blankMod ||= createRequire(import.meta.url)(BLANK_BUNDLE));
 const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+/** 빈 PPTX 에 문서 속성(제목·만든 때)을 넣는다 — GenOffice 생성기의 파일에는 docProps 가 없다(2026-12-30 클라우드 실험). 만든 이는 비워 둔다(파일이 밖으로 나간다) */
+async function withPptxProps(bytes, title) {
+  const zip = await JSZip.loadAsync(bytes); if (zip.file('docProps/core.xml')) return bytes;
+  const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z'); const types = await zip.file('[Content_Types].xml').async('string'); const rels = await zip.file('_rels/.rels').async('string');
+  zip.file('docProps/core.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${escHtml(title || '')}</dc:title><dcterms:created xsi:type="dcterms:W3CDTF">${at}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${at}</dcterms:modified></cp:coreProperties>`, { createFolders: false });
+  zip.file('[Content_Types].xml', types.replace('</Types>', '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>'));
+  zip.file('_rels/.rels', rels.replace('</Relationships>', '<Relationship Id="rIdCoreProps" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>'));
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+/**
+ * [hwpx-cowork] 2026-12-30 빈 PPTX 에 제목·본문 자리와 기본 레이아웃 다섯(제목 슬라이드·제목 및 내용·구역 머리글·콘텐츠 2개·제목만)을 넣는다 — PowerPoint 새 문서와 같은 자리·크기.
+ * GenOffice 생성기의 파일에는 빈 레이아웃 하나뿐이라 AI 가 제목을 글상자로 넣었고, 그 제목은 PowerPoint 의 개요 보기·화면 읽기에 나오지 않는다. 첫 장과 0번 레이아웃은 그대로 'Blank' 다. 자리마다 좌표를 적는다 — GenOffice 의 레이아웃 읽기(layout.ts parseLayoutPlaceholders)는 좌표가 없는 자리를 버린다.
+ * 개체 이름은 영어로 적는다 — '날짜 개체 틀' 같은 이름이면 기관 서식 학습이 분류 이름('날짜')을 예시에 있는 글자로 보고 가린다(server/pptx-agency.js mask 검사)
+ */
+async function withPptxLayouts(bytes) {
+  const zip = await JSZip.loadAsync(bytes); const M = 'ppt/slideMasters/slideMaster1.xml', RELS = 'ppt/slideMasters/_rels/slideMaster1.xml.rels', TYPES = '[Content_Types].xml'; const read = (f) => zip.file(f)?.async('string');
+  let master = await read(M), rels = await read(RELS), types = await read(TYPES); if (!master || !rels || !types || /<p:ph\b/.test(master) || zip.file('ppt/slideLayouts/slideLayout2.xml') || !master.includes('<p:titleStyle/><p:bodyStyle/>')) return bytes;   // 생성기가 바뀌었으면 그대로
+  const sp = (id, name, ph, box, text, { body = '', style = '' } = {}) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph ${ph}/></p:nvPr></p:nvSpPr><p:spPr>${box ? `<a:xfrm><a:off x="${box[0]}" y="${box[1]}"/><a:ext cx="${box[2]}" cy="${box[3]}"/></a:xfrm>` : ''}${body && box ? '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' : ''}</p:spPr><p:txBody>${body || '<a:bodyPr/>'}${style ? `<a:lstStyle>${style}</a:lstStyle>` : '<a:lstStyle/>'}${text}</p:txBody></p:sp>`;
+  const p = (t, lvl = 0) => `<a:p>${lvl ? `<a:pPr lvl="${lvl}"/>` : ''}<a:r><a:rPr lang="ko-KR"/><a:t>${t}</a:t></a:r></a:p>`; const inset = (anchor) => `<a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:normAutofit/></a:bodyPr>`;
+  const TITLE_TEXT = p('마스터 제목 스타일 편집'), BODY_TEXT = ['마스터 텍스트 스타일 편집', '둘째 수준', '셋째 수준', '넷째 수준', '다섯째 수준'].map((t, i) => p(t, i)).join(''), one = p('마스터 텍스트 스타일 편집');
+  const foot = (from, box) => [['Date Placeholder', 'dt', 838200, 2743200, 'l', '<a:p><a:endParaRPr lang="ko-KR"/></a:p>'], ['Footer Placeholder', 'ftr', 4038600, 4114800, 'ctr', '<a:p><a:endParaRPr lang="ko-KR"/></a:p>'], ['Slide Number Placeholder', 'sldNum', 8610600, 2743200, 'r', '<a:p><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="ko-KR"/><a:t>‹#›</a:t></a:fld><a:endParaRPr lang="ko-KR"/></a:p>']]
+    .map(([name, type, x, cx, algn, text], i) => sp(from + i, name, `type="${type}" sz="${type === 'dt' ? 'half' : 'quarter'}" idx="${box ? i + 2 : i + 10}"`, box ? [x, 6356350, cx, 365125] : null, text, box ? { body: inset('ctr'), style: `<a:lvl1pPr algn="${algn}"><a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"><a:tint val="75000"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr>` } : {})).join('');
+  const TITLE_BOX = [838200, 365125, 10515600, 1325563], BODY_BOX = [838200, 1825625, 10515600, 4351338];
+  const face = (kind) => `<a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+${kind}-lt"/><a:ea typeface="+${kind}-ea"/><a:cs typeface="+${kind}-cs"/>`;
+  const level = (n, size) => `<a:lvl${n}pPr marL="${228600 + (n - 1) * 457200}" indent="-228600" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPts val="${n === 1 ? 1000 : 500}"/></a:spcBef><a:buFont typeface="Arial" panose="020B0604020202020204" pitchFamily="34" charset="0"/><a:buChar char="•"/><a:defRPr sz="${size}" kern="1200">${face('mn')}</a:defRPr></a:lvl${n}pPr>`;
+  const styles = `<p:titleStyle><a:lvl1pPr algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/><a:defRPr sz="4400" kern="1200">${face('mj')}</a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle>${[2800, 2400, 2000, 1800, 1800, 1800, 1800, 1800, 1800].map((s, i) => level(i + 1, s)).join('')}</p:bodyStyle>`;
+  const plain = (size, algn = '') => `<a:lvl1pPr marL="0" indent="0"${algn}><a:buNone/><a:defRPr sz="${size}"/></a:lvl1pPr>`; const head = sp(2, 'Title 1', 'type="title"', TITLE_BOX, TITLE_TEXT);
+  const layouts = [
+    ['Title Slide', 'title', sp(2, 'Title 1', 'type="ctrTitle"', [1524000, 1122363, 9144000, 2387600], TITLE_TEXT, { body: '<a:bodyPr anchor="b"/>', style: '<a:lvl1pPr algn="ctr"><a:defRPr sz="6000"/></a:lvl1pPr>' }) + sp(3, 'Subtitle 2', 'type="subTitle" idx="1"', [1524000, 3602038, 9144000, 1655762], p('클릭하여 마스터 부제목 스타일 편집'), { style: plain(2400, ' algn="ctr"') })],
+    ['Title and Content', 'obj', head + sp(3, 'Content Placeholder 2', 'idx="1"', BODY_BOX, BODY_TEXT)],
+    ['Section Header', 'secHead', sp(2, 'Title 1', 'type="title"', [831850, 1709738, 10515600, 2852737], TITLE_TEXT, { body: '<a:bodyPr anchor="b"/>', style: '<a:lvl1pPr><a:defRPr sz="6000"/></a:lvl1pPr>' }) + sp(3, 'Text Placeholder 2', 'type="body" idx="1"', [831850, 4589463, 10515600, 1500187], one, { style: plain(2400) })],
+    ['Two Content', 'twoObj', head + sp(3, 'Content Placeholder 2', 'sz="half" idx="1"', [838200, 1825625, 5181600, 4351338], BODY_TEXT) + sp(4, 'Content Placeholder 3', 'sz="half" idx="2"', [6172200, 1825625, 5181600, 4351338], BODY_TEXT)],
+    ['Title Only', 'titleOnly', head],
+  ];
+  const layout1 = await read('ppt/slideLayouts/slideLayout1.xml'), rels1 = await read('ppt/slideLayouts/_rels/slideLayout1.xml.rels'); let ids = '';
+  for (const [i, [name, type, shapes]] of layouts.entries()) {
+    const no = i + 2; const made = layout1.replace('type="blank"', `type="${type}" preserve="1"`).replace('<p:cSld name="Blank">', `<p:cSld name="${name}">`).replace('</p:spTree>', () => `${shapes}${foot(20)}</p:spTree>`); if (made.length < layout1.length + shapes.length) return bytes;
+    zip.file(`ppt/slideLayouts/slideLayout${no}.xml`, made); zip.file(`ppt/slideLayouts/_rels/slideLayout${no}.xml.rels`, rels1);
+    rels = rels.replace('</Relationships>', `<Relationship Id="rId${no + 8}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout${no}.xml"/></Relationships>`); ids += `<p:sldLayoutId id="${2147483648 + no}" r:id="rId${no + 8}"/>`;
+    types = types.replace('</Types>', `<Override PartName="/ppt/slideLayouts/slideLayout${no}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/></Types>`);
+  }
+  master = master.replace('</p:spTree>', () => `${sp(2, 'Title Placeholder 1', 'type="title"', TITLE_BOX, TITLE_TEXT, { body: inset('ctr') })}${sp(3, 'Text Placeholder 2', 'type="body" idx="1"', BODY_BOX, BODY_TEXT, { body: inset('t') })}${foot(4, true)}</p:spTree>`)
+    .replace('</p:sldLayoutIdLst>', `${ids}</p:sldLayoutIdLst>`).replace('<p:titleStyle/><p:bodyStyle/>', () => styles);
+  zip.file(M, master); zip.file(RELS, rels); zip.file(TYPES, types); return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
 /** 새로 만들 수 있는 종류 → 빈 파일 바이트(PDF 는 만들지 않는다 — GenOffice PDF 는 열린 PDF 에 메모·서명을 더하는 편집기) */
 export const OFFICE_BLANK = {
   docx: async () => Buffer.from(await blankBuilders().buildBlankDocx({ eastAsiaFont: 'Malgun Gothic', lang: 'en-US', paperSize: 'A4', wordDefaults: true })),
-  pptx: async () => Buffer.from(await blankBuilders().createBlankPptx()),
+  pptx: async (title) => withPptxProps(await withPptxLayouts(Buffer.from(await blankBuilders().createBlankPptx())), title),
   xlsx: async () => Buffer.from(await blankBuilders().blankXlsxBuffer('Sheet1')),
   md: async () => Buffer.from('\n', 'utf8'),
   html: async (title) => Buffer.from(`<!DOCTYPE html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n<title>${escHtml(title)}</title>\n</head>\n<body>\n<p></p>\n</body>\n</html>\n`, 'utf8'),
@@ -609,7 +655,7 @@ export class OfficeService {
         if (!file || !existsSync(file)) throw new ServiceError('NO_FILE', '첨부 파일이 없습니다', 404);
       }
       let env;
-      try { env = await this.store._mcp(kind).call(tool, { ...args, file }); }
+      try { env = await this.store.readFile(kind, tool, args, file); }
       finally { if (tmp) await fsp.rm(tmp, { force: true }).catch(() => {}); }
       // GenOffice 결과의 서버 경로 → 첨부 이름(서버 폴더를 AI 에 보이지 않는다 — office-store _scrub 과 같은 셈)
       const pat = (p) => new RegExp(p.split(/[\\/]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+'), 'gi');

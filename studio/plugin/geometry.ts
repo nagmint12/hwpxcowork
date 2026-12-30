@@ -7,10 +7,16 @@ import type { InputHandler } from '@/engine/input-handler';
 import type { WasmBridge } from '@/core/wasm-bridge';
 import type { SelectionRect, DocumentPosition, HitTestResult, PageInfo } from '@/core/types';
 import type { VirtualScroll } from '@/view/virtual-scroll';
+import { toCaretOffset, toCaretOffsetAfterObjects, toCaretOffsetBeforeObjects, toTextOffset } from '@/engine/caret-offset';
 import type { CurPara } from './align';
 import type { Rect } from './types';
 import { virtualScrollOf } from './internals';
 
+/**
+ * offset 은 **글자 번호**(개체를 세지 않음 — 맞추기·기준 문서와 같은 셈)다. 편집기의 캐럿·선택·누른 자리는 글자처럼 놓인 그림·표·각주를 한 칸으로 세므로
+ * 들어올 때(`fromPosition`)와 나갈 때(`caretPosition`·`rangeRects`)만 바꾼다 — [hwpx-cowork] 2026-12-30: 그대로 써서 아이콘 뒤의 글을 골라
+ * AI에게 맡기면 한 글자 밀린 글이 넘어갔다('2022년…' → '022년… '). 바꾸는 셈은 편집기와 같은 파일(engine/caret-offset.ts)이다.
+ */
 export interface CurPoint extends CurPara { offset: number }
 export interface ContentBox { left: number; top: number; width: number; height: number }
 export const CAPTION_CELL = 65534;
@@ -116,8 +122,20 @@ export class Geometry {
 
   // ───────── 편집기 위치 ─────────
 
+  /** 글자 범위 → 편집기 자리의 범위(엔진의 사각형 함수가 받는 셈). 문단의 처음·끝까지면 거기 붙은 개체도 넣고, 가운데면 그 글자들만 */
+  private caretRange(from: CurPoint, to: CurPoint): [CurPoint, CurPoint] {
+    const w = this.wasm(); if (!w) return [from, to];
+    return [
+      { ...from, offset: from.offset <= 0 ? 0 : toCaretOffsetAfterObjects(w, this.toPosition(from), from.offset) },
+      { ...to, offset: to.offset <= 0 ? 0 : toCaretOffset(w, this.toPosition(to), to.offset) },
+    ];
+  }
+
   /** 범위 사각형(쪽 좌표). 같은 묶음(본문 — 구역을 넘어도 된다, 또는 같은 칸) 안에서만 */
-  rangeRects(a: CurPoint, b: CurPoint): SelectionRect[] {
+  rangeRects(from: CurPoint, to: CurPoint): SelectionRect[] { return this.caretRects(...this.caretRange(from, to)); }
+
+  /** 위와 같되 offset 이 이미 편집기 자리인 범위 */
+  private caretRects(a: CurPoint, b: CurPoint): SelectionRect[] {
     const w = this.wasm(); if (!w) return [];
     try {
       if (!a.cell && !b.cell) {
@@ -128,7 +146,7 @@ export class Geometry {
           const last = w.getParagraphCount(s) - 1;
           if (last < 0) continue;
           out.push(...w.getSelectionRects(s, s === a.sec ? a.para : 0, s === a.sec ? a.offset : 0,
-            s === b.sec ? b.para : last, s === b.sec ? b.offset : w.getParagraphLength(s, last)));
+            s === b.sec ? b.para : last, s === b.sec ? b.offset : toCaretOffset(w, { sectionIndex: s, paragraphIndex: last, charOffset: 0 }, w.getParagraphLength(s, last))));
         }
         return out;
       }
@@ -151,7 +169,7 @@ export class Geometry {
       try {
         const last = a.sec === b.sec ? b.para : w.getParagraphCount(a.sec) - 1;
         for (let step = 1; a.para + step <= last; step = step * 4 + 1) {
-          const rects = w.getSelectionRects(a.sec, a.para, a.offset, a.para + step, 0);
+          const rects = w.getSelectionRects(a.sec, a.para, this.caretRange(a, a)[0].offset, a.para + step, 0);
           if (rects.length) return rects[0];
         }
       } catch { /* 문단 밖 등 — 아래에서 전체로 */ }
@@ -181,7 +199,9 @@ export class Geometry {
   caretRect(p: CurPoint, len: number): { pageIndex: number; x: number; y: number; height: number } | null {
     const o = Math.max(0, Math.min(len, p.offset));
     if (len > 0) {
-      const rs = o < len ? this.rangeRects({ ...p, offset: o }, { ...p, offset: o + 1 }) : this.rangeRects({ ...p, offset: o - 1 }, { ...p, offset: o });
+      // 그 글자만 잰다(앞에 붙은 아이콘은 넣지 않는다)
+      const one = (n: number) => this.caretRects({ ...p, offset: this.caretPosition({ ...p, offset: n }).charOffset }, { ...p, offset: this.caretPosition({ ...p, offset: n + 1 }, 'before').charOffset });
+      const rs = one(o < len ? o : o - 1);
       const r = o < len ? rs[0] : rs[rs.length - 1];
       if (r) return { pageIndex: r.pageIndex, x: o < len ? r.x : r.x + r.width, y: r.y, height: r.height };
     }
@@ -278,7 +298,13 @@ export class Geometry {
     return { page, px, py, hit };
   }
 
-  /** 편집기 자리 → studio DocumentPosition */
+  /** 글자 자리 → 캐럿을 둘 자리. 그 글자 번호에 개체가 붙어 있으면 'after' = 개체 뒤(고른 글의 처음·글을 칠 자리), 'before' = 개체 앞(고른 글의 끝) */
+  caretPosition(p: CurPoint, side: 'after' | 'before' = 'after'): DocumentPosition {
+    const pos = this.toPosition(p); const w = this.wasm(); if (!w) return pos;
+    return { ...pos, charOffset: side === 'after' ? toCaretOffsetAfterObjects(w, pos, p.offset) : toCaretOffsetBeforeObjects(w, pos, p.offset) };
+  }
+
+  /** 문단·칸 번호만 옮긴 DocumentPosition — charOffset 은 준 값 그대로다(캐럿을 둘 때는 `caretPosition`) */
   toPosition(p: CurPoint): DocumentPosition {
     if (!p.cell) return { sectionIndex: p.sec, paragraphIndex: p.para, charOffset: p.offset };
     const pos: DocumentPosition = {
@@ -292,9 +318,11 @@ export class Geometry {
   /** studio DocumentPosition(커서·선택·hitTest) → 편집기 자리. 칸 안의 표(2단 이상)는 바깥 칸으로 근사(approx) */
   fromPosition(pos: DocumentPosition | HitTestResult | null | undefined): (CurPoint & { approx?: boolean }) | null {
     if (!pos || typeof pos.sectionIndex !== 'number') return null;
+    const w = this.wasm(); const caret = pos.charOffset ?? 0;
+    const offset = w ? toTextOffset(w, pos as DocumentPosition, caret) : caret;
     if (pos.parentParaIndex === undefined || pos.parentParaIndex === null) {
       if (typeof pos.paragraphIndex !== 'number' || pos.paragraphIndex >= 0xffffff00) return null;
-      return { sec: pos.sectionIndex, para: pos.paragraphIndex, offset: pos.charOffset ?? 0 };
+      return { sec: pos.sectionIndex, para: pos.paragraphIndex, offset };
     }
     const path = pos.cellPath;
     if (path && path.length > 1) {
@@ -304,7 +332,7 @@ export class Geometry {
     const ci = pos.controlIndex ?? path?.[0]?.controlIndex; const cell = pos.cellIndex ?? path?.[0]?.cellIndex; const cpara = pos.cellParaIndex ?? path?.[0]?.cellParaIndex;
     if (ci == null || cell == null || cpara == null) return null;
     const kind = pos.isTextBox ? 'shape' : cell === CAPTION_CELL ? 'caption' : 'cell';
-    return { sec: pos.sectionIndex, para: pos.parentParaIndex, offset: pos.charOffset ?? 0, cell: { ci, cell, cpara, kind } };
+    return { sec: pos.sectionIndex, para: pos.parentParaIndex, offset, cell: { ci, cell, cpara, kind } };
   }
 }
 

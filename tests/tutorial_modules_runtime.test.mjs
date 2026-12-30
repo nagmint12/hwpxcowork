@@ -97,17 +97,11 @@ test('보고서 선택 결과와 복구 위치는 안내나 다른 모듈을 끼
   }
 });
 
-test('제목 기반 분기와 완료 이동은 같은 모듈에 한정되고 다음 모듈을 건너뛰지 않는다', () => {
-  const env = environment();
+test('같은 안내를 두 번 넣어도 모듈마다 따로 돌고 사이의 안내를 건너뛰지 않는다', () => {
   const modules = [ref('ai-connections', 'a'), ref('guide', 'between', { title: '다음 실습 준비', text: '이 안내가 생략되면 안 됩니다.' }), ref('ai-connections', 'b')];
-  const steps = compose('ai-connect', modules, env);
-  env.ctx.modules.b.connectionChoice = 'api';
-  const choice = steps.find(step => step.moduleKey === 'b' && step.title === '어떤 AI를 연결할까요');
-  const target = choice.action.run();
-  assert.equal(steps[target].moduleKey, 'b');
-  assert.equal(steps[target].title, '내 AI 키 — 사용료 별도');
-  const webEnd = steps.find(step => step.moduleKey === 'a' && step.title === '연결 확인과 사용');
-  assert.equal(steps[webEnd.nextIndex].moduleKey, 'between');
+  const steps = compose('ai-connect', modules, environment());
+  const last = steps.findLastIndex(step => step.moduleKey === 'a'); assert.equal(steps[last].originalTitle, '다른 연결 방법'); assert.equal(steps[last].nextIndex, undefined);
+  assert.equal(steps[last + 1].moduleKey, 'between'); assert.equal(steps[last + 2].moduleKey, 'b'); assert.equal(steps[last + 2].originalTitle, '쓸 AI 고르기');
 });
 
 test('편집 명령은 복사 모듈 없이 시작할 수 있고 휴대폰에서는 복사 대신 붙여넣기 그림 장면을 볼 수 있다', () => {

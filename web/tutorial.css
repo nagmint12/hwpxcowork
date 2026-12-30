@@ -199,14 +199,6 @@ button.tour-count:hover:not(:disabled) { background: var(--surface-muted, #f1f4f
 .tutorial-card p { line-height: 1.6; margin: 0 0 10px; }
 .tutorial-card > button { margin-top: auto; align-self: flex-start; }
 .tutorial-number { display: inline-flex; justify-content: center; align-items: center; width: 28px; height: 28px; margin-right: 8px; border-radius: 50%; background: var(--surface-muted, #f1f5f9); color: var(--muted, #475569); font-size: 12pt; flex-shrink: 0; }
-/* 학습자용 모듈 선택 목록(다중 모듈 코스에서 원하는 모듈만 골라 가볍게 시작) */
-.tutorial-module-picker { margin: 4px 0 12px; padding: 10px 12px; border-radius: 9px; background: var(--surface-muted, #f8fafd); border: 1px solid #e2e8f3; }
-.tutorial-module-picker-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-bottom: 6px; font-size: 9.75pt; color: var(--muted, #475467); }
-.tutorial-module-picker-head button { font-size: 9pt; padding: 2px 7px; min-height: 26px; }
-.tutorial-module-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.tutorial-module-checks label { display: flex; align-items: center; gap: 7px; font-size: 9.75pt; color: var(--text, #1e293b); cursor: pointer; line-height: 1.4; }
-.tutorial-module-checks input { width: auto; margin: 0; }
-.tutorial-module-checks label.unchecked { color: #94a3b8; text-decoration: line-through; }
 
 .tour-example { margin: 12px 0; border: 1px solid #d6dfeb; border-radius: 8px; background: var(--surface-muted, #f8fafc); overflow: hidden; }
 .tour-example svg { display: block; width: 100%; height: auto; }

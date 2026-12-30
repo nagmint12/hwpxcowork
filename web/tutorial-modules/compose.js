@@ -12,6 +12,7 @@ import { buildAiPlace, buildHangulExport, buildOwnAi } from './ai-work.js';
 import { buildExampleDoc } from './example-doc.js';
 import { buildAgencySkill } from './agency-skill.js';
 import { buildAgencyPptx } from './agency-pptx.js';
+import { buildPdfConvert } from './pdf-convert.js';
 import { stepHelpers } from './common.js';
 import { buildCustomAction } from './custom-actions.js';
 import { normalizeTutorialActionParams } from '../tutorial-action-definition.js';
@@ -25,7 +26,7 @@ const reportSlices = {
   'report-export': [15],
 };
 const builders = { 'motion-themes': buildMotionThemes, 'report-flow': buildReportFlow, 'editor-basics': buildEditorBasics, 'ai-review': buildAiReview, 'ai-connections': buildAiConnections,
-  'ai-place': buildAiPlace, 'hangul-export': buildHangulExport, 'own-ai': buildOwnAi, 'example-doc': buildExampleDoc, 'agency-skill': buildAgencySkill, 'agency-pptx': buildAgencyPptx };
+  'ai-place': buildAiPlace, 'hangul-export': buildHangulExport, 'own-ai': buildOwnAi, 'example-doc': buildExampleDoc, 'agency-skill': buildAgencySkill, 'agency-pptx': buildAgencyPptx, 'pdf-convert': buildPdfConvert };
 const contentIndexes = steps => steps.map((_, i) => i).slice(1, -1);
 const displayTitle = title => String(title).replace(/^\d+\.\s*/, '');
 export const stepToken = title => { let hash = 2166136261; for (const ch of String(title)) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619); return (hash >>> 0).toString(36); };
@@ -116,6 +117,9 @@ function applyModuleDependenciesAndGroups(moduleId, descriptions) {
         : /선택하기|복사하기/.test(d.title) ? '복사 실습' : '붙여넣기 흐름';
     }
     link('선택한 내용을 실제로 복사하기', '복사할 내용을 직접 선택하기');
+  } else if (moduleId === 'pdf-convert') {
+    for (const d of descriptions) d.group = /발표자료|슬라이드|PowerPoint|한글 문서로도/.test(d.title) ? '바뀐 PPTX' : /한글|바뀐 글|표의|PPTX로도/.test(d.title) ? '바뀐 한글 문서' : 'PDF 바꾸기';
+    link('바꿀 형식 고르기', 'PDF 파일 열기');
   } else if (moduleId === 'editing-commands') {
     for (const d of descriptions) {
       d.group = /도구 막대/.test(d.title) ? '도구 준비'
@@ -143,7 +147,7 @@ export function describeTutorialModule(moduleId) {
       dynamicText: typeof step.text === 'function', actionKind, actionLabel: step.action?.label || (typeof step.press === 'string' ? step.press : '') || step.next || '', nextLabel: step.next || '',
       target: report?.[1] || (step.scene ? '안내창 안의 그림 장면' : step.media ? '실제 한글 촬영 영상의 재생 버튼' : step.center ? '안내창' : step.click ? '강조된 버튼' : step.ring ? '강조된 문서 영역 또는 입력 칸' : '현재 문서와 작업 상태'),
       completion: report?.[2] || (step.scene ? '그림 장면을 보고 다음 버튼으로 이동합니다. 끝까지 보지 않아도 됩니다.' : step.media ? '원할 때 영상을 재생하고 다음 버튼으로 이동합니다. 영상 시청은 필수가 아닙니다.' : step.until ? '현재 문서·요청 상태의 조건을 만족하면 이동합니다. 관련 준비 단계를 함께 배치하세요.' : step.click ? '대상을 직접 클릭하면 이동합니다.' : '다음 버튼을 누르면 이동합니다.'),
-      handlerId: `${moduleId}:${stepId}`, dependsOn: [], ...(report?.[4] ? { group: report[4] } : {}), ...(step.title === '편집 도구 막대 켜기' ? { conditional: 'touch' } : {}) };
+      handlerId: `${moduleId}:${stepId}`, dependsOn: [], ...(report?.[4] ? { group: report[4] } : {}), ...(step.title === '편집 도구 막대 켜기' ? { conditional: 'touch' } : {}), ...(step.stage ? { conditional: 'stage' } : {}) };
   });
   applyModuleDependenciesAndGroups(moduleId, descriptions);
   return { ...descriptor, steps: descriptions };
@@ -210,7 +214,8 @@ export function buildComposedTutorialSteps(course, env) {
     if (descriptor.sourceId && descriptor.sourceId !== course.sourceId) throw new Error('연습 문서와 튜토리얼 모듈이 맞지 않습니다.');
     const context = Object.hasOwn(contexts, entry.key) ? contexts[entry.key] : (contexts[entry.key] = {});
     const group = { entry, descriptor, selected: [], activeMotion: entry.motion !== false, cache: new Map() };
-    const scopedEnv = { ...env, ctx: context, moduleKey: entry.key, isCurrentStep: title => env.isCurrentStep?.(title, entry.key), motionReduced: () => !group.activeMotion || !!env.motionReduced?.() };
+    const scopedEnv = { ...env, ctx: context, moduleKey: entry.key, stage: entry.stage || null,   // stage = 이 문서에서 보일 부분(pdf-convert — server/tutorial.js convert)
+      isCurrentStep: title => env.isCurrentStep?.(title, entry.key), motionReduced: () => !group.activeMotion || !!env.motionReduced?.() };
     const localFor = moduleId => {
       if (!group.cache.has(moduleId)) group.cache.set(moduleId, buildTutorialModule(moduleId, scopedEnv));
       return group.cache.get(moduleId);
@@ -228,7 +233,8 @@ export function buildComposedTutorialSteps(course, env) {
         }
         const [moduleId, stepId] = ref.kind === 'custom' ? handlerParts(ref.params.handlerId) : [entry.moduleId, ref.stepId];
         const source = localFor(moduleId); const index = source.indexes.find(index => identityFor(source.steps[index]) === stepId);
-        if (index == null && descriptorFor(moduleId, stepId)?.conditional === 'touch' && !env.touch) continue;
+        const conditional = index == null ? descriptorFor(moduleId, stepId)?.conditional : null;
+        if ((conditional === 'touch' && !env.touch) || conditional === 'stage') continue;   // 이 화면·이 문서에는 없는 단계
         if (index == null) throw new Error(`실행할 튜토리얼 단계를 찾을 수 없습니다: ${stepId}`);
         group.selected.push({ ref, original: source.steps[index], source, index, moduleId });
       }

@@ -10,7 +10,7 @@
 // 실시간 문서에 내게 남은 승인 방식 때 수정본(진행 중 변경 요청)이 있으면 편집기 위 띠 '남은 내 수정본 · 변경 요청 #n · n문단' [반영] [닫기].
 import { createApp, ref, reactive, computed, provide, inject, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from '/vendor/vue.esm-browser.prod.js';
 import { createDepartureSaves } from './departure-saves.js';
-import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText, SESSION_EXPIRES_KEY, isSessionToken, isBrowserSessionEnabled, formatSessionDuration, parseSessionExpiresAt, saveBrowserSession, clearBrowserSession, exchangeBrowserSession, setAuthExpiredHandler, uploadFile } from './util.js';
+import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText, SESSION_EXPIRES_KEY, isSessionToken, isBrowserSessionEnabled, formatSessionDuration, parseSessionExpiresAt, saveBrowserSession, clearBrowserSession, exchangeBrowserSession, setAuthExpiredHandler, uploadFile, fileStamp } from './util.js';
 import { quickPrompt } from './menumodel.js';
 import { AgencyMacroMenu, AGENCY_ASSIGNED_EVENT, announceAgencyAssigned, macroBusy, runSkillMacro, usable as agencyUsable, addAgencyStyles, addAgencyPages, assignedMessage, orderAgencyStylesFor, documentSkill } from './agency-macro-menu.js';
 import { selectedMacroObject } from './agency-macro-editor.js';
@@ -23,6 +23,7 @@ import { FormatBundleStrip, STANDARD } from './format-bundle.js';   // [hwpx-cow
 // [genoffice] DOCX·PPTX·PDF 문서(GenOffice 엔진, 2026-11-30) — 서버 /api/office/config 가 켜졌을 때만 목록·올리기·탭에 끼어든다
 import { isOfficeId, mergeOfficeDocs, isOfficeFile, uploadOffice, officeAccept, GenofficeViewAsync, officeOpenAccept, officeOpenable, uploadOfficeBytes, docApiBase, officeNow, createOfficeDoc, officeSummary, uploadKindsText } from './genoffice-lib.js';
 import { pdfConvertOn, isPdfName, pdfAccept, askPdfOpen, uploadPdfAsHwpx, uploadPdfAsPptx } from './pdf-open-choice.js';   // [hwpx-cowork] 2026-12-08 PDF → 한글 문서로 바꿔 열기(서버 features.pdfConvert)
+import { downloadPlan, downloadDocs } from './library-download.js';   // 문서함에서 바로 받기(여러 개는 ZIP)
 import { fileIcon, docKind, NEW_DOC_KINDS } from './file-icons.js';   // 문서함 줄 맨 왼쪽 종류 아이콘·새 문서 종류(2026-12-01)
 import { isMobileDevice } from './mobile-settings.js';
 import { mountEditor } from './editor.js';
@@ -52,7 +53,7 @@ import { DriveTab } from './drive.js';
 import { SideSplitter, useSideWidth } from './side-splitter.js';
 import { ICON } from './icons.js';
 import { LocalFoldersDialog, ReviewServersDialog, ReviewDialog, localTip, localLabel } from './local.js';
-import { LibraryTree, AccessDialog, MoveDialog, moveItem, itemTargets, NameDialog, NewDocDialog, PUBLIC_ROOT, parseLocKey, locKey, locExists, foldersAt, docsAt, crumbs, permsAt, docLoc, docBadge, SORTS, DEFAULT_SORT, sortOk, sortDocs, sortFolders, nextSort } from './library.js';
+import { LibraryTree, AccessDialog, MoveDialog, moveItem, itemTargets, NameDialog, NewDocDialog, PUBLIC_ROOT, parseLocKey, locKey, locExists, foldersAt, docsAt, crumbs, permsAt, docLoc, docBadge, SORTS, DEFAULT_SORT, sortOk, sortDocs, sortFolders, folderTimes, nextSort } from './library.js';
 import { createTabs, docOf, routeOf, tabId, panelId, overlayId, officeFileName, officeFileBytes, uploadHeaders, officeTabNames, hwpAllowed } from './office-tabs.js';
 
 /**
@@ -237,7 +238,7 @@ const DocList = {
         <div class="lib-head">
           <nav class="lib-crumbs" aria-label="위치"><template v-for="(c, i) in crumbList" :key="i"><span v-if="i" class="muted">›</span><a href="#/" :class="{ cur: i === crumbList.length - 1, 'drop-on': dropKey === 'c:' + i }" :data-crumb="i" @click.prevent="go(c.loc)" @dragover="dragOver($event, 'c:' + i, c.loc)" @dragleave="dragLeave('c:' + i)" @drop="dropOn($event, c.loc)">{{ c.label }}</a></template></nav>
           <span class="spacer"></span>
-          <select class="lib-sort" v-model="sort" aria-label="정렬" title="문서 정렬(폴더는 늘 위에 이름순)" data-testid="lib-sort"><option v-for="o in SORTS" :key="o.key" :value="o.key">{{ o.label }}</option></select>
+          <select class="lib-sort" v-model="sort" aria-label="정렬" title="정렬(폴더는 늘 문서 위)" data-testid="lib-sort"><option v-for="o in SORTS" :key="o.key" :value="o.key">{{ o.label }}</option></select>
           <input class="lib-find" type="search" v-model="query" placeholder="문서 찾기" aria-label="문서 찾기" data-testid="lib-find"/>
         </div>
         <div class="row lib-tools">
@@ -254,18 +255,19 @@ const DocList = {
         </div>
         <div class="lib-selbar" v-if="pickedItems.length" role="toolbar" aria-label="고른 항목" data-testid="lib-selbar">
           <b class="lib-selcount" data-testid="lib-selcount">{{ pickedItems.length }}개 선택</b>
+          <button class="small" data-testid="lib-sel-download" :disabled="!!downloading" title="고른 항목을 내려받습니다(여러 개·폴더는 ZIP 하나로)" @click="downloadItems(pickedItems)"><span v-if="downloading" class="spin dark"></span><span v-else class="ic" v-html="ICON.download"></span><span class="toolbar-label">{{ downloading ? '받는 중 ' + downloading : '다운로드' }}</span></button>
           <button class="small" data-testid="lib-sel-move" :disabled="!movableItems.length" :title="movableItems.length ? '고른 항목을 다른 폴더로 옮깁니다' + skipTip(movableItems) : '옮길 권한이 있는 항목이 없습니다'" @click="movePicked"><span class="ic" v-html="ICON.move"></span><span class="toolbar-label">옮기기</span></button>
-          <button class="small danger-text" data-testid="lib-sel-delete" :disabled="!deletableItems.length || !!deleting" :title="deletableItems.length ? '고른 항목을 지웁니다(Delete 키)' + skipTip(deletableItems) : '지울 권한이 있는 항목이 없습니다'" @click="removePicked"><span v-if="deleting" class="spin"></span><span v-else class="ic" v-html="ICON.trash"></span><span class="toolbar-label">{{ deleting ? '지우는 중 ' + deleting : '삭제' }}</span></button>
-          <button class="small" data-testid="lib-sel-clear" title="고르기 풀기(Esc)" @click="clearPicked"><span class="ic" v-html="ICON.x"></span><span class="toolbar-label">선택 해제</span></button>
+          <button class="small danger-text" data-testid="lib-sel-delete" :disabled="!deletableItems.length || !!deleting" :title="deletableItems.length ? '고른 항목을 지웁니다(Delete 키)' + skipTip(deletableItems) : '지울 권한이 있는 항목이 없습니다'" @click="removePicked"><span v-if="deleting" class="spin"></span><span v-else class="ic" style="margin-left:-1px" v-html="ICON.trash"></span><span class="toolbar-label">{{ deleting ? '지우는 중 ' + deleting : '삭제' }}</span></button>
+          <button class="small" data-testid="lib-sel-clear" title="고르기 풀기(Esc)" @click="clearPicked"><span class="ic" style="margin-left:-2px" v-html="ICON.x"></span><span class="toolbar-label">선택 해제</span></button>
         </div>
-        <div class="lib-table-wrap" :class="{ 'file-drop': fileDrop }" data-testid="lib-table-wrap" @keydown="onListKey" @contextmenu="onWrapMenu" @dragover="wrapDragOver" @dragleave="wrapDragLeave" @drop="wrapDrop"><div class="lib-drop-note" v-if="fileDrop" aria-hidden="true">여기에 놓으면 이 자리에 올립니다</div><table class="libtable"><thead><tr><th class="lib-check"><input type="checkbox" data-testid="lib-pick-all" :checked="allPicked" :indeterminate.prop="somePicked" :disabled="!rowKeys.length" aria-label="모두 고르기" title="모두 고르기(Ctrl+A)" @change="pickAll($event.target.checked)"></th><th class="sortable" :aria-sort="ariaSort('name')" title="이름순으로 정렬(다시 누르면 반대로)" data-sort="name" @click="sortBy('name')">문서<span class="sort-ic" v-if="sortField === 'name'">{{ sortArrow }}</span></th><th class="th-ver">버전</th><th class="doc-props" title="제안(대기/적용)"><span class="th-full">제안(대기/적용)</span><span class="th-short" aria-hidden="true">제안</span></th><th class="doc-reqs" title="AI 작업 대기"><span class="th-full">AI 작업 대기</span><span class="th-short" aria-hidden="true">✦ 대기</span></th><th class="sortable" :aria-sort="ariaSort('updated')" title="마지막 수정순으로 정렬(다시 누르면 반대로)" data-sort="updated" @click="sortBy('updated')"><span class="th-full">마지막 수정</span><span class="th-short" aria-hidden="true">수정</span><span class="sort-ic" v-if="sortField === 'updated'">{{ sortArrow }}</span></th><th></th></tr></thead>
+        <div class="lib-table-wrap" :class="{ 'file-drop': fileDrop }" data-testid="lib-table-wrap" @keydown="onListKey" @contextmenu="onWrapMenu" @dragover="wrapDragOver" @dragleave="wrapDragLeave" @drop="wrapDrop"><div class="lib-drop-note" v-if="fileDrop" aria-hidden="true">여기에 놓으면 이 자리에 올립니다</div><table class="libtable"><thead><tr><th class="lib-check"><input type="checkbox" data-testid="lib-pick-all" :checked="allPicked" :indeterminate.prop="somePicked" :disabled="!rowKeys.length" aria-label="모두 고르기" title="모두 고르기(Ctrl+A)" @change="pickAll($event.target.checked)"></th><th class="sortable" :aria-sort="ariaSort('name')" title="이름순으로 정렬(다시 누르면 반대로)" data-sort="name" @click="sortBy('name')">문서<span class="sort-ic" v-if="sortField === 'name'">{{ sortArrow }}</span></th><th class="sortable" :aria-sort="ariaSort('updated')" title="마지막 수정순으로 정렬(다시 누르면 반대로)" data-sort="updated" @click="sortBy('updated')"><span class="th-full">마지막 수정</span><span class="th-short" aria-hidden="true">수정</span><span class="sort-ic" v-if="sortField === 'updated'">{{ sortArrow }}</span></th><th class="doc-props" title="제안(대기/적용)"><span class="th-full">제안(대기/적용)</span><span class="th-short" aria-hidden="true">제안</span></th><th class="doc-reqs" title="AI 작업 대기"><span class="th-full">AI 작업 대기</span><span class="th-short" aria-hidden="true">✦ 대기</span></th><th></th></tr></thead>
         <tbody>
           <tr class="folder" v-for="f in subfolders" :key="f.id" :data-folder="f.id" :data-key="'f:' + f.id" tabindex="0" :class="{ picked: isPicked('f:' + f.id), 'drop-on': dropKey === 'f:' + f.id }" :aria-selected="isPicked('f:' + f.id)" :draggable="canMove(folderItem(f))" title="눌러서 폴더 열기 · Ctrl·Shift+클릭으로 고르기"
             @click="rowClick($event, 'f:' + f.id, () => go(folderLoc(f)))" @contextmenu="onRowMenu($event, 'f:' + f.id)" @keydown.enter.self.prevent="go(folderLoc(f))" @dragstart="dragStart($event, 'f:' + f.id)" @dragend="dragEnd" @dragover="dragOver($event, 'f:' + f.id, folderLoc(f))" @dragleave="dragLeave('f:' + f.id)" @drop="dropOn($event, folderLoc(f))">
             <td class="lib-check" @click.stop><input type="checkbox" :checked="isPicked('f:' + f.id)" :aria-label="f.name + ' 고르기'" @click="checkClick($event, 'f:' + f.id)"></td>
-            <td class="lib-name" :class="{ 'has-ftype': officeNow.kinds }" colspan="4"><span class="ic lib-fic" v-html="ICON.folder"></span><b>{{ f.name }}</b><span class="lib-badge pc" v-if="f.local && f.local.root" :title="linkTip(f)"><span class="ic" v-html="ICON.pc"></span>PC</span><span class="muted" v-if="f.inherit === false" title="이 폴더는 권한을 직접 정했습니다"> · <span class="ic" v-html="ICON.people"></span></span></td>
+            <td class="lib-name" :class="{ 'has-ftype': officeNow.kinds }"><span class="ic lib-fic" v-html="ICON.folder"></span><b>{{ f.name }}</b><span class="lib-badge pc" v-if="f.local && f.local.root" :title="linkTip(f)"><span class="ic" v-html="ICON.pc"></span>PC</span><span class="muted" v-if="f.inherit === false" title="이 폴더는 권한을 직접 정했습니다"> · <span class="ic" v-html="ICON.people"></span></span></td>
             <!-- 2026-12-15 사용자 지적: '마지막 수정' 칸에 폴더를 만든 사람 이름이 보이던 것 — 폴더 안(하위 폴더까지) 문서의 가장 나중 수정 시각, 만든 사람은 말풍선으로 -->
-            <td class="doc-updated folder-updated" :title="folderTip(f)"><template v-if="folderUpdated.get(f.id)"><span class="th-full">{{ fmt(folderUpdated.get(f.id)) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(folderUpdated.get(f.id)) }}</span></template></td>
+            <td class="doc-updated folder-updated" :title="folderTip(f)"><template v-if="folderUpdated.get(f.id)"><span class="th-full">{{ fmt(folderUpdated.get(f.id)) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(folderUpdated.get(f.id)) }}</span></template></td><td class="doc-props" colspan="2"></td>
             <td class="lib-acts" @click.stop>
               <button class="icon" v-if="f.perms.includes('manage')" title="이름 바꾸기" aria-label="이름 바꾸기" @click="dlg = { type: 'name', mode: 'rename', folder: f }" v-html="ICON.edit"></button>
               <button class="icon" v-if="f.perms.includes('manage') && !(f.local && f.local.root)" title="옮기기" aria-label="옮기기" @click="dlg = { type: 'move', item: { kind: 'folder', id: f.id, name: f.name, loc: parentOf(f), folder: f, localOnly: !!f.local } }" v-html="ICON.move"></button>
@@ -276,7 +278,7 @@ const DocList = {
             <td class="lib-check" @click.stop><input type="checkbox" :checked="isPicked('d:' + d.id)" :aria-label="d.title + ' 고르기'" @click="checkClick($event, 'd:' + d.id)"></td>
             <td class="lib-name" :class="{ 'has-ftype': officeNow.kinds }"><span class="lib-ftype" v-if="officeNow.kinds" aria-hidden="true" v-html="fileIcon(docKind(d))"></span><div class="lib-doc-main"><a class="doc-link" :href="'#/doc/' + d.id" data-testid="doc-open-title" title="문서 열기" @click.stop="openLink($event, d)"><b>{{ d.title }}</b></a><span class="lib-badge" v-if="badge(d)" :title="badge(d).title"><span class="ic" v-html="ICON[badge(d).icon]"></span>{{ badge(d).text }}</span><span class="lib-badge pc" v-if="d.local" :class="'st-' + d.local.state" :title="localTip(d.local)" data-testid="doc-pc"><span class="ic" v-html="ICON.pc"></span>{{ localLabel(d.local) }}</span><span class="lib-badge rv" v-if="d.review" :title="reviewTip(d)" data-testid="doc-review"><span class="ic" v-html="ICON.send"></span>{{ d.review.server }}</span>
               <div class="muted">{{ d.fileName }} · {{ d.createdBy }}<template v-if="sortField === 'created' && d.createdAt"> · {{ fmt(d.createdAt) }} 올림</template><template v-if="query.trim()"> · {{ placeOf(d) }}</template></div></div></td>
-            <td class="doc-ver" :title="verTip(d)">{{ verText(d) }}</td><td class="doc-props">{{ d.proposals.pending }} / {{ d.proposals.applied }}</td><td class="doc-reqs">{{ d.requests }}</td><td class="doc-updated" :title="'마지막 수정 ' + fmt(d.updatedAt)"><span class="th-full">{{ fmt(d.updatedAt) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(d.updatedAt) }}</span></td>
+            <td class="doc-updated" :title="'마지막 수정 ' + fmt(d.updatedAt)"><span class="th-full">{{ fmt(d.updatedAt) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(d.updatedAt) }}</span></td><td class="doc-props">{{ d.proposals.pending }} / {{ d.proposals.applied }}</td><td class="doc-reqs">{{ d.requests }}</td>
             <td class="lib-acts" @click.stop>
               <!-- 열기는 문서 그림, 이름 바꾸기는 연필(폴더 줄과 같은 그림) — 2026-11-17: 둘 다 연필이라 구분되지 않았다 -->
               <button class="icon" title="문서 열기" aria-label="문서 열기" @click="open(d)" v-html="ICON.file"></button>
@@ -285,7 +287,7 @@ const DocList = {
               <button class="icon" v-if="has(d, 'manage')" title="옮기기" aria-label="옮기기" @click="dlg = { type: 'move', item: { kind: 'doc', id: d.id, name: d.title, loc: locOfDoc(d), localOnly: !!d.local, single: !!(d.local && d.local.single) } }" v-html="ICON.move"></button>
               <button class="icon" v-if="has(d, 'manage')" title="권한" aria-label="권한" @click="dlg = { type: 'access', target: docTarget(d) }" v-html="ICON.people"></button>
               <button class="icon" v-if="has(d, 'delete')" title="삭제" aria-label="삭제" @click="remove(d)" v-html="ICON.trash"></button></td></tr>
-          <tr class="lib-empty" v-if="!subfolders.length && !shownDocs.length"><td colspan="7" class="muted">{{ query.trim() ? '찾는 문서가 없습니다' : loaded ? (can('write') ? (officeNow.kinds && officeNow.enabled ? '파일을 올리거나 새 문서를 만들어 보세요.' : 'HWPX를 올리거나 새 문서를 만들어 보세요.') : '문서가 없습니다') : '읽는 중…' }}</td></tr></tbody></table></div>
+          <tr class="lib-empty" v-if="!subfolders.length && !shownDocs.length"><td colspan="6" class="muted">{{ query.trim() ? '찾는 문서가 없습니다' : loaded ? (can('write') ? (officeNow.kinds && officeNow.enabled ? '파일을 올리거나 새 문서를 만들어 보세요.' : 'HWPX를 올리거나 새 문서를 만들어 보세요.') : '문서가 없습니다') : '읽는 중…' }}</td></tr></tbody></table></div>
         <div class="lib-ctx" v-if="ctx" ref="ctxEl" role="menu" :aria-label="ctx.label" data-testid="lib-ctx" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @keydown="ctxKey" @contextmenu.prevent><template v-for="(m, i) in ctx.items" :key="i"><div v-if="m.sep" class="lib-ctx-sep" role="separator"></div><div v-else-if="m.head" class="lib-ctx-head">{{ m.head }}</div><button v-else type="button" role="menuitem" class="lib-ctx-item" :class="{ 'is-danger': m.danger }" :disabled="m.disabled" :title="m.tip || ''" :data-cmd="m.id" @click="ctxRun(m)"><span class="ic" aria-hidden="true" v-html="ICON[m.icon] || ''"></span><span class="lib-ctx-label">{{ m.label }}</span><span class="lib-ctx-key" v-if="m.key">{{ m.key }}</span></button></template></div>
         </template>
         <section v-else class="lib-ai" aria-labelledby="lib-ai-title" data-testid="lib-ai-page">
@@ -389,7 +391,9 @@ const DocList = {
     const sortArrow = computed(() => (sort.value.endsWith('-asc') ? '▲' : '▼'));
     const sortBy = (field) => { sort.value = nextSort(sort.value, field); };
     const ariaSort = (field) => (sortField.value === field ? (sort.value.endsWith('-asc') ? 'ascending' : 'descending') : 'none');
-    const subfolders = computed(() => (query.value.trim() ? [] : sortFolders(foldersAt(lib.value, cur.value), sort.value)));
+    // 폴더의 '마지막 수정' = 그 폴더(하위 폴더까지) 안 문서의 가장 나중 수정 시각 — 보이는 문서만으로 센다. 폴더끼리의 정렬도 이 값으로
+    const folderUpdated = computed(() => folderTimes(lib.value));
+    const subfolders = computed(() => (query.value.trim() ? [] : sortFolders(foldersAt(lib.value, cur.value), sort.value, folderUpdated.value)));
     const shownDocs = computed(() => {
       const q = query.value.trim().toLowerCase();
       if (q) return sortDocs((lib.value?.docs || []).filter((d) => `${d.title} ${d.fileName}`.toLowerCase().includes(q)), sort.value);
@@ -608,6 +612,31 @@ const DocList = {
       if (items.length < pickedItems.value.length) toast(`권한이 없는 ${pickedItems.value.length - items.length}개는 빼고 옮깁니다`, { kind: 'warn' });
       dlg.value = items.length === 1 ? { type: 'move', item: items[0] } : { type: 'move', items };
     }
+    // 내려받기(2026-12-30 사용자 지시): 문서 하나면 그 파일, 여러 개·폴더면 ZIP 하나. 내용은 문서 안 [한글로 저장]과 같다(web/library-download.js)
+    const downloading = ref('');
+    async function downloadItems(items) {
+      if (downloading.value || !items.length) return;
+      const plan = downloadPlan(lib.value, items); const single = items.length === 1 && items[0].kind === 'doc';
+      if (!plan.length) { toast('고른 폴더에 받을 문서가 없습니다', { kind: 'warn' }); return; }
+      const here = crumbList.value[crumbList.value.length - 1]?.label || '문서함';
+      const zipName = items.length === 1 ? items[0].name : `${here}_${fileStamp(new Date().toISOString())}`;
+      downloading.value = single ? '…' : `0/${plan.length}`;
+      try {
+        const got = await downloadDocs(plan, {
+          single, zipName, onStep: (i, n) => { if (!single) downloading.value = `${i}/${n}`; },
+          fetchDoc: async (d) => { let headers = null; const bytes = await api(`${docApiBase(d.id)}/file${d.office ? '' : '?kind=export'}`, { onHeaders: (h) => { headers = h; } }); return { bytes, headers }; },
+        });
+        if (got.blob) {
+          const url = URL.createObjectURL(got.blob); const a = document.createElement('a'); a.href = url; a.download = got.name; document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+        if (got.failed.length) {
+          if (!got.blob) toastError(got.failed[0].error, '내려받기 실패: ');
+          else toast(`${plan.length}개 중 ${got.failed.length}개는 받지 못했습니다: ${got.failed.slice(0, 3).map((x) => x.doc.title).join(', ')}${got.failed.length > 3 ? ' …' : ''}`, { kind: 'error', ms: 10000 });
+        } else if (!single) toast(`문서 ${got.done}개를 ZIP 으로 받았습니다`);
+        if (got.tracked.length) toast(`겹친 변경 추적이 있어 변경 추적 포함으로 받았습니다: ${got.tracked.slice(0, 3).map((d) => d.title).join(', ')}${got.tracked.length > 3 ? ` 외 ${got.tracked.length - 3}개` : ''}`, { kind: 'warn', ms: 8000 });
+      } catch (e) { toastError(e, '내려받기 실패: '); } finally { downloading.value = ''; }
+    }
     // 지우기: 문서 먼저, 폴더는 뒤에. 하나씩 지우고 끝나면 한 번 알린다 — 비어 있지 않은 폴더는 한 번 더 묻고 안까지 지운다(2026-12-18)
     const deleting = ref('');
     async function removePicked() {
@@ -705,6 +734,7 @@ const DocList = {
         return [
           { id: 'open', label: '열기', key: 'Enter', icon: 'file', run: () => open(d) },
           { id: 'open-tab', label: '새 탭에서 열기', icon: 'file', run: () => window.open(docHref(d), '_blank', 'noopener') },
+          { id: 'download', label: '다운로드', icon: 'download', disabled: !!downloading.value, run: () => downloadItems([it]) },
           { sep: true },
           { id: 'rename', label: '이름 바꾸기', key: 'F2', icon: 'edit', disabled: !canRename(d), run: () => { dlg.value = { type: 'name', mode: 'docrename', doc: d }; } },
           { id: 'move', label: '옮기기…', icon: 'move', disabled: !it.canMove, run: () => { dlg.value = { type: 'move', item: it }; } },
@@ -717,6 +747,7 @@ const DocList = {
       const f = it.folder; const root = !!(f.local && f.local.root); const manage = f.perms.includes('manage');
       return [
         { id: 'open', label: '열기', key: 'Enter', icon: 'folder', run: () => go(folderLoc(f)) },
+        { id: 'download', label: '다운로드', icon: 'download', disabled: !!downloading.value, tip: '하위 폴더의 문서까지 ZIP 하나로 받습니다', run: () => downloadItems([it]) },
         { sep: true },
         { id: 'rename', label: '이름 바꾸기', key: 'F2', icon: 'edit', disabled: !manage, run: () => { dlg.value = { type: 'name', mode: 'rename', folder: f }; } },
         { id: 'move', label: '옮기기…', icon: 'move', disabled: !it.canMove, run: () => { dlg.value = { type: 'move', item: it }; } },
@@ -731,6 +762,7 @@ const DocList = {
       const n = pickedItems.value.length;
       return [
         { head: `${n}개 선택` },
+        { id: 'download', label: `다운로드 (${n}개)`, icon: 'download', disabled: !!downloading.value, tip: 'ZIP 하나로 받습니다', run: () => downloadItems(pickedItems.value) },
         { id: 'move', label: `옮기기… (${movableItems.value.length}개)`, icon: 'move', disabled: !movableItems.value.length, tip: skipTip(movableItems.value).trim(), run: movePicked },
         { id: 'delete', label: `삭제 (${deletableItems.value.length}개)`, key: 'Delete', icon: 'trash', danger: true, disabled: !deletableItems.value.length || !!deleting.value, tip: skipTip(deletableItems.value).trim(), run: removePicked },
         { sep: true },
@@ -811,19 +843,6 @@ const DocList = {
     });
     onBeforeUnmount(() => closeCtx(false));
     watch([cur, query], () => closeCtx(false));
-    // 폴더의 '마지막 수정' = 그 폴더(하위 폴더까지) 안 문서의 가장 나중 수정 시각 — 보이는 문서만으로 센다
-    const folderUpdated = computed(() => {
-      const L = lib.value; const byId = new Map((L?.folders || []).map((f) => [f.id, f])); const out = new Map();
-      for (const d of L?.docs || []) {
-        const t = d.updatedAt; const ms = t ? Date.parse(t) : NaN; if (!Number.isFinite(ms)) continue;
-        const seen = new Set();
-        for (let id = d.folderId; id && byId.has(id) && !seen.has(id); id = byId.get(id).parentId) {
-          seen.add(id);
-          const prev = out.get(id); if (!prev || Date.parse(prev) < ms) out.set(id, t);
-        }
-      }
-      return out;
-    });
     const folderTip = (f) => {
       const t = folderUpdated.value.get(f.id);
       const by = [f.createdBy ? `만든 사람 ${f.createdBy}` : '', f.createdAt ? `만든 때 ${fmt(f.createdAt)}` : ''].filter(Boolean).join(' · ');
@@ -912,7 +931,6 @@ const DocList = {
       document.removeEventListener('visibilitychange', onVisible);
       clearInterval(poll); poll = null;
     });
-    const verTip = (d) => (d.milestone ? versionTip(d.milestone, d.sinceMilestone).replace(/ — 이력 탭에서 보기$/, '') : '');
     // AI 연결(2026-11-13 운영 결정 — util.js 'AI 연결 차례'): ① 내 PC 의 구독 AI(기본) ② ChatGPT 앱 연결(선택) ③ 내 AI 키(선택·사용료 별도).
     // 체험 계정·관리자가 공유한 키만 따로 한 줄(personalLine). 중앙 공용 서버 AI 는 배포 전이라 켜짐·꺼짐을 보이지 않는다
     const personalLine = computed(() => { const p = state.me?.personalAi; const n = personalEnvName(p); if (p?.method === 'mcp-events') return p.active ? '튜토리얼 AI 요청은 관리자 ChatGPT가 처리합니다' : '관리자 ChatGPT의 이벤트 구독을 기다리고 있습니다'; if (p?.apiOnly) return p.active ? '체험 AI 요청은 관리자가 공유한 API로만 처리합니다' : '체험용 관리자 API 연결이 필요합니다'; if (n && p?.shared) return `내 AI 요청은 관리자가 공유한 ${n}로 처리합니다`; return ''; });
@@ -951,10 +969,10 @@ const DocList = {
       sort, sortField, sortArrow, sortBy, ariaSort, SORTS,
       go, goLibrary, can, has, badge, placeOf, locOfDoc, parentOf, folderLoc, folderTarget, docTarget, upload, uploading, pdfAccept, hwpOpen: computed(() => hwpAllowed(state)), saveName, nameDlg, canRename, removeFolder, remove, open, openLink, logout, load, driveImported,
       localChanged, linkTip, reviewTip, unlinkFolder, localTip, localLabel,
-      rowKeys, isPicked, pickedItems, movableItems, deletableItems, allPicked, somePicked, pickAll, clearPicked, rowClick, checkClick, onListKey, removePicked, movePicked, deleting, skipTip, canMove, folderItem, docItem,
+      rowKeys, isPicked, pickedItems, movableItems, deletableItems, allPicked, somePicked, pickAll, clearPicked, rowClick, checkClick, onListKey, removePicked, movePicked, deleting, downloading, downloadItems, skipTip, canMove, folderItem, docItem,
       dropKey, fileDrop, dragStart, dragEnd, dragOver, dragLeave, dropOn, wrapDragOver, wrapDragLeave, wrapDrop,
       ctx, ctxEl, uploadInput, onRowMenu, onWrapMenu, ctxRun, ctxKey, folderUpdated, folderTip,
-      fmt, fmtShort, roleLabel, verText, verTip, ICON, officeAccept,
+      fmt, fmtShort, roleLabel, ICON, officeAccept,
       officeNow, uploadKindsText, newKinds, newDocDlg, createDoc, fileIcon, docKind,
     };
   },
@@ -2849,7 +2867,7 @@ const App = {
         toast(`‘${tab.title}’ ${why} 작성한 내용은 열린 탭에서 확인할 수 있습니다.`, { kind: 'warn', ms: 9000 });
       } else {
         removeTab(id);
-        toast(`‘${tab.title}’ ${why}`);
+        if (state.tutorialReplacedDocId !== id) toast(`‘${tab.title}’ ${why}`);   // 튜토리얼이 새 문서로 옮겨 가며 버린 연습 문서는 알리지 않는다(tutorial.js convertPractice)
       }
     }
     function restoreTab(id) {
