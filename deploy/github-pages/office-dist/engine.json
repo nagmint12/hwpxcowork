@@ -1,0 +1,16 @@
+{
+ "bytes": 4174699,
+ "sha256": "0caeb982d7466f2af9414d049d44aea0824f9b306ba015fb275639993ddb3b1d",
+ "applied": [
+  "overlay:apps/slides/src/main/hwpx-text-styles.ts",
+  "pptx-transfer-default-ct-order",
+  "slides-bold-in-name-face",
+  "slides-system-family-index",
+  "slides-text-styles-main",
+  "web:apps/slides/src/main/session-state.ts",
+  "web:apps/slides/src/main/slides-main.ts",
+  "web:packages/cli/src/cli.ts",
+  "web:packages/cli/src/mcp/tools.ts",
+  "web:packages/pptx-engine/src/index.ts"
+ ]
+}

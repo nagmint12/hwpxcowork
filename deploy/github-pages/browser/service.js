@@ -24,6 +24,7 @@ import { installLibraryRoutes } from '../../../server/routes/library.js';
 import { installCollabRoutes } from '../../../server/routes/collab.js';
 import { installDocumentRoutes } from '../../../server/routes/documents.js';
 import { KINDS, PRESETS } from '../../../server/memotext.js';
+import { installOffice } from 'office:routes';   // PPT — --with-office 로 지을 때만(build-worker.mjs)
 import { seedExampleDocs, seedIds, retireExampleDocs, exampleAvailable, EXAMPLES_DIR, SEED_MARK } from '../../../server/example-docs.js';
 
 const scope = new URL(self.registration.scope);
@@ -64,6 +65,13 @@ async function prepareFonts() {
   fonts ||= Promise.all(FONTS.map(name => staticBytes('fonts/' + name + '.ttf').then(bytes => putFile(fontFile(name), bytes)))).catch(error => { fonts = null; throw error; });
   await fonts;
 }
+/** PPT 의 줄 나눔·쪽 그림에 쓰는 글꼴(고딕 둘) */
+let sans;
+async function prepareSans() {
+  const names = FONTS.slice(0, 2);
+  sans ||= Promise.all(names.map(name => files.existsSync(fontFile(name)) ? null : staticBytes('fonts/' + name + '.ttf').then(bytes => putFile(fontFile(name), bytes)))).catch(error => { sans = null; throw error; });
+  await sans; return names.map(fontFile);
+}
 async function flushEvents() {
   if (!messages.length) return;
   const events = messages; messages = [];
@@ -91,7 +99,7 @@ async function create() {
   // 2026-12-15 user request: the same tutorial menu as the Windows app (preset 'app' — report · AI report · agency format · AI connection · admin)
   // and the agency-format feature on, so the agency tutorial and its example document are available here too.
   const settings = { dataDir: '/personal', users: [user], ai: { enabled: false }, tutorial: { enabled: true, everyone: true, examples: true, introOnLogin: false, preset: 'app' }, changeRequests: { allowDirectApply: true },
-    examples: { seed: true, space: 'public' }, experiments: { agencySkill: true },
+    examples: { seed: true, space: 'public' }, experiments: { agencySkill: true }, ...(WITH_OFFICE ? { office: { enabled: true } } : {}),
     figures: { fontFiles: FONTS.slice(0, 2).map(fontFile) }, preview: { fontFiles: FONTS.map(fontFile) }, formatCheck: { hangul: false } };   // 2026-12-15: the two examples go to the shared library (the first one a visitor sees)
   putFile(seedRoot + '/config.json', JSON.stringify(settings));
   const config = loadConfig(seedRoot);
@@ -158,7 +166,7 @@ async function create() {
   });
   const base = { name: 'HWPX Cowork', version: APP_VERSION, browserPersonal: true, studio: { mode: 'local', available: true, plugin: true }, studioUrl: new URL('studio/', scope).href,
     publicUrl: scope.href, aiEnabled: false, allowDirectApply: true, attachments: config.attachments, kinds: KINDS, presets: PRESETS, local: false };
-  const FEATURES = { pdfConvert: 'hwpx', pdfPages: 1 };   // 2026-12-18 PDF → HWPX(browser/pdf-convert.js) and the page-picture fallback
+  const FEATURES = { pdfConvert: 'hwpx', pdfPages: 1, ...(WITH_OFFICE ? { pdfPptx: ['pdf2'] } : {}) };   // 2026-12-18 PDF → HWPX(browser/pdf-convert.js) and the page-picture fallback
   const AI_FEATURES = { ...FEATURES, motionThemes: true, aiSessions: 1, requestFacts: 1, newDocStyle: 1, contentFormatWorkflow: false, agencySkill: true, formatIndex: 1, formatBundle: 1, mcp2: true, mcp3: true, mcpDefault: 'v3', runnerRest: 1,
     requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' };
   app.get('/api/config', (_req, res) => res.json({ ...base, webAi: aiOn(), allowAgentApply: config.allowAgentApply, features: aiOn() ? AI_FEATURES : FEATURES }));
@@ -176,7 +184,8 @@ async function create() {
     const { entry, bytes } = await service.workFiles.resolve(req.params.ticket);
     res.set({ 'Content-Type': entry.mime, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(entry.name)}`, 'X-Content-Type-Options': 'nosniff' }).send(bytes);
   });
-  app.get('/api/office/config', (_req, res) => res.json({ enabled: false, kinds: [] }));
+  const slides = installOffice(ctx, { user, scope, aiOn, version: APP_VERSION, fonts: prepareSans, trackOperation });
+  if (!slides) app.get('/api/office/config', (_req, res) => res.json({ enabled: false, kinds: [] }));
   app.post('/api/client-log', (_req, res) => res.status(204).end());
   // 2026-12-05 사용자 지시 '예시 문서가 이미 올라간 상태로 열리게': 넣은 예시 문서 번호 — start.js 가 이 브라우저의 첫 화면을 그 문서 탭으로 연다.
   // 표지 파일(예시를 넣은 기록)에 적힌 번호 중 지금도 문서함에 있는 것만 알린다(사용자가 지운 예시는 열지 않는다).
@@ -204,7 +213,12 @@ async function create() {
   const mcp = createMcp({ service, user, version: APP_VERSION, trackOperation });
   onDirty(soon);
   const LIGHT = /^\/api\/(?:config|me|users|pages|agent|automation|motion|office|client-log|folders|library(?!\/docs))(?:\/|$)/;
+  // PPT 예시는 PPT 묶음을 켜야 해서 문서함이 열린 뒤에 넣는다(설치 앱과 같다)
+  if (slides && seedIds(undefined, config).some(id => !readMark()?.seeded?.[id] && exampleAvailable(EXAMPLES_DIR, id, service))) setTimeout(() => void trackOperation(() => seedExampleDocs({ service, config, kinds: 'office' }))
+    .then(made => { if (made?.errors?.length) console.warn('[pages] PPT 예시 문서', made.errors); if (made?.seeded?.length) hub.broadcastAll({ type: 'library' }); }).catch(error => console.warn('[pages] PPT 예시 문서', error)), 1500);
   return async (request, pathname) => {
+    if (slides?.needsFonts(pathname)) await slides.prepare();
+    if (slides && pathname === '/mcp/pptx') return slides.mcp(request);
     if (pathname === '/mcp') { await Promise.all([prepareEngine(), request.method === 'POST' ? prepareFonts() : null]); return mcp(request); }
     // 내 AI를 연결하기 전에는 준비된 예시 답변이 있는 튜토리얼 문서에서만 요청을 받는다
     const target = /^\/api\/docs\/([\w-]+)\/(?:requests(?:\/\d+\/(?:retry|recover))?|memos\/[^/]+\/ask-ai)$/.exec(pathname);
@@ -239,7 +253,7 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  if (url.origin !== scope.origin || !(url.pathname.startsWith(scope.pathname + 'api/') || url.pathname === scope.pathname + 'mcp')) return;
+  if (url.origin !== scope.origin || !(url.pathname.startsWith(scope.pathname + 'api/') || url.pathname === scope.pathname + 'mcp' || (WITH_OFFICE && url.pathname === scope.pathname + 'mcp/pptx'))) return;
   const origin = event.request.headers.get('origin');
   if (event.request.headers.get('sec-fetch-site') === 'cross-site' || (origin && origin !== scope.origin)) {
     event.respondWith(new Response(null, { status: 403 }));

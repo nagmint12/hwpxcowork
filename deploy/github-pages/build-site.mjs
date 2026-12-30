@@ -5,6 +5,10 @@ import { buildPersonal } from './build-personal.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const out = path.resolve(process.argv[2] || '_site');
+// PPT 묶음(build-office.mjs 가 만든 것)은 이 폴더의 office-dist/ 에 두면 저절로 함께 싣는다. --with-office <폴더> 로 다른 묶음을, --without-office 로 PPT 없이 짓는다
+const at = process.argv.indexOf('--with-office'), kept = fileURLToPath(new URL('./office-dist/', import.meta.url));
+const office = at > 0 ? path.resolve(process.argv[at + 1] || '') : !process.argv.includes('--without-office') && fs.existsSync(path.join(kept, 'engine.js')) ? kept : null;
+if (office && !fs.existsSync(path.join(office, 'engine.js'))) throw Error('PPT 묶음이 없습니다: ' + office + ' — node deploy/github-pages/build-office.mjs <빈 폴더>');
 const repo = process.env.GITHUB_REPOSITORY?.split('/')[1] || 'hwpxcowork';
 const studioBase = process.env.PAGES_BASE || `/${repo}/studio/`;
 if (!/^\/([\w.-]+\/)*studio\/$/.test(studioBase)) throw Error('올바르지 않은 Pages 경로');
@@ -41,6 +45,6 @@ for (const family of ['NotoSerifKR', 'NotoSansKR']) {
 }
 fs.copyFileSync(new URL('./browser/editor-start.js', import.meta.url), path.join(studio, 'pages-editor-start.js'));
 if (!keyGuard || !assistantGuard) throw Error('공개용 AI 키 저장 및 도우미 차단이 포함된 편집기 빌드가 필요합니다.');
-await buildPersonal(out,base);
+await buildPersonal(out,base,{ office });
 fs.writeFileSync(path.join(out,'.nojekyll'),'');
 console.log('[pages] 개인용 앱과 편집기 생성 완료', out);

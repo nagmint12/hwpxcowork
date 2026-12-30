@@ -1,0 +1,9 @@
+/* PC 에 없는 글꼴은 줄 나눔을 계산한 것과 같은 글꼴로 그린다 */
+@font-face { font-family: 'Noto Sans KR'; src: url('../../fonts/NotoSansKR-Regular.ttf'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Noto Sans KR'; src: url('../../fonts/NotoSansKR-Bold.ttf'); font-weight: 700; font-display: swap; }
+#hwpx-app-recovered { position: fixed; left: 12px; right: 12px; bottom: 44px; width: fit-content; margin: 0 auto; z-index: 99998; box-sizing: border-box; display: grid; gap: 8px;
+  padding: 8px 8px 8px 14px; border: 1px solid #c9d3e6; border-radius: 8px; background: #fff; color: #1f2937; font: 13px/20px 'Pretendard', 'Malgun Gothic', 'Noto Sans KR', sans-serif; box-shadow: 0 4px 16px rgba(15, 23, 42, .16); }
+#hwpx-app-recovered > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#hwpx-app-recovered span { flex: 1 1 auto; }
+#hwpx-app-recovered button { box-sizing: border-box; height: 28px; padding: 1px 10px 0 10.5px; border: 1px solid #c9d3e6; border-radius: 6px; background: #fff; color: #1f2937; font: inherit; line-height: 25px; cursor: pointer; }
+#hwpx-app-recovered button:hover { background: #f1f5fb; }

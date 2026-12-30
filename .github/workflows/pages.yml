@@ -12,6 +12,7 @@ on:
       - 'scripts/ai-worker.mjs'
       - 'engine/**'
       - 'server/**'
+      - 'integrations/genoffice/**'
       - 'docs/manuals/**'
       - 'docs/DEPLOYMENT_AND_AI_GUIDE.md'
       - 'docs/AGENT_SETUP.md'
@@ -24,6 +25,7 @@ on:
       - 'tutorial/**'
       - 'tests/ui_pages_fonts.py'
       - 'tests/ui_pages_personal.py'
+      - 'tests/ui_pages_pptx.py'
       - 'package*.json'
       - '.github/workflows/pages.yml'
   release:
@@ -64,6 +66,7 @@ jobs:
             scripts
             server
             engine
+            integrations/genoffice
             tutorial
             tests
             docs
@@ -95,6 +98,8 @@ jobs:
           python3 -m pip install playwright==1.65.2
           python3 -m playwright install --with-deps --only-shell chromium
           python3 tests/ui_pages_fonts.py _site
+      - name: Open and edit a PPTX in the built Pages editor
+        run: python3 tests/ui_pages_pptx.py _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

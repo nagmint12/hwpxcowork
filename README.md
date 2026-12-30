@@ -15,7 +15,7 @@
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[0.9.10 APK `HwpxCowork-Android-0.9.10-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.10-20261230)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
-| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
+| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX와 PPTX를 열어 편집하고 저장, PDF를 HWPX나 PPTX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 | Claude 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서를 고치고, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
 | ChatGPT·Codex 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-codex-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서를 고치고 새로 만들기([방법](#chatgptcodex에서-쓰기)) |
 
@@ -31,7 +31,7 @@
 
 > **스마트 앱 컨트롤 때문에 설치가 막힐 때**
 > Windows 11에서 **스마트 앱 컨트롤**이 켜져 있으면 코드 서명이 없는 프로그램은 [**실행**] 단추 없이 막힙니다. 이 앱은 아직 코드 서명이 없어 설치되지 않습니다(코드 서명은 준비하고 있습니다). 이럴 때는 둘 중 하나를 고르세요.
-> - **설치 없이 쓰기**: [웹에서 열기](https://nagmint12.github.io/hwpxcowork/)를 누르면 브라우저에서 바로 열립니다. 문서는 그 브라우저 안에만 저장되고, PDF를 HWPX로 바꾸는 기능도 됩니다.
+> - **설치 없이 쓰기**: [웹에서 열기](https://nagmint12.github.io/hwpxcowork/)를 누르면 브라우저에서 바로 열립니다. 한글 문서와 PPT를 편집하고, PDF를 HWPX나 PPTX로 바꿉니다. 문서는 그 브라우저 안에만 저장됩니다.
 > - **스마트 앱 컨트롤 끄기**: [**시작**] → **Windows 보안** → **앱 및 브라우저 컨트롤** → **스마트 앱 컨트롤 설정** → **끄기**를 고른 뒤 설치 파일을 다시 실행합니다. 끄면 서명이 없는 다른 프로그램도 막지 않으니 믿을 수 있는 프로그램만 설치하세요. 2026년 4월 이후 업데이트한 Windows 11은 같은 곳에서 다시 켤 수 있지만, 다시 켜면 이 앱도 실행할 때 다시 막힐 수 있습니다.
 >
 > 회사·학교에서 관리하는 PC는 이 설정을 바꿀 수 없을 수 있습니다. 그때는 웹에서 열어 쓰세요.
@@ -93,7 +93,9 @@ PPT도 기관 서식을 배웁니다. 예시 발표자료 하나로 서식을 �
 
 <img src="docs/assets/readme-ppt-apply.webp" width="100%" alt="빈 발표자료에서 AI 제안의 [반영]을 누르자 표지의 제목이 써지고 뒤 장이 차례로 지나가며 슬라이드 12장이 채워지는 화면">
 
-설치 앱에서는 PDF를 PPTX로도 바꿉니다. 글과 표를 고칠 수 있는 슬라이드가 됩니다.
+PDF를 PPTX로도 바꿉니다. 글과 표를 고칠 수 있는 슬라이드가 됩니다.
+
+설치 없이 쓰는 웹 브라우저판에서도 PPTX 편집, AI 제안, 기관 서식, PDF를 PPTX로 바꾸기가 됩니다. DOCX·XLSX·PDF·Markdown·HTML 편집과 글자가 그림인 PDF의 글자 읽기(OCR)는 설치 앱에서 씁니다.
 
 ### (4) 함께 쓰기
 
@@ -248,6 +250,7 @@ office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML)은 [GenOffice](https
 
 - 라이선스: Apache License 2.0, Copyright 2026 Mainfunc, Inc.
 - 저장소에는 GenOffice 소스가 없고, `scripts/prepare-genoffice.mjs`가 정한 커밋을 받아 빌드합니다. GenOffice 원본 소스 파일은 고치지 않았습니다.
+- 웹 브라우저판의 PPT 기능에 쓰는 빌드는 `deploy/github-pages/office-dist/`에 있고(고지는 그 안의 `notices/`), `deploy/github-pages/build-office.mjs`로 다시 만듭니다.
 - Windows 앱에는 그 빌드가 들어 있고, 설치 폴더의 `resources\payload\NOTICES\`에 GenOffice의 LICENSE·NOTICE·제3자 고지와 바꾼 점을 함께 둡니다.
 
 ### (3) 글꼴

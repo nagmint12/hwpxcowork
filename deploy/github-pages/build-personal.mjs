@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildSeed } from './build-seed.mjs';
@@ -11,7 +12,7 @@ import { woff2ToSfnt, renameFamily } from '../../server/woff2.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const require = createRequire(import.meta.url);
-export async function buildPersonal(out, base) {
+export async function buildPersonal(out, base, { office = null } = {}) {
   const from = (...parts) => path.join(root, ...parts);
   const dest = (...parts) => path.join(out, ...parts);
   const prefix = base.slice(0, -1);
@@ -118,7 +119,28 @@ export async function buildPersonal(out, base) {
     .replace(/<script type="module">[\s\S]*?<\/script>/, '<meta name="hwpx-personal-app" content="' + prefix + entry + '"><script type="module" src="./personal-start.js"></script>')
     .replace('<div id="app"></div>', '<noscript><a href="./about.html">HWPX Cowork 앱 소개와 이용 안내</a></noscript><div id="app"><p role="status" style="padding:1rem">개인 문서함을 여는 중…</p></div>');
   fs.writeFileSync(dest('index.html'), rebase(html));
-  const worker = await buildWorker(dest('personal-worker.js'));
+  let engine = null;
+  if (office) {
+    // PPT(build-office.mjs 의 묶음): 엔진은 서비스 워커가, 화면은 PPT 탭의 틀이 읽는다
+    const bytes = fs.readFileSync(path.join(office, 'engine.js'));
+    engine = { script: 'personal-office-' + createHash('sha256').update(bytes).digest('hex').slice(0, 12) + '.js' };
+    fs.writeFileSync(dest(engine.script), bytes);
+    fs.cpSync(path.join(office, 'slides'), dest('genoffice/slides'), { recursive: true });
+    fs.cpSync(path.join(office, 'notices'), dest('office-notices'), { recursive: true });
+    const screen = name => dest('genoffice/slides', name);
+    const swap = (text, a, b) => { if (text.split(a).length !== 2) throw Error('PPT 편집기 화면의 바꿀 자리를 확인하세요: ' + a); return text.replace(a, () => b); };
+    // 화면 다리: 되살린 수정 알림을 받고, 서비스 워커가 다시 시작돼 세션이 없어지면 화면을 새로 열어 이어 간다(남겨 둔 수정이 되살아난다)
+    let bridge = fs.readFileSync(screen('hwpx-preload.js'), 'utf8');
+    bridge = swap(bridge, 'if (e.ch === "hwpx:pick") {', 'if (e.ch === "hwpx:recovered") {\n            window.__hwpxPagesRecovered?.(e.args?.[0] || {});\n            continue;\n          }\n          if (e.ch === "hwpx:pick") {');
+    // 이 탭이 쓰던 복구 사본의 번호를 기억해 다시 열 때 함께 보낸다(탭마다 따로인 sessionStorage)
+    bridge = swap(bridge, '`${BASE}/session`, { method: "POST", headers: headers() }', '`${BASE}/session`, { method: "POST", headers: headers({ "X-Hwpx-Copy": sessionStorage.getItem("hwpx.pptxCopy:" + DOC) || "" }) }');
+    bridge = swap(bridge, 'canEdit: !!j.canEdit });', 'canEdit: !!j.canEdit });\n    if (j.copy) sessionStorage.setItem("hwpx.pptxCopy:" + DOC, j.copy);');
+    bridge = bridge.replace(/state\.dead = true;\s*showNotice\([^\n]*\);\s*return;/, () => 'state.dead = true;\n          location.reload();\n          return;');
+    if (!bridge.includes('state.dead = true;\n          location.reload();')) throw Error('PPT 편집기 화면의 세션 끝 자리를 확인하세요');
+    fs.writeFileSync(screen('hwpx-preload.js'), rebase(bridge + '\n' + fs.readFileSync(path.join(here, 'browser/office-screen.js'), 'utf8')));
+    fs.appendFileSync(screen('hwpx-bridge.css'), '\n' + fs.readFileSync(path.join(here, 'browser/office-screen.css'), 'utf8'));
+  }
+  const worker = await buildWorker(dest('personal-worker.js'), { office: engine });
   console.log('[pages] 서비스 워커', JSON.stringify(worker));
-  await buildSeed(root, dest('personal-seed.zip'));
+  await buildSeed(root, dest('personal-seed.zip'), { office: !!engine });
 }

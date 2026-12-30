@@ -38,3 +38,12 @@ test('current generated routing contains only consumed fields and HFT uses font-
  const h=JSON.parse(fs.readFileSync('vendor/rhwp/src/renderer/hft_ttf_data.json','utf8'));assert.equal(h.schema,2);
  for(const p of h.programs){for(const r of p.differences)assert.equal(r.length,3);assert(!p.inkBounds&&!p.boldGeometry);if(p.metrics)assert.equal(p.metrics.length,2);}
 });
+
+test('GenOffice 원본 글꼴은 정한 자리에서만 — 웹 편집기의 PPT 묶음(office-dist)도 그 하나', async () => {
+  const { isGenofficeFont } = await import('../scripts/font-distribution-policy.mjs');
+  const { default: list } = await import('../scripts/genoffice-approved-fonts.json', { with: { type: 'json' } });
+  const hash = list.fonts[0].sha256;
+  assert.equal(isGenofficeFont('deploy/github-pages/office-dist/slides/assets/a.ttf', hash), true);
+  assert.equal(isGenofficeFont('deploy/github-pages/fonts/a.ttf', hash), false);
+  assert.equal(isGenofficeFont('deploy/github-pages/office-dist/slides/assets/a.ttf', '0'.repeat(64)), false);
+});

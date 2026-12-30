@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { normSvg, renderSvg } from '../../server/figure-svg.js';
 import { normChart, renderChart } from '../../server/chart.js';
 import { seedIds, exampleKind } from '../../server/example-docs.js';
-export async function buildSeed(root, target) {
+export async function buildSeed(root, target, { office = false } = {}) {
   const zip = new JSZip();
   const add = name => zip.file(name, fs.readFileSync(path.join(root, name)), { createFolders: false });
   for (const file of ['결과보고서.hwpx', 'AI 연결 — 사용자 가이드.hwpx', 'AI 활용 심화 — 연습 보고서.hwpx',
@@ -26,10 +26,12 @@ export async function buildSeed(root, target) {
   const examples = path.join(root, 'server/examples');
   if (fs.existsSync(path.join(examples, 'seed.json'))) add('server/examples/seed.json');
   for (const id of seedIds(examples)) {
-    if (exampleKind(examples, id) !== 'hwpx') continue;   // 2026-12-29 PPTX 예시는 office 문서가 없는 웹판에 싣지 않는다
+    const kind = exampleKind(examples, id);
+    if (kind !== 'hwpx' && !(office && kind === 'pptx')) continue;   // 2026-12-29 PPTX 예시는 PPT 를 함께 지을 때만(--with-office)
     add(`server/examples/${id}/example.json`);
     // 예시를 만든 때의 빈 문서(server/example-docs.js exampleBase) — 없으면 지금 틀로 넣어 첫 제안이 서식 지문 충돌로 반영되지 않는다
     if (fs.existsSync(path.join(examples, id, 'base.hwpx'))) add(`server/examples/${id}/base.hwpx`);
+    if (kind === 'pptx') { add(`server/examples/${id}/base.pptx`); for (const name of fs.readdirSync(path.join(examples, id, 'preview'))) add(`server/examples/${id}/preview/${name}`); }
     const dir = path.join(examples, id, 'attachments');
     if (fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) add(`server/examples/${id}/attachments/${name}`);
   }

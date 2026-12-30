@@ -142,7 +142,21 @@ function builtins(args) {
 }
 const size = file => { const bytes = fs.statSync(file).size; if (bytes > LIMIT) throw new Error(`서비스 워커 파일이 너무 큽니다: ${path.basename(file)} ${bytes} B (6MiB 넘음 — Chrome 시크릿 창에서 등록 실패)`); return bytes; };
 
-export async function buildWorker(output) {
+// ── PPT(--with-office — build-office.mjs 의 묶음이 있을 때만). 서버의 office 코드(server/office*.js·routes/office.js·integrations/genoffice/*.mjs)는 원본 그대로 쓰고, 브라우저에 없는 것만 바꿔 끼운다 ──
+const OFFICE_MODULES = {   // 부르는 자리 → 웹 편집기의 대역
+  'http-transport': "export class StreamableHTTPServerTransport { constructor() { throw new Error('웹 편집기에는 없는 통로입니다'); } }",
+  module: "import { nativeModule } from 'office:engine'; export const createRequire=()=>{const r=id=>{const m=nativeModule(id); if(m) return m; throw new Error('설치판에서 제공합니다: '+id)}; r.resolve=r; return r;}; export default {createRequire};",
+};
+const CHANNELS = `JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'channels.json'), 'utf8'))`;
+function adaptOffice(relative, contents) {
+  // 쪽 그림: 그림 엔진(resvg)은 브라우저 안 서버와 하나를 함께 쓰고, 이름이 없는 글꼴은 사이트의 Noto Sans KR 로 그린다
+  if (relative === 'server/pptx-preview.js') return once(contents, "WebAssembly.compile(fs.readFileSync(require.resolve('@resvg/resvg-wasm/index_bg.wasm')))", 'null', relative);
+  if (relative === 'server/pptx-preview-worker.js') return once(once(contents, "const BASE_FAMILIES = ['Malgun Gothic', 'Arial'];", "const BASE_FAMILIES = ['Noto Sans KR'];", relative),
+    "const base = facesOf('Malgun Gothic').length ? 'Malgun Gothic' : (families[0] || 'Arial');", "const base = 'Noto Sans KR';", relative);
+  return contents;
+}
+
+export async function buildWorker(output, { office = null } = {}) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'), 'utf8')).version;
   // 1) 큰 라이브러리
   const libFile = output.replace(/\.js$/, '-lib.js');
@@ -154,16 +168,40 @@ export async function buildWorker(output) {
   const libName = path.basename(output, '.js') + '-lib-' + crypto.createHash('sha256').update(fs.readFileSync(libFile)).digest('hex').slice(0, 12) + '.js';
   fs.renameSync(libFile, path.join(path.dirname(output), libName));
   // 2) 서버
-  const result = await build({ ...common, entryPoints: [shim('service.js')], outfile: output, metafile: true, banner: { js: `importScripts('./${libName}');` },
-    define: { ...common.define, APP_VERSION: JSON.stringify(version) },
+  const result = await build({ ...common, entryPoints: [shim('service.js')], outfile: output, metafile: true, banner: { js: `importScripts('./${libName}'${office ? `,'./${office.script}'` : ''});` },
+    define: { ...common.define, APP_VERSION: JSON.stringify(version), WITH_OFFICE: String(!!office) },
     plugins: [{ name: 'personal-browser', setup(b) {
+      b.onResolve({ filter: /^office:/ }, args => {
+        const name = args.path.slice(7);
+        if (office) return { path: shim(name === 'routes' ? 'office.js' : 'office-' + name + '.js') };
+        return { path: name, namespace: 'office-absent' };
+      });
+      b.onLoad({ filter: /.*/, namespace: 'office-absent' }, () => ({ contents: 'export const installOffice=()=>null;', loader: 'js' }));
+      if (office) {
+        b.onResolve({ filter: /^(?:node:)?child_process$/ }, args => (/[\\/]server[\\/]office-host\.js$/.test(args.importer) ? { path: shim('office-fork.js') } : undefined));
+        b.onResolve({ filter: /^(?:node:)?module$/ }, args => (/[\\/](?:server[\\/]office\.js|pptx-preview(?:-worker)?\.js|genoffice[\\/][\w-]+\.mjs)$/.test(args.importer) ? { path: 'module', namespace: 'office-node' } : undefined));
+        b.onResolve({ filter: /^\.\.\/pdf-pptx\.js$/ }, args => (/[\\/]server[\\/]routes[\\/]office\.js$/.test(args.importer) ? { path: shim('pdf-pptx.js') } : undefined));
+        // 설치판의 HTTP 문(Node 요청·응답) — 웹 편집기는 browser/mcp.js 의 Request → Response 문을 쓴다
+        b.onResolve({ filter: /sdk\/server\/streamableHttp\.js$/ }, () => ({ path: 'http-transport', namespace: 'office-node' }));
+        b.onLoad({ filter: /.*/, namespace: 'office-node' }, args => ({ contents: OFFICE_MODULES[args.path], resolveDir: dir, loader: 'js' }));
+        b.onResolve({ filter: /[\\/]genoffice[\\/]runtime\.mjs$|^\.\/runtime\.mjs$/ }, () => ({ path: shim('office-runtime.js') }));
+        b.onLoad({ filter: /[\\/]integrations[\\/]genoffice[\\/].*\.(?:mjs|json)$/ }, args => {
+          if (args.path.endsWith('.json')) return;
+          const relative = posix(path.relative(root, args.path));
+          let text = fs.readFileSync(args.path, 'utf8');
+          // 편집기가 부를 수 있는 채널의 허용 목록 — 시작할 때 파일로 읽던 것을 묶음에 넣는다
+          if (relative.endsWith('/channels.mjs')) text = once(text, CHANNELS, JSON.stringify(JSON.parse(fs.readFileSync(path.join(path.dirname(args.path), 'channels.json'), 'utf8'))), relative);
+          return { contents: text.replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)).replaceAll('import.meta.dirname', JSON.stringify('/project/' + path.posix.dirname(relative))), resolveDir: path.dirname(args.path), loader: 'js' };
+        });
+        b.onLoad({ filter: /[\\/]browser[\\/]threads\.js$/ }, args => ({ contents: once(fs.readFileSync(args.path, 'utf8'), 'const jobs = {', "import * as slides from 'inprocess:server/pptx-preview-worker.js';\nconst jobs = { 'pptx-preview-worker.js': slides,", 'threads.js'), resolveDir: path.dirname(args.path), loader: 'js' }));
+      }
       b.onResolve({ filter: /^inprocess:/ }, args => ({ path: args.path.slice(10), namespace: 'inprocess' }));
       b.onResolve({ filter: /.*/ }, args => {
         if (Object.hasOwn(LIBS, args.path)) return { path: args.path, namespace: 'library' };
         const builtin = builtins(args); if (builtin) return builtin;
         if (args.path.endsWith('/ai-debug.js')) return { path: 'debug', namespace: 'platform' };
         if (args.path === './local.js' && args.importer.endsWith('library.js')) return { path: 'machine', namespace: 'platform' };
-        if (/[\\/]integrations[\\/]genoffice[\\/]pptx-[\w-]+\.mjs$/.test(args.path)) return { path: path.posix.basename(args.path), namespace: 'office' };
+        if (!office && /[\\/]integrations[\\/]genoffice[\\/]pptx-[\w-]+\.mjs$/.test(args.path)) return { path: path.posix.basename(args.path), namespace: 'office' };
         // 2026-12-18 user request: PDF → HWPX on Pages too — server/pdf-convert.js (worker threads + WASM fallback) is replaced by the in-place pdf2 engine
         if (args.path === './pdf-convert.js' && /[\\/]server[\\/]service\.js$/.test(args.importer)) return { path: shim('pdf-convert.js') };
       });
@@ -173,6 +211,7 @@ export async function buildWorker(output) {
       b.onLoad({ filter: /.*/, namespace: 'inprocess' }, args => {
         let contents = fs.readFileSync(path.join(root, args.path), 'utf8');
         if (contents.includes(ENTRY_LINE)) contents = once(contents, ENTRY_LINE, 'await runWorker();', args.path);
+        if (office) contents = adaptOffice(args.path, contents);
         contents = inProcess(contents, args.path);
         return { contents: contents.replaceAll('import.meta.url', JSON.stringify('file:///project/' + args.path)), resolveDir: path.dirname(path.join(root, args.path)), loader: 'js' };
       });
@@ -183,11 +222,12 @@ export async function buildWorker(output) {
       b.onLoad({ filter: /[\\/](server|engine)[\\/].*\.js$/ }, args => {
         if (!args.path.startsWith(root + path.sep) || args.path.includes(path.sep + 'node_modules' + path.sep)) return;
         const relative = posix(path.relative(root, args.path));
-        return { contents: adapt(relative, fs.readFileSync(args.path, 'utf8')).replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)), resolveDir: path.dirname(args.path), loader: 'js' };
+        const source = office ? adaptOffice(relative, fs.readFileSync(args.path, 'utf8')) : fs.readFileSync(args.path, 'utf8');
+        return { contents: adapt(relative, source).replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)), resolveDir: path.dirname(args.path), loader: 'js' };
       });
     } }] });
   // 이 저장소의 Pages 워크플로는 server·engine·web·studio 만 받는다 — 다른 폴더의 소스가 섞이면 그쪽 빌드가 깨진다
-  const stray = Object.keys(result.metafile.inputs).map(posix).filter(f => !f.includes('node_modules/') && !/^[\w-]+:/.test(f) && /^(?:\.\.\/)*(?:[\w.-]+\/)*(?:integrations|scripts|cli|agent|office-tabs)\//.test(posix(path.relative(root, path.resolve(f)))));
+  const stray = Object.keys(result.metafile.inputs).map(posix).filter(f => !f.includes('node_modules/') && !/^[\w-]+:/.test(f) && !(office && /(?:^|\/)integrations\/genoffice\//.test(f)) && /^(?:\.\.\/)*(?:[\w.-]+\/)*(?:integrations|scripts|cli|agent|office-tabs)\//.test(posix(path.relative(root, path.resolve(f)))));
   if (stray.length) throw Error('서비스 워커에 다른 폴더의 소스가 섞였습니다: ' + stray.join(', '));
   return { worker: size(output), library: size(path.join(path.dirname(output), libName)), libName };
 }

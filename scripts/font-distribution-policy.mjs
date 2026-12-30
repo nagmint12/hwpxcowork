@@ -7,7 +7,7 @@ const knownNames=new Set(policy.excludedFingerprints.filter(r=>r.name).map(r=>r.
 // [hwpx-cowork] 2026-12-02 사용자 승인: GenOffice 원본 글꼴(고치지 않은 그대로)은 GenOffice 빌드 결과 자리에서만 허용 — scripts/genoffice-fonts.mjs
 const genofficeList=new URL('./genoffice-approved-fonts.json',import.meta.url);
 const genofficeFonts=new Set(fs.existsSync(genofficeList)?JSON.parse(fs.readFileSync(genofficeList,'utf8')).fonts.map(f=>f.sha256):[]);
-export const GENOFFICE_FONT_PLACES=/(^|\/)(integrations\/genoffice\/(electron-host|web-docs|web-apps\/[a-z]+)\/dist|vendor\/genoffice-cli)\//;
+export const GENOFFICE_FONT_PLACES=/(^|\/)(integrations\/genoffice\/(electron-host|web-docs|web-apps\/[a-z]+)\/dist|vendor\/genoffice-cli|github-pages\/office-dist)\//;   // office-dist = 웹 편집기의 PPT 묶음(2026-12-30)
 export const isGenofficeFont=(name,hash)=>genofficeFonts.has(hash)&&GENOFFICE_FONT_PLACES.test(name.replaceAll('\\','/'));
 const retired=Buffer.from('{"schema":1,"primary":{"version":2022,"defaults":');
 export function createFontDistributionGuard({excluded=policy.excludedFingerprints,approved=policy.approvedAssets,sourceBytes=[]}={}){

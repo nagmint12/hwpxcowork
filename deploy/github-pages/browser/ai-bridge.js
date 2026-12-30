@@ -7,6 +7,9 @@ const ROUTES = [
   ['*', /^\/mcp$/], ['GET', /^\/api\/(?:config|me|me\/ai-run|me\/ai-sessions\/runner|agent\/(?:events|status)|work-files\/[^/]+)$/], ['PUT', /^\/api\/me\/(?:ai-run\/catalog|ai-sessions\/runner)$/],
   ['POST', /^\/api\/(?:me\/ai-sessions\/runner\/(?:claim|done)|agent\/requests\/claim)$/],
   ['GET', /^\/api\/docs\/[^/]+\/(?:requests\/\d+(?:\/(?:claim|brief))?|attachments(?:\/[^/]+(?:\/[^/]+)?)?)$/], ['POST', /^\/api\/docs\/[^/]+\/requests\/\d+\/(?:start|finish|files|question-usage|usage)$/],
+  // PPT(office.js — PPT 없이 지은 사이트에서는 404 로 답한다)
+  ['*', /^\/mcp\/pptx$/], ['POST', /^\/api\/office-agent\/(?:claim|[^/]+\/requests\/\d+\/(?:fail|renew|usage))$/], ['GET', /^\/api\/office-agent\/[^/]+\/requests\/\d+$/],
+  ['GET', /^\/api\/office\/[^/]+\/attachments\/[^/]+$/], ['POST', /^\/api\/office\/[^/]+\/requests\/\d+\/files$/],
 ];
 export const allowed = (method, path) => ROUTES.some(([m, re]) => (m === '*' || m === method) && re.test(path));
 /** 연결 프로그램이 연 주소의 # 조각: #connect=<포트>.<토큰> */
