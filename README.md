@@ -52,7 +52,7 @@
 
 ## 2. 데모
 
-[rhwp](https://github.com/edwardkim/rhwp) 편집기를 바탕으로 다음 기능을 더했습니다.
+HWPX 문서를 한/글과 호환되게 편집하고, AI의 제안을 검토해 반영하며, 여러 사람이 함께 고치는 프로그램입니다.
 
 ### (1) AI 반영
 
@@ -90,6 +90,8 @@ Windows에서는 탐색기에서 HWPX·HWP를 두 번 눌러 앱으로 엽니다
 HWPX와 함께 DOCX·PPTX·XLSX·PDF·Markdown·HTML을 탭으로 열어 편집합니다([GenOffice](https://github.com/genspark-ai/genoffice) 사용).
 
 PPT도 기관 서식을 배웁니다. 예시 발표자료 하나로 서식을 배워 두면 새 발표자료를 같은 모양으로 쓰고, [**반영**]을 누르면 슬라이드가 차례로 채워집니다.
+
+<img src="docs/assets/readme-ppt-apply.webp" width="100%" alt="빈 발표자료에서 AI 제안의 [반영]을 누르자 표지의 제목이 써지고 뒤 장이 차례로 지나가며 슬라이드 12장이 채워지는 화면">
 
 설치 앱에서는 PDF를 PPTX로도 바꿉니다. 글과 표를 고칠 수 있는 슬라이드가 됩니다.
 
