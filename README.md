@@ -13,7 +13,7 @@
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
-| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[1.0.0 ZIP `HwpxCowork-macOS-1.0.0-20261231.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
+| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[1.0.1 ZIP `HwpxCowork-macOS-1.0.1-20261231.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[1.0.4 APK `HwpxCowork-Android-1.0.4-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX와 PPTX를 열어 편집하고 저장, PDF를 HWPX나 PPTX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 | Claude 플러그인 | **[0.6.2 ZIP `hwpx-cowork-editor-0.6.2-claude.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서와 PPT를 만들고 고치기, PDF를 한글 문서나 PPT로 바꾸기, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
@@ -47,8 +47,9 @@
 3. 처음 실행할 때 Windows 앱과 같이 사용 방식(혼자 쓰기·여러 사람과 함께 쓰기·AI 실행기만)을 고릅니다.
 
 - AI 실행기는 macOS 12에서 Codex·Gemini CLI, macOS 13 이상에서 Claude Code·Antigravity까지 쓸 수 있습니다.
-- Windows 앱과 달리 Excel 편집, [**외부 접속 열기**], 자동 업데이트, PDF 보기 화면의 [**텍스트 인식**]이 없습니다. 새 판은 새 ZIP을 받아 앱을 바꿉니다(설정·문서 기록은 남습니다).
-- 실제 Mac에서 충분히 확인하지 못한 시험판입니다. 문제가 있으면 [Issues](https://github.com/nagmint12/hwpxcowork/issues)로 알려 주세요.
+- Windows 앱과 달리 Excel 편집, [**외부 접속 열기**], 자동 업데이트가 없습니다. PDF 보기 화면의 [**텍스트 인식**]은 macOS 13 이상에서 됩니다. 새 판은 새 ZIP을 받아 앱을 바꿉니다(설정·문서 기록은 남습니다).
+- 1.0.0과 그 이전 버전은 ZIP을 Finder에서 풀면 앱이 "손상되었습니다"라며 열리지 않을 수 있습니다. 1.0.1을 받으세요.
+- 시험판입니다. macOS 15(Intel)와 macOS 26(Apple Silicon)에서 설치와 문서 열기·저장·PDF 변환을 확인했고, AI에 로그인해서 맡기는 것은 확인하지 못했습니다. 문제가 있으면 [Issues](https://github.com/nagmint12/hwpxcowork/issues)로 알려 주세요.
 
 ## 2. 데모
 
