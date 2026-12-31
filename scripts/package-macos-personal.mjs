@@ -277,7 +277,7 @@ for (const arch of requested) {
     '4. 처음 켜면 "혼자 쓰기", "여러 사람과 함께 쓰기", "AI 실행기만" 가운데 하나를 고릅니다.',
     '',
     '들어 있는 것',
-    '- 한글 문서(HWPX·HWP) 편집, 내 Mac 폴더 연결, 튜토리얼, PDF → 한글 문서 바꾸기, Word·PowerPoint·PDF 보기와 편집.',
+    '- 한글 문서(HWPX·HWP) 편집, 내 Mac 폴더 연결, 튜토리얼, PDF → 한글 문서·PPT 바꾸기, Word·PowerPoint·PDF 보기와 편집.',
     '- 별도 Node 설치·터미널 명령·서버 주소·로그인 토큰 입력이 필요 없습니다.',
     '',
     'AI 연결(메뉴 [AI → 실행기 관리])',

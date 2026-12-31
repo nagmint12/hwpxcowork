@@ -69,6 +69,22 @@ test('환경 정리: API 키·주소·바깥 세션 표시·NODE_OPTIONS·HWPX �
   assert.equal(claudeEnvironment({ ...original, MAX_MCP_OUTPUT_TOKENS: '120000' }).MAX_MCP_OUTPUT_TOKENS, '120000');
 });
 
+test('환경 정리: USER 를 넘긴다 — Mac 의 Claude Code 는 USER 가 없으면 로그인했어도 로그아웃으로 답한다(2026-12-31 사용자 보고)', async () => {
+  const who = { userName: () => 'os-account' };
+  for (const platform of ['darwin', 'linux', 'win32']) assert.equal(claudeEnvironment({ HOME: '/Users/a', USER: 'a' }, { platform, ...who }).USER, 'a', platform);
+  // Mac 에서 비어 있으면 OS 계정 이름, 다른 OS 에는 만들어 넣지 않는다. 계정 이름을 못 읽어도 멈추지 않는다
+  for (const env of [{}, { USER: '' }]) assert.equal(claudeEnvironment(env, { platform: 'darwin', ...who }).USER, 'os-account');
+  for (const platform of ['linux', 'win32']) assert.equal(claudeEnvironment({}, { platform, ...who }).USER, undefined, platform);
+  assert.equal(claudeEnvironment({}, { platform: 'darwin', userName: () => { throw new Error('no passwd entry'); } }).USER, undefined);
+  // 준비 점검이 실제로 띄우는 CLI 까지 USER 가 간다
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-claude-user-'));
+  try {
+    const launch = await fakeClaude(temp, { mode: 'needs-user' });
+    const state = await checkClaudeCode({ env: { ...process.env, USER: 'a' }, resolveCommand: async () => launch });
+    assert.deepEqual([state.ready, state.authenticated, state.subscription], [true, true, 'max'], state.reason);
+  } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
 test('MCP 도구 설명이 잘리지 않는다: 설명 한도가 edit 설명(op 꼴 목록)보다 넉넉하고, 사용자가 정한 값은 그대로', async () => {
   // 2026-12-27: Claude Code 는 4,096자(2.1.296 전 2,048자)를 넘는 도구 설명을 자른다 — edit 설명의 뒤쪽 op 가 모델에 닿지 않았다
   const key = 'CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH'; const limit = Number(claudeEnvironment({})[key]);

@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { HwpxDoc } from '../engine/doc.js';
 import { startServer, fixture } from './helpers/server.mjs';
-import { walkFolder, walkFolderAsync, acceptDocs, safeName } from '../server/local-folders.js';
+import { walkFolder, walkFolderAsync, acceptDocs, safeName, renameTaken } from '../server/local-folders.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -425,4 +425,19 @@ test('문서함 목록: 지난 훑기 결과로 바로 답하고 뒤에서 다�
     const made = await A('/api/docs', { method: 'POST', body: { title: '앱에서 만듦', space: 'private', folderId: root.id } }).catch(() => null);
     if (made) assert.ok((await lib()).docs.some((d) => d.title === '앱에서 만듦'), '앱에서 만든 문서는 바로');
   }
+});
+
+test('이름 바꾸기: 대소문자만 다른 이름이라도 다른 파일이면 덮어쓰지 않는다(대소문자를 구분하는 Mac 디스크, 2026-12-31)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-case-'));
+  try {
+    const a = path.join(tmp, 'Report.hwpx'); const other = path.join(tmp, 'other.hwpx'); fs.writeFileSync(a, 'A'); fs.writeFileSync(other, 'B');
+    // 다른 파일(이 PC 는 대소문자를 구분하지 않아 이름이 다른 두 파일로 대신한다) — sameKey 는 부르는 쪽이 '대소문자만 다르다'고 본 것
+    assert.equal(renameTaken(a, other, true, 'darwin'), true);
+    // 같은 파일의 대소문자만 바꾸기는 된다(대소문자를 구분하지 않는 디스크에서만 볼 수 있다)
+    const same = path.join(tmp, 'report.hwpx'); if (fs.existsSync(same)) assert.equal(renameTaken(a, same, true, 'darwin'), false);
+    fs.linkSync(a, path.join(tmp, 'same-inode.hwpx')); assert.equal(renameTaken(a, path.join(tmp, 'same-inode.hwpx'), true, 'darwin'), false);
+    assert.equal(renameTaken(a, path.join(tmp, 'none.hwpx'), true, 'darwin'), false); assert.equal(renameTaken(a, other, false, 'darwin'), true);
+    assert.equal(renameTaken(path.join(tmp, 'gone.hwpx'), other, true, 'darwin'), true, '원래 파일이 없어도 다른 파일의 자리는 차지하지 않는다');
+    assert.equal(renameTaken(a, same, true, 'win32'), false); assert.equal(renameTaken(a, other, false, 'win32'), true);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

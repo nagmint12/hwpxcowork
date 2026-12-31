@@ -167,10 +167,18 @@ export function codexUsage(stdout) {
   return usage;
 }
 
+/** [hwpx-cowork] 2026-12-31 Mac 의 CLI 는 USER 로 저장된 로그인을 찾기도 한다 — Claude Code 는 USER 가 없으면 로그인했어도 loggedIn: false 다(2.1.357, 사용자 보고: env -i 에 USER 하나만 더하면 로그인으로 나옴).
+ *  비어 있으면(USER 없이 뜬 실행기) OS 계정 이름으로 채운다. 이름을 못 읽으면 그대로 두고 로그인 점검이 알린다. 네 실행기가 함께 쓴다 */
+export function fillMacUser(clean, { platform = process.platform, userName = () => os.userInfo().username } = {}) {
+  if (platform === 'darwin' && !clean.USER) { try { const name = userName(); if (name) clean.USER = name; } catch { /* 계정 정보 없음 */ } }
+  return clean;
+}
+
 /** OS·로그인 저장소·네트워크에 필요한 값만 남긴다. 원래 env 객체는 수정하지 않는다. */
-export function codexEnvironment(env = process.env) {
-  const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_RUNTIME_DIR|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|LANG|LC_ALL)$/i;
+export function codexEnvironment(env = process.env, account = {}) {
+  const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|USER|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_RUNTIME_DIR|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|LANG|LC_ALL)$/i;
   const clean = Object.fromEntries(Object.entries(env).filter(([key, value]) => allowed.test(key) && typeof value === 'string'));
+  fillMacUser(clean, account);
   clean.NO_COLOR = '1';
   return clean;
 }

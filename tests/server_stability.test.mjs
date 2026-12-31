@@ -9,7 +9,8 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { startManagedServer } from '../server/launcher.js';
-import { createJournal, readJson, requestControl, recoveryPaths, setIntent, atomicJson } from '../server/recovery-state.js';
+import { clearStaleSocket } from '../server/desktop-pipe.js';
+import { createJournal, readJson, requestControl, recoveryPaths, setIntent, atomicJson, controlEndpoint } from '../server/recovery-state.js';
 import { watchdogTick } from '../server/watchdog.js';
 import { stopManagedServer } from '../server/control-cli.js';
 import { startServer } from './helpers/server.mjs';
@@ -197,4 +198,21 @@ test('bad WebSocket frames, invalid UTF-8 and oversized messages close only the 
       assert.equal((await srv.api('a')(`/api/docs/${doc.id}`)).version, 1);
     }
   } finally { await srv.stop(); }
+});
+
+test('제어 소켓: 경로가 유닉스 소켓 한도를 넘으면 임시 폴더의 짧은 이름으로(긴 Mac 계정 이름, 2026-12-31)', () => {
+  const runtime = (user) => `/Users/${user}/Library/Application Support/Hwpx Cowork/personal/data/runtime`; const key = 'a'.repeat(20);
+  const at = (user, platform = 'darwin') => controlEndpoint(runtime(user), key, { platform, tmpdir: '/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T' }).replaceAll('\\', '/');
+  assert.equal(at('kim'), runtime('kim') + '/control.sock', '짧으면 예전 자리 그대로');
+  assert.equal(at('u'.repeat(21)), runtime('u'.repeat(21)) + '/control.sock'); assert.equal(Buffer.byteLength(at('u'.repeat(21))), 103);
+  for (const user of ['u'.repeat(22), 'u'.repeat(35), '가'.repeat(10)]) { const p = at(user); assert.match(p, /\/T\/hwpx-a{20}\.sock$/); assert.ok(Buffer.byteLength(p) <= 103, p); }
+  assert.equal(at('x', 'win32'), '//./pipe/hwpx-cowork-' + key);
+});
+
+test('개인 연결 소켓: 강제로 끝난 서버가 남긴 파일을 치운다(2026-12-31)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-ipc-')); const socketPath = path.join(dir, 'app.sock');
+  try {
+    fs.writeFileSync(socketPath, ''); clearStaleSocket({ socketPath }, 'win32'); assert.ok(fs.existsSync(socketPath), 'Windows 는 이름 있는 파이프라 건드리지 않는다');
+    clearStaleSocket({ socketPath }, 'darwin'); assert.ok(!fs.existsSync(socketPath)); clearStaleSocket({ socketPath }, 'darwin');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -138,6 +138,15 @@ export async function walkFolderAsync(root, { skip = () => false, accept = accep
 }
 
 /** instanceId: 이 서버 프로세스의 표식(/api/config 의 nonce) — 검토 서버로 자기 자신을 등록하지 못하게 */
+/** 이름을 바꿀 자리에 다른 파일이 있는가. sameKey = 대소문자만 다른 이름 — 보통은 그 파일 자신이지만, 대소문자를 구분하는 Mac 디스크(APFS)에서는 다른 문서일 수 있어
+ *  장치·파일 번호로 견준다(2026-12-31 — 견주지 않으면 rename 이 그 문서를 덮어쓴다). Windows 는 예전대로 이름만 본다 */
+export function renameTaken(from, to, sameKey, platform = process.platform) {
+  if (!fs.existsSync(to)) return false;
+  if (!sameKey) return true;
+  if (platform === 'win32') return false;
+  try { const a = fs.statSync(from, { bigint: true }); const b = fs.statSync(to, { bigint: true }); return a.dev !== b.dev || a.ino !== b.ino; } catch { return true; }
+}
+
 export function createLocalFolders({ config, service, instanceId = '', log = (m) => console.error(m), fetchImpl = null, platform = process.platform }) {
   const store = service.store;
   const file = path.join(config.dataDir, 'local-folders.json');
@@ -1033,7 +1042,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     const rel = `${meta.local.rel.slice(0, meta.local.rel.lastIndexOf('/') + 1)}${name}`;
     if (rel === meta.local.rel) return base;
     const from = absOf(link, meta.local.rel); const to = absOf(link, rel);
-    if (keyOf(rel) !== keyOf(meta.local.rel) && fs.existsSync(to)) throw fail('NAME_TAKEN', `같은 이름의 파일이 이미 있습니다: ${name}`, 409);
+    if (renameTaken(from, to, keyOf(rel) === keyOf(meta.local.rel), platform)) throw fail('NAME_TAKEN', `같은 이름의 파일이 이미 있습니다: ${name}`, 409);
     if (fs.existsSync(from)) {
       try { moveFile(from, to); } catch (e) { if (BUSY.has(e.code)) throw busy('파일 이름을 바꾸지 못했습니다'); throw fail('LOCAL_WRITE', `파일 이름을 바꾸지 못했습니다: ${e.code || e.message}`, 409); }
       const st = fs.statSync(to);

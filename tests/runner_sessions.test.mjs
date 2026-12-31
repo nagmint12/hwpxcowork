@@ -11,7 +11,7 @@ import { createApiWorker } from '../server/worker.js';
 import { ClaudeCodeProposer } from '../server/claude-cli-ai.js';
 import { CodexProposer } from '../server/codex-ai.js';
 import { GoogleCliProposer } from '../server/google-cli-ai.js';
-import { RunnerSessions, folderTitle, rootProblem } from '../server/runner-sessions.js';
+import { RunnerSessions, folderTitle, rootProblem, trashFolder } from '../server/runner-sessions.js';
 import { conversationForgetters } from '../server/runner-conversations.js';
 import { cleanPath, cleanPrefs, DEFAULT_PREFS, extraFolders } from '../server/ai-session-prefs.js';
 import { removeTree } from '../server/fs-safe.js';
@@ -295,4 +295,13 @@ test('서버·실행기: 세 회사 AI 가 같은 폴더에서 이어 일하고,
   assert.equal(x.cwd, path.join(base, '내 자리', '모든 문서')); assert.equal(y.cwd, x.cwd); assert.equal(y.resume, x.id);
   for (const w of workers) await w.stop(); workers.length = 0;
   assert.equal((await srv.api('a').res('/api/me/ai-sessions/commands', { method: 'POST', body: { host: host.host, key: (await api('/api/me/ai-sessions')).hosts[0].sessions[0].key, action: 'open' } })).status, 409, '실행기가 꺼져 있으면 알린다');
+});
+
+test('작업 폴더 지우기: Mac 은 휴지통으로 옮기고, 못 옮기면 지우지 않고 멈춘다(2026-12-31)', async (t) => {
+  const home = temp(t); const dir = path.join(home, '보고서 작업'); const make = () => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, '결과.txt'), '내 파일'); };
+  make(); await assert.rejects(trashFolder(dir, { platform: 'darwin', home }), { code: 'SESSION_IN_USE' }); assert.equal(fs.readFileSync(path.join(dir, '결과.txt'), 'utf8'), '내 파일', '휴지통이 없으면 그대로 둔다');
+  fs.mkdirSync(path.join(home, '.Trash')); await trashFolder(dir, { platform: 'darwin', home }); assert.ok(!fs.existsSync(dir));
+  await new Promise((r) => setTimeout(r, 5)); make(); await trashFolder(dir, { platform: 'darwin', home });
+  const kept = fs.readdirSync(path.join(home, '.Trash')); assert.equal(kept.length, 2, '같은 이름을 두 번 지워도 앞 것을 덮지 않는다');
+  for (const k of kept) { assert.match(k, /^보고서 작업 \d{4}-/); assert.equal(fs.readFileSync(path.join(home, '.Trash', k, '결과.txt'), 'utf8'), '내 파일'); }
 });

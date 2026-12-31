@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CodexProposer, checkCodex, codexEnvironment, codexMcpPrompt, codexExecArgs, codexUsage, codexWebNote, CODEX_WEB_ACCESS_CONFIG } from '../server/codex-ai.js';
+import { CodexProposer, checkCodex, codexEnvironment, fillMacUser, codexMcpPrompt, codexExecArgs, codexUsage, codexWebNote, CODEX_WEB_ACCESS_CONFIG } from '../server/codex-ai.js';
 import { codexToolPolicy } from '../server/codex-mcp.js';
 import { V3_BRIEF_INTRO } from '../server/editor-instructions.js';
 import { fakeCodex } from './helpers/codex-cli.mjs';
@@ -281,4 +281,12 @@ test('내장 도구 줄이기: 기본 꺼짐, HWPX_COWORK_CODEX_LEAN_TOOLS=1 이
     assert.ok(has(on, '-c', 'web_search="live"') && !on.includes('web_search="disabled"') && has(on, '--disable', 'image_generation') && has(on, '--disable', 'goals'), JSON.stringify(on));
     assert.ok(has(on, '-c', 'mcp_servers.hwpx.required=true'), 'MCP 연결은 그대로');
   }
+});
+
+test('환경 정리: USER 를 넘기고 Mac 에서 비어 있으면 OS 계정 이름으로 채운다(Codex·Gemini CLI·Antigravity 가 함께 쓴다, 2026-12-31)', () => {
+  const userName = () => 'os-account';
+  assert.equal(codexEnvironment({ HOME: '/Users/a', USER: 'a' }, { platform: 'darwin', userName }).USER, 'a');
+  assert.equal(codexEnvironment({ HOME: '/Users/a' }, { platform: 'darwin', userName }).USER, 'os-account');
+  for (const platform of ['win32', 'linux']) assert.equal(codexEnvironment({}, { platform, userName }).USER, undefined, platform);
+  assert.deepEqual(fillMacUser({}, { platform: 'darwin', userName: () => { throw new Error('no passwd entry'); } }), {});
 });

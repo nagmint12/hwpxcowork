@@ -1,6 +1,7 @@
 // HWPX 공동 검토 서버: 웹 UI + REST API + WebSocket + MCP(Streamable HTTP) + 편집기(/studio/)
 import http from 'node:http';
 import { desktopService } from './desktop-service.js';
+import { clearStaleSocket } from './desktop-pipe.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -661,6 +662,7 @@ try { exampleSeed = await seedExampleDocs({ service, config: cfg, kinds: 'hwpx' 
 catch (e) { exampleSeed = { seeded: [], errors: [e.message] }; }
 // [hwpx-cowork] 2026-12-22 문서 정보(meta.json)를 접속 받기 전에 한 번 읽어 둔다 — 첫 목록·첫 AI 훑기가 메인을 멈추지 않게(문서 715건 0.4~0.7초)
 try { store.peekList(); } catch (e) { console.error('[저장소] 미리 읽기:', e.message); }
+if (pipeSession) clearStaleSocket(pipeSession);   // [hwpx-cowork] 2026-12-31 비정상 종료 뒤 다시 켜질 때(Mac)
 server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port, host: cfg.host }, () => {
   try { if (!docWorkers) service.warmStartup?.(); } catch { /* [hwpx-cowork] 2026-12-11 마스터 캐시 미리 데움(표준서식) — 실패해도 서버는 그대로 */ }
   if (!pipeSession && cfg.port === 0) {

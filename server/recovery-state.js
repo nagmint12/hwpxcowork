@@ -2,6 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
+import os from 'node:os';
+
+/** 제어 소켓 자리. 유닉스 소켓 경로는 macOS 103·Linux 107바이트까지다 — Mac 앱의 설정 폴더(~/Library/Application Support/Hwpx Cowork/personal/…)는 계정 이름이
+ *  22자면 넘어 서버가 켜지지 않거나 비정상 종료 뒤 다시 켜지지 못한다(2026-12-31). 넘으면 이 설정만의 이름으로 임시 폴더에 둔다 */
+export function controlEndpoint(runtimeDir, key, { platform = process.platform, tmpdir = os.tmpdir() } = {}) {
+  if (platform === 'win32') return `\\\\.\\pipe\\hwpx-cowork-${key}`;
+  const file = path.join(runtimeDir, 'control.sock');
+  return Buffer.byteLength(file) <= (platform === 'linux' ? 107 : 103) ? file : path.join(tmpdir, `hwpx-${key}.sock`);
+}
 
 export function recoveryPaths(root, env = process.env) {
   const configFile = path.resolve(root, env.HWPX_COWORK_CONFIG || 'config.json');
@@ -10,7 +19,7 @@ export function recoveryPaths(root, env = process.env) {
   const dataDir = env.HWPX_COWORK_DATA_DIR ? path.resolve(root, env.HWPX_COWORK_DATA_DIR) : path.resolve(path.dirname(configFile), config.dataDir || 'data');
   const runtimeDir = path.join(dataDir, 'runtime');
   const key = crypto.createHash('sha256').update(process.platform === 'win32' ? configFile.toLowerCase() : configFile).digest('hex').slice(0, 20);
-  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\hwpx-cowork-${key}` : path.join(runtimeDir, 'control.sock');
+  const endpoint = controlEndpoint(runtimeDir, key);
   return { configFile, runtimeDir, endpoint, stateFile: path.join(runtimeDir, 'server-state.json'), intentFile: path.join(runtimeDir, 'intent.json'), key, config };
 }
 

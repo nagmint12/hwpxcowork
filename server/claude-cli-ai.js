@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { runProcess, cleanupRunDirectory, removeRunDirectory } from './codex-ai.js';
+import { runProcess, cleanupRunDirectory, removeRunDirectory, fillMacUser } from './codex-ai.js';
 import { extraFolders, permissionNote } from './ai-session-prefs.js';
 import { claudePersonalMcp, claudePersonalPlugin, stalePersonal, personalToolsNote } from './runner-personal.js';
 import { validateCodexJob } from './codex-mcp.js';
@@ -114,9 +114,10 @@ export function claudeCutOff(stdout = '', stderr = '', code = null) {
 }
 
 /** OS·로그인 저장소·네트워크에 필요한 값만 남긴다(ANTHROPIC_* 키·주소, 클라우드 제공자 설정, 바깥 Claude Code 세션 표시는 넘기지 않는다) */
-export function claudeEnvironment(env = process.env) {
-  const allowed = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|USERNAME|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_RUNTIME_DIR|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_GIT_BASH_PATH|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|LANG|LC_ALL)$/i;
+export function claudeEnvironment(env = process.env, account = {}) {
+  const allowed = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|USERNAME|USER|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_RUNTIME_DIR|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_GIT_BASH_PATH|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|LANG|LC_ALL)$/i;
   const clean = Object.fromEntries(Object.entries(env).filter(([key, value]) => allowed.test(key) && typeof value === 'string'));
+  fillMacUser(clean, account);   // [hwpx-cowork] 2026-12-31 USER 가 없으면 로그인을 못 찾는다(server/codex-ai.js)
   clean.NO_COLOR = '1';
   clean.DISABLE_AUTOUPDATER = '1';   // 요청을 처리하는 도중 스스로 업데이트하지 않는다(업데이트는 쉬는 동안 server/cli-update.js)
   // [hwpx-cowork] 2026-12-11 MCP 도구 결과 한도(기본 25,000 토큰 — 넘으면 대화에 싣지 않고 파일로 돌린다): 긴 기관 서식 SKILL.md(140,000자 ≈ 7만 토큰)와

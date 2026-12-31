@@ -37,6 +37,8 @@ export const DESKTOP_PATCHES = Object.freeze([
   ['host.mjs', 'support: () => ({ available: this.state.aiSupported, message: this.state.aiSupportMessage }),',
     "support: (ai) => (ai ? desktopAiSupport(process.platform, os.release(), ai) : { available: this.state.aiSupported, message: this.state.aiSupportMessage }),",
     '실행기를 켤 때 그 AI 로 판정'],
+  ['host.mjs', "  const oldPath = Object.entries(clean).find(", "  if (!clean.USER) { try { clean.USER = os.userInfo().username; } catch { /* 계정 정보 없음 */ } }\n  const oldPath = Object.entries(clean).find(",
+    '앱이 띄우는 서버·실행기·로그인 명령이 모두 같은 USER 를 쓰게(2026-12-31) — 로그인과 로그인 확인의 USER 가 다르면 로그인해도 다시 요구한다'],
   ['runners.mjs', 'const support = this.#support() || {};', 'const support = this.#support(runner.ai) || {};', '실행기를 켤 때 그 AI 로 판정'],
   ['desktop-ai.mjs', 'const support = desktopAiSupport(process.platform, os.release());', 'const support = desktopAiSupport(process.platform, os.release(), provider);',
     'CLI 설치·로그인도 그 AI 로 판정'],

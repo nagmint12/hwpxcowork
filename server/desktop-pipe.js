@@ -36,11 +36,18 @@ export function writePipeSession(profile, session) {
   fs.renameSync(temp, file);
 }
 
+/** 끝난 서버가 남긴 유닉스 소켓 파일을 지운다(2026-12-31). 남아 있으면 다시 켠 서버가 EADDRINUSE 로 멈춘다. 자리는 이 앱이 만든 무작위 폴더라 다른 서버의 것이 아니다 */
+export function clearStaleSocket(session, platform = process.platform) {
+  if (platform === 'win32') return;
+  try { fs.unlinkSync(session.socketPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
 export function clearPipeSession(profile, session) {
   try {
     if (readPipeSession(profile).key === session.key) fs.unlinkSync(path.join(profile, sessionFile));
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (process.platform !== 'win32') {
+    clearStaleSocket(session);   // 강제로 끝난 서버는 소켓 파일을 남긴다 — 남으면 폴더를 지우지 못해 앱이 오류로 멈춘다
     try { fs.rmdirSync(path.dirname(session.socketPath)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
 }

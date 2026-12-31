@@ -1,7 +1,7 @@
 // 실제 모델·로그인 없이 Claude Code(claude -p)의 프로세스 경계를 흉내 내는 시험용 CLI(server/claude-cli-ai.js 시험).
 // 진짜 claude 처럼 --mcp-config 의 stdio 서버를 자기 환경 변수를 물려 띄우고(2026-11-13 실제 claude 2.1.322 로 확인한 동작),
 // stream-json 으로 init·assistant(tool_use)·result 줄을 낸다. 로그인 상태는 auth 파일 글('ready'·'logout')로 바꾼다.
-// mode: inspect(기본) · slow · fail · limit · session-lost · mcp-down · old·api·logout(준비 검사) · v3(읽고 edit(done)) · v2(옛 이름 — v3 서버에 read(view='map') 로)
+// mode: inspect(기본) · slow · fail · limit · session-lost · mcp-down · old·api·logout·needs-user(준비 검사 — needs-user 는 Mac 처럼 USER 가 없으면 로그아웃으로 답한다) · v3(읽고 edit(done)) · v2(옛 이름 — v3 서버에 read(view='map') 로)
 //   · mcp(MCP v3 작업 도구로 task → read → edit → finish — 2026-12-03 예전 연결 도구에서 바꿈). 'workspace'(내용·서식 나눠 처리 실험)는 그 실험과 함께 지웠다.
 //   · cut-once·cut-always(2026-12-13 사례 e5-cc-fail1): MCP 로 읽고(첫 실행은 메모 하나도 저장) 생각 줄(system/thinking_tokens)을 내다 결과 줄 없이 종료 코드 1.
 //     cut-once 는 둘째 실행부터 v3 처럼 끝낸다(실행 차례는 receipt + '.runs', 끊긴 실행의 기록은 receipt + '.cut<n>.json')
@@ -28,7 +28,7 @@ if (args[0] === '--help') {
   process.exit(0);
 }
 if (args[0] === 'auth' && args[1] === 'status') {
-  const loggedOut = mode === 'logout' || (auth !== '-' && fs.readFileSync(auth, 'utf8') !== 'ready');
+  const loggedOut = mode === 'logout' || (mode === 'needs-user' && !process.env.USER) || (auth !== '-' && fs.readFileSync(auth, 'utf8') !== 'ready');
   if (loggedOut) { console.log(JSON.stringify({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' })); process.exit(1); }
   if (mode === 'api') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty', apiKeySource: 'ANTHROPIC_API_KEY' })); process.exit(0); }
   console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max', email: 'private-person@example.invalid', orgName: 'PRIVATE_ORG' }));

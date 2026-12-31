@@ -97,8 +97,15 @@ function snapshot(dir, skip = [], max = FILES_MAX) {
   walk(dir, ''); return { files: out, bytes };
 }
 
-/** 휴지통으로 보낸다(Windows) — 되살릴 수 있게. 그 밖의 OS 는 지운다. 경로는 환경 변수로 넘긴다(명령줄에 싣지 않음) */
-export async function trashFolder(target, { spawn = nodeSpawn, platform = process.platform, env = process.env } = {}) {
+/** 휴지통으로 보낸다(Windows·Mac) — 되살릴 수 있게. 그 밖의 OS 는 지운다. 경로는 환경 변수로 넘긴다(명령줄에 싣지 않음).
+ *  Mac(2026-12-31): 화면이 '휴지통으로 옮깁니다'라고 하므로 ~/.Trash 로 옮긴다. 옮기지 못하면(다른 디스크·권한) 지우지 않고 멈춘다 */
+export async function trashFolder(target, { spawn = nodeSpawn, platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+  if (platform === 'darwin') {
+    const stamp = new Date().toISOString().slice(0, 23).replace('T', ' ').replaceAll(':', '.');
+    try { fs.renameSync(target, path.join(home, '.Trash', `${path.basename(target)} ${stamp}`)); }
+    catch { throw fault('SESSION_IN_USE', '작업 폴더를 휴지통으로 옮기지 못했습니다 — 폴더를 열어 Finder 에서 직접 휴지통으로 옮겨 주세요'); }
+    return;
+  }
   if (platform !== 'win32') { const r = await removeRunDirectory(target); if (!r.removed) throw fault('SESSION_IN_USE', '다른 프로그램이 쓰는 파일이 있어 다 지우지 못했습니다'); return; }
   const script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:HWPX_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin', 'ThrowException')";
   await new Promise((resolve, reject) => {

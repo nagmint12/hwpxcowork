@@ -31,6 +31,10 @@ test('Mac 판 고침: 사본에만 들어가고 개발 deploy/desktop 은 그대
   assert.match(fs.readFileSync(path.join(src, 'main.mjs'), 'utf8'), /const patchesOn = process\.platform !== 'darwin' && app\.isPackaged/);
   assert.match(fs.readFileSync(path.join(src, 'runners.mjs'), 'utf8'), /this\.#support\(runner\.ai\)/);
   for (const f of [path.join(src, 'desktop-ai.mjs'), path.join(app, 'scripts/desktop-ai.mjs')]) assert.match(fs.readFileSync(f, 'utf8'), /desktopAiSupport\(process\.platform, os\.release\(\), provider\)/);
+  // 앱이 띄우는 모든 프로그램이 같은 USER 를 받는다(2026-12-31) — 받은 값은 그대로, 비어 있으면 OS 계정 이름
+  const { desktopEnvironment, runnerEnvironment } = await import(pathToFileURL(path.join(src, 'host.mjs')).href);
+  const env = (over) => runnerEnvironment(desktopEnvironment({ PATH: '/usr/bin', ...over }, path.join(dir, 'u'), '/app/node'));
+  assert.equal(env({ USER: 'kim' }).USER, 'kim'); assert.equal(env({}).USER, os.userInfo().username); assert.equal(env({ USER: '' }).USER, os.userInfo().username);
   // 두 번 넣으면 멈춘다(찾을 글이 없다)
   assert.throws(() => applyMacDesktopPatches({ desktopSource: src }), /정확히 한 번/);
 });
