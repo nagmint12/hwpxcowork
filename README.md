@@ -17,7 +17,7 @@
 | Android 휴대폰(64비트 ARM) | **[1.0.3 APK `HwpxCowork-Android-1.0.3-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX와 PPTX를 열어 편집하고 저장, PDF를 HWPX나 PPTX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 | Claude 플러그인 | **[0.6.1 ZIP `hwpx-cowork-editor-0.6.1-claude.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서와 PPT를 만들고 고치기, PDF를 한글 문서나 PPT로 바꾸기, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
-| ChatGPT·Codex 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-codex-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서를 고치고 새로 만들기([방법](#chatgptcodex에서-쓰기)) |
+| ChatGPT·Codex 플러그인 | **[0.6.0 ZIP `hwpx-cowork-editor-codex-0.6.0.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서와 PPT를 만들고 고치기, PDF를 한글 문서나 PPT로 바꾸기([방법](#chatgptcodex에서-쓰기)) |
 
 ### (1) Windows 설치
 
@@ -145,13 +145,13 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 
 ### ChatGPT·Codex에서 쓰기
 
-앱을 설치하지 않고 ChatGPT·Codex 대화에서 한글 문서(HWPX·HWP)를 읽고, 고치고, 새로 만드는 플러그인입니다.
+앱을 설치하지 않고 ChatGPT·Codex 대화에서 한글 문서(HWPX·HWP)와 발표자료(PPTX)를 읽고, 고치고, 새로 만들고, PDF를 한글 문서나 PPT로 바꾸는 플러그인입니다.
 
 1. [codex-plugin 릴리스](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)에서 `hwpx-cowork-editor-codex-<판>.zip`을 받습니다. 압축은 풀지 않습니다.
 2. ChatGPT 웹의 [**Plugins**] → [**+**] → [**Add ZIP file**]로 그 파일을 올립니다.
-3. 새 대화에서 `@Hwpx Cowork Editor`를 고르고 한글 파일을 첨부해 부탁합니다. 원본은 그대로 두고 새 파일로 저장합니다.
+3. 새 대화에서 `@Hwpx Cowork Editor`를 고르고 한글 파일이나 PPT, PDF를 첨부해 부탁합니다. 원본은 그대로 두고 새 파일로 저장합니다.
 
-편집 엔진은 ZIP 안에 들어 있어 따로 받지 않습니다. 결과는 HWPX 파일로 받으며, 화면에서 직접 고치는 편집기는 없습니다. 엔진을 준비하지 못한다고 나오면 같은 ZIP을 대화에도 첨부합니다. 0.4.4를 올려 두었다면 지우고 새 ZIP을 올립니다.
+편집 엔진은 ZIP 안에 들어 있어 따로 받지 않습니다. 결과는 HWPX·PPTX 파일로 받으며, 화면에서 직접 고치는 편집기는 없습니다. 표준서식과 보고서서식이 기본으로 들어 있습니다. 엔진을 준비하지 못한다고 나오면 같은 ZIP을 대화에도 첨부합니다. 예전 판을 올려 두었다면 지우고 새 ZIP을 올립니다.
 
 자세한 안내: [운영·AI 연결 매뉴얼](docs/DEPLOYMENT_AND_AI_GUIDE.md) · [개인 에이전트 연결](docs/AGENT_SETUP.md) · [API 실행기](docs/API_MCP_AGENT.md) · [문서함 권한](docs/LIBRARY_SPEC.md)
 
