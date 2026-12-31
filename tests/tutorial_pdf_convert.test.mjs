@@ -3,10 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { startServer, root } from './helpers/server.mjs';
 import { officeEnabled } from '../server/office.js';
+import { createTutorial } from '../server/tutorial.js';
 import { PDF_TUTORIAL_FILE } from '../server/tutorial-catalog.js';
 import { buildComposedTutorialSteps, describeTutorialModule } from '../web/tutorial-modules/compose.js';
 import { DEFAULT_TUTORIAL_DEFINITION, TUTORIAL_MODULES } from '../web/tutorial-definition.js';
@@ -30,6 +32,16 @@ test('단계: 첫 문서는 PDF 열고 형식 고르기까지, 바뀐 문서는 
   assert.deepEqual(content(build({ stage: 'pptx' }).steps), ['바뀐 발표자료 살펴보기', '슬라이드의 글 고쳐 보기', 'PowerPoint 파일로 받기', '한글 문서로도 바꿔 보기']);
   assert.ok(!content(build({ stage: 'hwpx', pptx: false }).steps).includes('PPTX로도 바꿔 보기'));
   const pick = build({ pptx: false }).steps.find((x) => x.title === '바꿀 형식 고르기'); assert.doesNotMatch(pick.text(), /PPTX/);
+});
+
+test('PPTX 로 바꾸지 못하는 곳(크롬 확장)의 메뉴·연습 문서 이름에는 PPT 가 없다', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tut-pdf-'));
+  const item = (pptx) => createTutorial({ service: { store: { list: () => [], listSessions: () => [] }, tutorialAiStatus: () => null, office: { enabled: true, store: { list: () => [] } } },
+    config: { root, dataDir, tutorial: { enabled: true, everyone: true, preset: 'app' } }, pdf: { hwpxOn: () => true, pptx } }).status({ name: '사용자', token: 't' }).items.find((x) => x.id === 'pdf-convert');
+  try {
+    const off = item(null); assert.equal(off.title, 'PDF를 한글 문서로 바꾸기'); assert.match(off.description, /한글 문서\(HWPX\)로 바꾸고/); assert.doesNotMatch(off.title + off.description, /PPT|프레젠테이션/);
+    const on = item(async () => null); assert.equal(on.title, course.title); assert.equal(on.description, course.description);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
 
 test('관리자가 단계 목록을 저장한 구성도 돈다: 다른 문서의 단계는 건너뛴다', () => {

@@ -7,6 +7,7 @@ import files from './files.js';
 import crypto from './crypto.js';
 import { createMcp } from './mcp.js';
 import { engine } from './office-engine.js';
+import { pcFonts } from './office-pc-fonts.js';
 import { installOfficeRoutes } from '../../../server/routes/office.js';
 import { createOfficeMcpServer } from '../../../server/office-mcp.js';
 import { ServiceError } from '../../../server/service.js';
@@ -76,16 +77,16 @@ export function installOffice(ctx, { user, scope, aiOn, version, fonts, trackOpe
   const open = apps.open.bind(apps);
   /** mine = 이 탭이 앞에서 쓰던 사본(화면이 기억한다 — 서비스 워커가 멈춘 뒤 탭 둘이 서로의 수정을 되살리지 않게) */
   async function openSession(who, id, mine = null) {
-    const made = await open(who, id), s = apps.sessions.get(made.sid), used = new Set([...apps.sessions.values()].map(one => one.copy));
+    const made = await open(who, id), s = apps.sessions.get(made.sid), fonts = () => pcFonts(files.readFileSync(s.file)).catch(error => { console.warn('[office] PC 글꼴', error); return []; }), used = new Set([...apps.sessions.values()].map(one => one.copy));
     s.copy = crypto.randomUUID();
-    if (!s.canEdit) return made;
+    if (!s.canEdit) return { ...made, fonts: await fonts() };
     const left = list(id).filter(one => !used.has(one.copy)), same = left.filter(one => one.version === s.version), back = same.find(one => one.copy === mine) || same[0];
     if (back) { files.writeFileSync(s.file, bytesOf(id, back.copy)); Object.assign(s, { copy: back.copy, revive: back.at }); }
     // 그 뒤 문서가 바뀌었거나 다른 탭의 것 — 덮지 않고 파일로만 준다
     // 같은 판의 것은 다른 탭이 곧 스스로 되살릴 수 있다(서비스 워커가 멈춘 뒤) — 잠깐 기다려 그래도 임자가 없을 때만 알린다
     const tell = one => { if (apps.sessions.has(s.sid) && read(id, one.copy) && ![...apps.sessions.values()].some(other => other.copy === one.copy)) apps._push(s.sid, 'hwpx:recovered', [{ copy: one.copy, at: one.at, stale: true, changed: one.version !== s.version }]); };
     for (const one of left) if (one !== back) { if (one.version !== s.version) tell(one); else setTimeout(tell, 5000, one); }
-    return { ...made, copy: s.copy };
+    return { ...made, copy: s.copy, fonts: await fonts() };
   }
   const invoke = apps.invoke.bind(apps);
   apps.invoke = async (who, id, sid, channel, args) => {

@@ -16,7 +16,7 @@ export function buildPdfConvert(env) {
   const pptxOn = env.describe || (Array.isArray(config?.features?.pdfPptx) && config.features.pdfPptx.includes('pdf2'));
   const stage = env.describe ? 'all' : env.stage || 'choose';
   const shows = (name) => stage === 'all' || stage === name;
-  const steps = [intro('PDF를 한글 문서·PPT로 바꾸기', '연습용 PDF를 열어 고칠 수 있는 문서로 바꿔 봅니다.')];
+  const steps = [intro(pptxOn ? 'PDF를 한글 문서·PPT로 바꾸기' : 'PDF를 한글 문서로 바꾸기', '연습용 PDF를 열어 고칠 수 있는 문서로 바꿔 봅니다.')];
   const add = (step) => steps.push({ stage: true, ...step }) - 1;
 
   if (shows('choose')) {

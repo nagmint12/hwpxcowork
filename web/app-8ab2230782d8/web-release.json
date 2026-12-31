@@ -1,8 +1,8 @@
 {
-  "bundle": "app-0aeef3bd8acf",
+  "bundle": "app-8ab2230782d8",
   "legacy": false,
-  "recordedAt": "2026-12-31T00:30:57.567Z",
-  "from": "app-5aba5e70fe44",
+  "recordedAt": "2026-12-31T00:47:24.118Z",
+  "from": "app-0aeef3bd8acf",
   "note": "이 폴더는 scripts/web-release.mjs 가 원본(web/)에서 만든 생성물이다 — 손으로 고치지 않는다(원본을 고치고 publish).",
   "files": {
     "activity-rows.js": {
@@ -82,8 +82,8 @@
       "src": "6973bfe6fab69e011b97d3d0347bd05288f1e41cead677fbf02f610f74d17c53"
     },
     "app.js": {
-      "sha": "b009c978a03258ff7439ec0b679877ce967fb3a9e7898ac4399bc2cad6496328",
-      "src": "b009c978a03258ff7439ec0b679877ce967fb3a9e7898ac4399bc2cad6496328"
+      "sha": "e8270b98913da6d7525867c4e98932ca23bdee6f867f99866021adc09a6052da",
+      "src": "e8270b98913da6d7525867c4e98932ca23bdee6f867f99866021adc09a6052da"
     },
     "applied-history.js": {
       "sha": "e6bf1194c97e51a0adf8cee753c2a97fb26274530f2f8bf867436da4ae2341f7",
@@ -754,8 +754,8 @@
       "src": "2085f3bae0638a97fc6d04e99e2202709259a043ddf4904ae3f61cd5d70691fd"
     },
     "tutorial-modules/pdf-convert.js": {
-      "sha": "c2574d296ca0dcf08db48230d131ce26b225f7496a1282077d8510c51ad6f703",
-      "src": "c2574d296ca0dcf08db48230d131ce26b225f7496a1282077d8510c51ad6f703"
+      "sha": "e5f2e09897da4c84ec267b547b1be96292e94c7c38fcd8efa03010c37029dd27",
+      "src": "e5f2e09897da4c84ec267b547b1be96292e94c7c38fcd8efa03010c37029dd27"
     },
     "tutorial-modules/report-flow.js": {
       "sha": "47bd087ad78e3e570b30b15177cbb7508de5cba43144209639e66f15a940a83e",

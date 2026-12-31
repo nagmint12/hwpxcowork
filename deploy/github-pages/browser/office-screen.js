@@ -1,5 +1,7 @@
 // PPT 편집기 화면(genoffice/slides/)에 더하는 것 — build-personal.mjs 가 화면 다리(hwpx-preload.js) 뒤에 붙인다.
 // 저장하지 않은 수정의 안내(한 줄에 하나): 되살린 것은 [버리기]로 저장된 판에 돌아가고, 되살리지 않은 것(그 뒤 문서가 바뀜·다른 탭의 수정)은 파일로 받거나 버린다 — 지금 고치는 글은 건드리지 않는다.
+// PC 에 있는데 이름만으로는 그려지지 않는 글꼴을 서비스 워커와 같은 이름으로 부른다(office-pc-fonts.js) — 첫 장을 그리기 전에 끝낸다
+window.__hwpxPagesFonts = list => Promise.all((list || []).map(({ family, source, weight }) => { const face = new FontFace(family, source, { weight }); document.fonts.add(face); return face.load().catch(() => document.fonts.delete(face)); }));
 window.__hwpxPagesRecovered = ({ copy, at, stale, changed }) => {
   const doc = encodeURIComponent(new URLSearchParams(location.search).get('doc') || ''), base = '/api/office/' + doc + '/app/recovery/' + encodeURIComponent(copy);
   let box = document.getElementById('hwpx-app-recovered');

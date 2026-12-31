@@ -21,6 +21,7 @@ async function start() {
   if (!navigator.serviceWorker || !window.indexedDB) throw new Error('이 브라우저에서는 개인 문서함을 열 수 없습니다. 사이트 저장소를 허용한 최신 브라우저에서 열어 주세요.');
   navigator.serviceWorker.addEventListener('message', ({ data }) => {
     if (data?.type !== 'hwpx-document-events') return;
+    if (data.events.some(({ doc, event }) => doc === '*' && event.type === 'library')) window.dispatchEvent(new Event('hwpx:library'));   // 문서함 목록이 바뀜(처음 온 사람의 PPT 예시) — 30초 뒤가 아니라 바로 보이게
     for (const { doc, event } of data.events) for (const [id, list] of rooms) if (doc === '*' || doc === id) for (const room of list) room.onmessage?.({ data: JSON.stringify(event) });
   });
   const script = new URL('personal-worker.js', base).href;

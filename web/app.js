@@ -923,11 +923,13 @@ const DocList = {
     onMounted(() => {
       load();
       addEventListener('focus', onFocus);
+      addEventListener('hwpx:library', onFocus);   // 웹판: 목록이 바뀌었다는 알림(deploy/github-pages/browser/start.js)
       document.addEventListener('visibilitychange', onVisible);
       poll = setInterval(() => { if (visible()) load({ quiet: true }); }, DOCLIST_POLL_MS);
     });
     onBeforeUnmount(() => {
       removeEventListener('focus', onFocus);
+      removeEventListener('hwpx:library', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
       clearInterval(poll); poll = null;
     });
@@ -2585,6 +2587,8 @@ const App = {
     const ready = ref(false);
     const adminRoute = computed(() => !state.me?.browserPersonal && /^#\/admin(?:[/?]|$)/.test(state.route));
     const tutorialRoute = computed(() => /^#\/tutorial(?:[/?]|$)/.test(state.route));
+    // 묻기 창을 둔 채 메뉴로 튜토리얼에 들어가면 연습 문서 위에 창이 다시 떴다(12-31) — 들어간 것이 곧 답이다
+    watch(tutorialRoute, on => { if (on && state.tutorialAsk) { rememberTutorialAnswer(state.me, { session: sessionStorage }); state.tutorialAsk = false; } });
     const docId = computed(() => docOf(state.route));
     const tabs = reactive(createTabs());
     const officeNames = computed(() => officeTabNames(tabs.items));

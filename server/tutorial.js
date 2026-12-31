@@ -153,9 +153,12 @@ export function createTutorial({ service, config, pdf = {} }) {
       return { ...source, ...(item ? publicSource(item) : {}), available: !!item && fs.existsSync(item.file) };
     });
   };
+  // PPTX 로 바꿀 수 없는 곳(크롬 확장 등)에서는 할 수 없는 'PPT로 바꾸기'를 말하지 않는다(2026-12-31) — 메뉴·안내 첫 장·연습 문서 이름이 모두 이 목록에서 나온다. 관리자가 고친 글은 그대로 둔다
+  const pdfWords = item => (item.sourceId !== 'pdf-convert' || (pdf.pptx && office.enabled()) ? item : { ...item,
+    title: String(item.title || '').replace('한글 문서·PPT로', '한글 문서로'), description: String(item.description || '').replace('한글 문서(HWPX)나 프레젠테이션(PPTX)으로', '한글 문서(HWPX)로') });
   function catalog(snapshot = definitions.read()) {
     const sources = new Map(availableSources().map(item => [item.id, item]));
-    return snapshot.definition.courses.filter(course => course.enabled && sources.has(course.sourceId)).map(course => ({
+    return snapshot.definition.courses.filter(course => course.enabled && sources.has(course.sourceId)).map(course => pdfWords({
       ...sources.get(course.sourceId), ...course,
       guided: course.modules.some(module => module.moduleId !== 'admin-reference'),
       reference: !course.modules.some(module => module.moduleId !== 'admin-reference'),

@@ -134,7 +134,7 @@ export async function buildPersonal(out, base, { office = null } = {}) {
     bridge = swap(bridge, 'if (e.ch === "hwpx:pick") {', 'if (e.ch === "hwpx:recovered") {\n            window.__hwpxPagesRecovered?.(e.args?.[0] || {});\n            continue;\n          }\n          if (e.ch === "hwpx:pick") {');
     // 이 탭이 쓰던 복구 사본의 번호를 기억해 다시 열 때 함께 보낸다(탭마다 따로인 sessionStorage)
     bridge = swap(bridge, '`${BASE}/session`, { method: "POST", headers: headers() }', '`${BASE}/session`, { method: "POST", headers: headers({ "X-Hwpx-Copy": sessionStorage.getItem("hwpx.pptxCopy:" + DOC) || "" }) }');
-    bridge = swap(bridge, 'canEdit: !!j.canEdit });', 'canEdit: !!j.canEdit });\n    if (j.copy) sessionStorage.setItem("hwpx.pptxCopy:" + DOC, j.copy);');
+    bridge = swap(bridge, 'canEdit: !!j.canEdit });', 'canEdit: !!j.canEdit });\n    if (j.copy) sessionStorage.setItem("hwpx.pptxCopy:" + DOC, j.copy);\n    await window.__hwpxPagesFonts?.(j.fonts);');
     bridge = bridge.replace(/state\.dead = true;\s*showNotice\([^\n]*\);\s*return;/, () => 'state.dead = true;\n          location.reload();\n          return;');
     if (!bridge.includes('state.dead = true;\n          location.reload();')) throw Error('PPT 편집기 화면의 세션 끝 자리를 확인하세요');
     fs.writeFileSync(screen('hwpx-preload.js'), rebase(bridge + '\n' + fs.readFileSync(path.join(here, 'browser/office-screen.js'), 'utf8')));
