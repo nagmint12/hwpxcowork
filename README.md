@@ -14,7 +14,7 @@
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.7 ZIP `HwpxCowork-macOS-0.9.7-20261228.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.7-20261228)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[1.0.2 APK `HwpxCowork-Android-1.0.2-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Android 휴대폰(64비트 ARM) | **[1.0.3 APK `HwpxCowork-Android-1.0.3-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-1.0.0-20261231)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX와 PPTX를 열어 편집하고 저장, PDF를 HWPX나 PPTX로 바꾸기, 내 PC의 Claude Code·Codex·Antigravity 연결([방법](#웹-편집기에서-연결하기)) |
 | Claude 플러그인 | **[0.6.0 ZIP `hwpx-cowork-editor-0.6.0-claude.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/claude-plugin)** — Claude 대화에서 한글 문서와 PPT를 만들고 고치기, PDF를 한글 문서나 PPT로 바꾸기, 우측 창에서 직접 편집([방법](#claude에서-쓰기)) |
 | ChatGPT·Codex 플러그인 | **[0.4.7 ZIP `hwpx-cowork-editor-codex-0.4.7.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/codex-plugin)** — ChatGPT·Codex 대화에서 한글 문서를 고치고 새로 만들기([방법](#chatgptcodex에서-쓰기)) |
