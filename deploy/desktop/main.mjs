@@ -612,7 +612,7 @@ async function bootstrap() {
   const userdata = path.join(appData, mode);
   // 다른 방식에서 이미 받은 Codex·Claude CLI(<앱 설정>/<방식>/tools)도 찾게 한다 — 방식을 바꿔도 다시 받지 않게
   const transport = mode === 'personal' ? personalTransport(userdata) : 'loopback';
-  host = new DesktopHost({ payload, node, userdata, mode, transport, vault, otherUserdata: MODES.filter(m => m !== mode).map(m => path.join(appData, m)) });
+  host = new DesktopHost({ payload, node, userdata, mode, transport, vault, openPath: file => shell.openPath(file), otherUserdata: MODES.filter(m => m !== mode).map(m => path.join(appData, m)) });
   const driveModule = path.join(payload, 'integrations/google-drive/desktop/electron.mjs');
   const { installDesktopDrive } = await import(pathToFileURL(driveModule).href);
   openDesktopDrive = installDesktopDrive({ app, BrowserWindow, ipcMain, shell, dialog, payload, localPage });

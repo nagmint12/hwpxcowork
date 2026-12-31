@@ -128,7 +128,7 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
         send(child, { type: 'hwpx:stop' });
         // 아직 준비 완료하지 않은 자식만 정리한다. 이미 받은 문서 작업의 drain 에는 시간 제한을 걸지 않는다.
         record.failedStartTimer = setTimeout(() => {
-          if (!record.ready && child.exitCode === null && child.signalCode === null) child.kill();
+          if (!record.ready && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');   // 켜지다 멈춘 서버도 같다(Mac·Linux 의 SIGTERM 은 받지 못한다)
         }, 2000);
         record.failedStartTimer.unref?.();
         settle(new Error('서버 시작 응답을 기다리다 시간이 초과되었습니다.'));

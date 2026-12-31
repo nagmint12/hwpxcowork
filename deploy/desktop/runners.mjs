@@ -98,12 +98,27 @@ export function runnerLine(line) {
   return { kind: 'info', text };
 }
 
-/** 정상 종료를 기다리지 못한 실행기만 끈다 — Windows 는 그 프로세스 묶음(/T: 실행기가 띄운 codex·claude 포함) */
-export function killTree(child, { platform = process.platform, run = spawnSync } = {}) {
+/** ps 의 'pid ppid' 줄들에서 그 프로세스의 자손(가까운 것부터) */
+export function descendants(pid, table) {
+  const kids = new Map();
+  for (const line of String(table || '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line); if (m) kids.set(m[2], [...(kids.get(m[2]) || []), m[1]]); }
+  const out = []; const queue = [String(pid)];
+  for (let at = 0; at < queue.length; at++) for (const id of kids.get(queue[at]) || []) if (!queue.includes(id)) { queue.push(id); out.push(Number(id)); }
+  return out;
+}
+
+/** 정상 종료를 기다리지 못한 실행기만 끈다 — Windows 는 그 프로세스 묶음(/T: 실행기가 띄운 codex·claude 포함).
+ *  Mac·Linux(2026-12-31): 실행기는 CLI 와 npm 을 따로 묶어(detached) 띄우므로 실행기만 끄면 남는다 — 끄기 전에 자손을 적어 두고 함께 끈다 */
+export function killTree(child, { platform = process.platform, run = spawnSync, kill = process.kill.bind(process) } = {}) {
   if (!child || child.exitCode != null || child.signalCode) return;
   try {
     if (platform === 'win32' && child.pid) run('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
-    else child.kill('SIGKILL');
+    else {
+      let below = [];
+      if (child.pid) { try { below = descendants(child.pid, run('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 }).stdout); } catch { /* ps 가 없으면 실행기만 */ } }
+      child.kill('SIGKILL');
+      for (const pid of below) { try { kill(pid, 'SIGKILL'); } catch { /* 이미 끝남 */ } }
+    }
   } catch { /* 이미 끝남 */ }
 }
 
@@ -378,6 +393,7 @@ export class RunnerManager extends EventEmitter {
     this.#timers.clearTimeout(rt.restartTimer); rt.restartTimer = null;
     if (!restart) rt.restarts = 0;
     const generation = ++rt.generation;
+    const relogin = interactive && rt.needsLogin === true; if (relogin) rt.needsLogin = false;   // 앞서 로그인 때문에 멈췄다(2026-12-31 — #line 이 적는다)
     Object.assign(rt, { stopRequested: false, haltSent: false, fatal: null, lastFailure: null, connectedAt: null, user: null });
     const active = () => { if (this.#closing || rt.generation !== generation) throw cancelled(); };
     this.#set(id, 'preparing', restart ? `다시 켜는 중(${rt.restarts}/${this.#timing.restartDelays.length})` : '켜는 중');
@@ -387,7 +403,7 @@ export class RunnerManager extends EventEmitter {
       if (support.available === false) throw new Error(support.message || '이 PC에서는 AI 실행기를 쓸 수 없습니다.');
       this.#target(runner);   // 서버·토큰 문제는 CLI 준비(설치·로그인)보다 먼저 알린다
       await this.#prepare(runner.ai, {
-        interactive, active,
+        interactive, active, relogin,
         note: (message) => { active(); this.#set(id, 'preparing', message); this.#log(id, `[앱] ${message}`); },
       });
       active();
@@ -437,6 +453,7 @@ export class RunnerManager extends EventEmitter {
     const rt = this.#state(id);
     this.#log(id, raw);
     const event = runnerLine(redact(raw, rt.secrets));
+    if (event.kind && /로그인이 필요합니다/.test(event.text)) rt.needsLogin = true;   // 뒤이은 '실행기를 중지합니다' 줄에는 까닭이 없다
     switch (event.kind) {
       case 'user': rt.user = event.user; rt.connectedAt ??= this.#now(); this.#clearQuiet(rt); this.#set(id, 'connected', this.#waitingLabel(rt)); break;
       case 'ready': rt.connectedAt ??= this.#now(); if (rt.state !== 'working') this.#set(id, 'connected', this.#waitingLabel(rt)); break;

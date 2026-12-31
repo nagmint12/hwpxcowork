@@ -26,7 +26,7 @@ case "$(uname -s)" in
     if [ "$MACOS_MAJOR" -lt 13 ] || { [ "$MACOS_MAJOR" -eq 13 ] && [ "$MACOS_MINOR" -lt 5 ]; }; then
       VERSION=${HWPX_COWORK_NODE_VERSION:-__MACOS_COMPAT_NODE_VERSION__}
       if [ "${VERSION%%.*}" != 22 ]; then
-        echo "[오류] macOS $MACOS에서는 Node.js 22를 사용하세요. HWPX_COWORK_NODE_VERSION을 해제한 뒤 다시 실행하세요." >&2
+        echo "[오류] macOS ${MACOS}에서는 Node.js 22를 사용하세요. HWPX_COWORK_NODE_VERSION을 해제한 뒤 다시 실행하세요." >&2
         exit 1
       fi
       echo "  macOS $MACOS 호환 런타임: Node.js $VERSION"

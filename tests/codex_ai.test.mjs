@@ -23,7 +23,8 @@ async function setup(mode = 'inspect') {
     dependencies: { tempRoot: base, env: { ...process.env, OPENAI_API_KEY: 'private-api-key', CODEX_API_KEY: 'private-api-key', ANTHROPIC_API_KEY: 'private-other-key' }, resolveCommand: async () => launch },
     async close() { assert.equal(path.dirname(path.resolve(base)), path.resolve(os.tmpdir())); assert.match(path.basename(base), /^hwpx-codex-test-/); await fs.rm(base, { recursive: true, force: true }); } };
 }
-async function until(fn) { for (let i = 0; i < 200; i++) { try { if (await fn()) return; } catch {} await new Promise(r => setTimeout(r, 15)); } assert.fail('process did not reach expected state'); }
+// 20초까지 — 본 실행 전에 준비 점검이 CLI 를 일곱 번쯤 띄워, 느린 PC(Intel Mac)에서는 3초로 모자랐다(2026-12-31)
+async function until(fn) { for (const end = Date.now() + 20000; Date.now() < end;) { try { if (await fn()) return; } catch {} await new Promise(r => setTimeout(r, 15)); } assert.fail('process did not reach expected state'); }
 
 test('Codex는 자료·결과 JSON 대신 지정한 MCP 연결과 작업 번호로 실행하고 그림 작업공간을 제공한다', async () => {
   const x = await setup();
@@ -111,7 +112,7 @@ test('Codex 취소·timeout은 실행한 프로세스와 MCP 하위 프로세스
     const x = await setup('slow');
     try {
       const controller = new AbortController();
-      const pending = new CodexProposer({ timeoutMs: timeout ? 1000 : 20000 }, x.dependencies).runMcp(job, { ...connection, signal: controller.signal });
+      const pending = new CodexProposer({ timeoutMs: timeout ? 5000 : 20000 }, x.dependencies).runMcp(job, { ...connection, signal: controller.signal });
       const rejected = assert.rejects(pending, { code: timeout ? 'CODEX_TIMEOUT' : 'ABORTED' });
       await until(async () => (await fs.stat(x.receipt)).isFile()); const receipt = await x.read();
       if (!timeout) controller.abort(); await rejected;

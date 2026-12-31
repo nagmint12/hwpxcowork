@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { spawn as realSpawn } from 'node:child_process';
-import { updateCli, cliInstallKind, cliUpdateRunning, newerVersion } from '../server/cli-update.js';
+import { spawn as realSpawn, spawnSync } from 'node:child_process';
+import { updateCli, cliInstallKind, cliUpdateRunning, newerVersion, runnableFile } from '../server/cli-update.js';
 import { createApiWorker } from '../server/worker.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
 import { HwpxDoc } from '../engine/doc.js';
@@ -150,4 +150,21 @@ test('실행기를 띄우는 두 길(ai-worker·codex-agent)이 모두 CLI 업�
     createApiWorker: (o) => { got = o; return { stop: async () => {} }; }, checkWorkerConnection: async () => ({ connected: true }) } });
   assert.equal(got.cliUpdate, true);
   assert.match(fs.readFileSync(new URL('../scripts/ai-worker.mjs', import.meta.url), 'utf8'), /createApiWorker\(\{[^}]*cliUpdate: true/);
+});
+
+test('강제로 꺼진 실행기가 남긴 업데이트 잠금: 주인이 없으면 1분 뒤부터 무시한다(2026-12-31)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-lock-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = path.join(dir, 'hwpx-cowork-codex-update.lock'); const running = () => cliUpdateRunning('codex', { lockDir: dir }); const age = (ms) => { const d = new Date(Date.now() - ms); fs.utimesSync(lock, d, d); };
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  fs.writeFileSync(lock, String(dead)); assert.equal(await running(), true, '방금 생긴 잠금은 남은 npm 을 기다린다'); age(90000); assert.equal(await running(), false);
+  fs.writeFileSync(lock, dead + '\n' + process.pid); age(90000); assert.equal(await running(), true, '실행기는 죽었어도 설치가 돌고 있으면 그대로');
+  fs.writeFileSync(lock, String(process.pid)); age(90000); assert.equal(await running(), true, '주인이 살아 있으면 그대로'); age(26 * 60000); assert.equal(await running(), false);
+});
+
+test('CLI 찾기: Mac·Linux 는 실행 권한이 있는 파일만 고른다(2026-12-31)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-exec-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'claude'); fs.writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(await runnableFile(file, { platform: 'darwin', env: {} }), true); assert.equal(await runnableFile(dir, { platform: 'darwin', env: {} }), false); assert.equal(await runnableFile(path.join(dir, 'none'), { platform: 'darwin', env: {} }), false);
+  // Windows 의 access(X_OK) 는 늘 통과한다 — 권한 없는 파일은 POSIX 에서만 만들 수 있다
+  if (process.platform !== 'win32') { fs.chmodSync(file, 0o644); assert.equal(await runnableFile(file, { platform: 'darwin', env: {} }), false); assert.equal(await runnableFile(file, { platform: 'linux', env: { ANDROID_ROOT: '/system' } }), true); }
 });

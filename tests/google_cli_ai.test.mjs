@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { GoogleCliProposer, GEMINI_WEB_TOOLS, GOOGLE_CLI_EFFORTS, antigravityEffortArg, listAntigravityModels, parseGoogleCliStream, resolveGoogleCli } from '../server/google-cli-ai.js';
+import { GoogleCliProposer, GEMINI_WEB_TOOLS, GOOGLE_CLI_EFFORTS, antigravityEffortArg, listAntigravityModels, parseGoogleCliStream, resolveGoogleCli, geminiLogin } from '../server/google-cli-ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { parseWorkerArgs, createWorkerAi, workerAgentName } from '../scripts/ai-worker.mjs';
 import { main as setupAgent } from '../scripts/setup-agent.mjs';
@@ -259,4 +259,20 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
     assert.equal(path.dirname(base), path.resolve(os.tmpdir()));
     await fs.rm(base, { recursive: true, force: true });
   }
+});
+
+test('로그인 상태(2026-12-31): Gemini CLI 는 로그인 파일이 있는지, Antigravity 는 login --status 의 끝 코드 — 모르면 null, ready 는 바꾸지 않는다', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-google-login-'));
+  try {
+    const dir = path.join(base, '.gemini'); const env = { USERPROFILE: base, HOME: base }; const settings = (v) => fs.writeFile(path.join(dir, 'settings.json'), JSON.stringify(v));
+    assert.equal(await geminiLogin(env), false, '처음 쓰는 PC'); await fs.mkdir(dir); await settings({ security: { auth: { selectedType: 'oauth-personal' } } }); assert.equal(await geminiLogin(env), false, '방식만 고르고 로그인하지 않음');
+    await fs.writeFile(path.join(dir, 'oauth_creds.json'), 'x'); assert.equal(await geminiLogin(env), true); await settings({ security: { auth: { selectedType: 'vertex-ai' } } }); assert.equal(await geminiLogin(env), null, '다른 인증');
+    assert.equal(await geminiLogin({ ...env, GEMINI_FORCE_ENCRYPTED_FILE_STORAGE: 'true' }), null);
+    const script = path.join(base, 'agy.mjs');
+    for (const [code, login] of [[0, true], [1, false], [2, null], [null, null]]) {   // null = login 명령이 없는 옛 판
+      await fs.writeFile(script, `const a = process.argv.slice(2); if (a.includes('--help')) { console.log('--input-format --output-format --disable-slash-commands --mode --settings\\nAvailable subcommands:\\n${code === null ? '' : '  login           Sign in to your account'}'); process.exit(0); } if (a.join(' ') === 'login --status') process.exit(${code}); process.exit(9);`);
+      const s = await new GoogleCliProposer({ provider: 'antigravity' }, { env: { ...process.env, ...env }, resolveCommand: async () => ({ file: process.execPath, args: [script] }) }).check();
+      assert.deepEqual([s.ready, s.login], [true, login], `끝 코드 ${code}`);
+    }
+  } finally { await fs.rm(base, { recursive: true, force: true }); }
 });

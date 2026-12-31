@@ -172,10 +172,10 @@ test('실패: 원시 오류를 드러내지 않고 사용 한도·로그인 끊�
 
 test('취소·제한 시간은 띄운 claude 프로세스를 끝내고 임시 폴더를 지운다', async () => {
   for (const timeout of [false, true]) {
-    const x = await setup('slow');
+    const x = await setup('slow');   // 제한 5초: 1초면 느린 PC(Intel Mac)에서 가짜 CLI 가 표시를 남기기 전에 꺼진다(2026-12-31)
     try {
       const controller = new AbortController();
-      const pending = new ClaudeCodeProposer({ timeoutMs: timeout ? 1000 : 20000 }, x.dependencies).runMcp(job, { ...connection, signal: controller.signal });
+      const pending = new ClaudeCodeProposer({ timeoutMs: timeout ? 5000 : 20000 }, x.dependencies).runMcp(job, { ...connection, signal: controller.signal });
       const rejected = assert.rejects(pending, { code: timeout ? 'CODEX_TIMEOUT' : 'ABORTED' });
       await until(async () => (await fs.stat(x.receipt)).isFile()); const receipt = await x.read();
       if (!timeout) controller.abort(); await rejected;

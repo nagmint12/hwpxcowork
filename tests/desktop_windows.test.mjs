@@ -8,12 +8,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { DesktopHost, desktopEnvironment, runnerEnvironment, placeName } from '../deploy/desktop/host.mjs';
+import { DesktopHost, desktopEnvironment, runnerEnvironment, placeName, loginScript } from '../deploy/desktop/host.mjs';
 import { savedMode, saveMode, modeFromArgs, relaunchArgs, MODE_CHOICE, MODES, MODE_LABELS } from '../deploy/desktop/mode.mjs';
 import { shareUrlFromLine, signedByCloudflare, findCloudflared, installCloudflared, cloudflaredPath } from '../deploy/desktop/share.mjs';
-import { RunnerManager, RUNNER_AIS, RUNNER_STATES, RUNNER_PAYLOAD_FILES, LOCAL_SERVER, serverAddress, runnerLine, redact, privateHost, hostLabel } from '../deploy/desktop/runners.mjs';
+import { RunnerManager, RUNNER_AIS, RUNNER_STATES, RUNNER_PAYLOAD_FILES, killTree, descendants, LOCAL_SERVER, serverAddress, runnerLine, redact, privateHost, hostLabel } from '../deploy/desktop/runners.mjs';
 import { personalConfig, sharedConfig } from '../deploy/portable/personal.mjs';
 import { parseWorkerArgs } from '../scripts/ai-worker.mjs';
 
@@ -649,18 +650,27 @@ test('DesktopHost CLI 준비: 자동 시작은 설치·로그인 없이 오류, 
     host.run = async (script, args) => { ran.push(args[args.indexOf('--action') + 1]); return ''; };
     answers = [{ installed: false, ready: false }];
     await assert.rejects(host.prepareCli('codex', { interactive: false }), /\[켜기\]를 누르면 설치/);
-    answers = [{ installed: true, ready: false, reason: 'codex login…' }];
+    answers = [{ installed: true, ready: false, code: 'CODEX_AUTH_REQUIRED', reason: 'codex login…' }];
     await assert.rejects(host.prepareCli('codex', { interactive: false }), /로그인이 필요합니다/);
     assert.deepEqual(ran, ['auth:codex', 'auth:codex'], '자동 시작은 설치·로그인을 띄우지 않는다');
     ran.length = 0; const notes = [];
-    answers = [{ installed: false, ready: false }, { installed: true, ready: false }, { installed: true, ready: true }];
+    answers = [{ installed: false, ready: false }, { installed: true, ready: false, code: 'CODEX_AUTH_REQUIRED' }, { installed: true, ready: true }];
     assert.equal((await host.prepareCli('codex', { interactive: true, note: (t) => notes.push(t) })).ready, true);
     assert.deepEqual(ran, ['auth:codex', 'install', 'auth:codex', 'login', 'auth:codex']);
     assert.equal(notes.length, 2); assert.match(notes[1], /브라우저/);
-    ran.length = 0;
-    answers = [{ installed: false, ready: false }, { installed: true, ready: false }, { installed: true, ready: true }];
-    assert.equal((await host.prepareCli('gemini-cli', { interactive: true })).ready, true);
-    assert.deepEqual(ran, ['auth:gemini-cli', 'install', 'auth:gemini-cli', 'login', 'auth:gemini-cli'], 'Gemini CLI 도 앱이 설치·로그인을 돕는다');
+    // Google 두 CLI 는 물음에 답해야 하는 화면이라 명령 창을 연다(2026-12-31). 실제 점검이 주는 꼴: ready 는 늘 true, login 이 true·false·null(모름)
+    ran.length = 0; const opened = []; host.loginPollMs = 1; host.openLogin = async (provider) => { opened.push(provider); };
+    const out = { installed: true, ready: true, login: false }; const signed = { ...out, login: true };
+    answers = [{ installed: false, ready: false }, out, out, signed];
+    assert.equal((await host.prepareCli('gemini-cli', { interactive: true, note: (t) => notes.push(t) })).login, true);
+    assert.deepEqual(ran, ['auth:gemini-cli', 'install', 'auth:gemini-cli', 'auth:gemini-cli', 'auth:gemini-cli'], '설치한 뒤 로그인할 때까지 기다린다'); assert.deepEqual(opened, ['gemini-cli']); assert.match(notes.at(-1), /열린 창에서/);
+    answers = [out]; await assert.rejects(host.prepareCli('antigravity', { interactive: false }), /Google 계정 로그인이 필요합니다/); assert.equal(opened.length, 1, '자동 시작은 창을 열지 않는다');
+    for (const known of [signed, { ...out, login: null }]) { answers = [known]; assert.equal((await host.prepareCli('antigravity')).ready, true); } assert.equal(opened.length, 1, '로그인했거나 모르면 묻지 않는다');
+    // 로그인 파일은 있지만 만료돼 앞 요청이 실패했다 — 창을 열고 멈춘다. 다음 [켜기]는 그대로 켠다
+    answers = [signed]; await assert.rejects(host.prepareCli('gemini-cli', { relogin: true }), /다시 로그인한 뒤 \[켜기\]/); assert.equal(opened.length, 2);
+    // 기다리는 동안 점검이 실패하거나 모름이 나와도 로그인한 것으로 보지 않는다
+    answers = [out, { installed: true, ready: false, login: undefined }, { ...out, login: null }, signed]; ran.length = 0; assert.equal((await host.prepareCli('antigravity')).login, true); assert.equal(ran.length, 4);
+    let calls = 0; answers = [out, out, out]; await assert.rejects(host.prepareCli('gemini-cli', { active: () => { if (++calls > 4) throw new Error('껐음'); } }), /껐음/, '기다리는 동안 끌 수 있다');
     ran.length = 0;
     answers = [{ installed: false, ready: false }, { installed: true, ready: true }];
     assert.equal((await host.prepareCli('antigravity', { interactive: true })).installed, true);
@@ -818,4 +828,70 @@ test('데스크톱 파일 열기: HWPX·HWP·Word·PowerPoint·Excel·PDF·Markd
     const empty = path.join(dir, 'empty.pptx'); fs.writeFileSync(empty, '');
     await assert.rejects(openOfficeFile(empty), /내용이 있는/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DesktopHost CLI 준비: 옛 판이면 로그인하라고 하지 않고 새 버전을 받는다, 그 밖의 실패에도 로그인 창을 띄우지 않는다(2026-12-31)', async () => {
+  const dir = temporary();
+  try {
+    const host = new DesktopHost({ payload: root, node: process.execPath, userdata: dir, platform: 'darwin', spawnImpl: () => { throw new Error('실제 CLI 를 띄우지 않는다'); } });
+    host.state.aiSupported = true; const ran = []; let answers = []; const notes = [];
+    host.auth = async () => { ran.push('auth'); return answers.shift(); }; host.run = async (script, args) => { ran.push(args[args.indexOf('--action') + 1]); return ''; };
+    const old = { installed: true, ready: false, code: 'CODEX_UNSUPPORTED', reason: 'Claude Code를 업데이트해 주세요' };
+    answers = [old]; await assert.rejects(host.prepareCli('claude-code', { interactive: false }), /오래되어.*새 버전을 받습니다/); assert.deepEqual(ran, ['auth']);
+    ran.length = 0; answers = [old, { installed: true, ready: true }];
+    assert.equal((await host.prepareCli('claude-code', { note: (t) => notes.push(t) })).ready, true); assert.deepEqual(ran, ['auth', 'install', 'auth'], '로그인을 띄우지 않는다'); assert.match(notes[0], /오래되어/);
+    // 새 판을 받은 뒤에 로그인이 필요하면 그때 로그인한다
+    ran.length = 0; answers = [old, { installed: true, ready: false, code: 'CODEX_AUTH_REQUIRED' }, { installed: true, ready: true }];
+    await host.prepareCli('claude-code'); assert.deepEqual(ran, ['auth', 'install', 'auth', 'login', 'auth']);
+    // 새 판을 받아도 그대로면 그 까닭을 보인다
+    ran.length = 0; answers = [old, old]; await assert.rejects(host.prepareCli('claude-code'), /업데이트해 주세요/); assert.deepEqual(ran, ['auth', 'install', 'auth']);
+    ran.length = 0; answers = [{ installed: true, ready: false, code: 'CODEX_FAILED', reason: '준비 상태를 확인하지 못했습니다' }];
+    await assert.rejects(host.prepareCli('codex'), /준비 상태를 확인하지 못했습니다/); assert.deepEqual(ran, ['auth']);
+  } finally { cleanup(dir); }
+});
+
+test('실행기 강제 종료: Mac·Linux 는 따로 묶여 도는 CLI·npm 까지 끈다(2026-12-31)', () => {
+  const table = '    1     0\n  100     1\n  200   100\n  201   200\n  300     1\n  202   200\n  400   201\n';
+  assert.deepEqual(descendants(100, table), [200, 201, 202, 400]); assert.deepEqual(descendants(300, table), []); assert.deepEqual(descendants(9, 'x y\n9 9\n'), [], '제 부모가 저인 줄에도 멈춘다');
+  const log = []; const child = () => ({ pid: 100, exitCode: null, signalCode: null, kill: (s) => log.push(['runner', s]) });
+  const kill = (pid, s) => { log.push([pid, s]); if (pid === 201) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+  killTree(child(), { platform: 'darwin', kill, run: (cmd, args) => { log.push([cmd, args.join(' ')]); return { stdout: table }; } });
+  assert.deepEqual(log, [['ps', '-axo pid=,ppid='], ['runner', 'SIGKILL'], [200, 'SIGKILL'], [201, 'SIGKILL'], [202, 'SIGKILL'], [400, 'SIGKILL']], '하나가 이미 끝났어도 나머지를 끈다');
+  log.length = 0; killTree(child(), { platform: 'linux', kill, run: () => { throw new Error('ps 없음'); } }); assert.deepEqual(log, [['runner', 'SIGKILL']]);
+  log.length = 0; killTree(child(), { platform: 'win32', kill, run: (cmd, args) => log.push([cmd, args.join(' ')]) }); assert.deepEqual(log, [['taskkill.exe', '/PID 100 /T /F']]);
+  log.length = 0; killTree({ ...child(), exitCode: 0 }, { platform: 'darwin', kill, run: () => log.push('x') }); assert.deepEqual(log, []);
+});
+
+test('Google 로그인 창: 앱이 받은 CLI 의 전체 경로로 빈 폴더에서 연다 — 한글·빈칸·특수 글자가 든 경로(2026-12-31)', async () => {
+  const dir = temporary();
+  try {
+    const odd = path.join(dir, "홍 길's 100% 폴더"); fs.mkdirSync(odd); const cli = path.join(odd, 'fake cli.mjs'); const seen = path.join(odd, 'seen.json');
+    fs.writeFileSync(cli, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), path: process.env.PATH ?? process.env.Path }));`);
+    const host = new DesktopHost({ payload: root, node: process.execPath, userdata: path.join(odd, '설정'), platform: 'win32', openPath: async (file) => { opened.push(file); return ''; } }); const opened = [];
+    host.run = async (script, args) => { assert.deepEqual(args.slice(2), ['--action', 'locate']); return JSON.stringify({ file: process.execPath, args: [cli] }); };
+    await host.openLogin('antigravity'); assert.equal(path.basename(opened[0]), 'antigravity.cmd');
+    const text = fs.readFileSync(opened[0], 'utf8'); assert.ok(!/[^\r]\n/.test(text), '줄 끝은 CRLF'); assert.match(text, /브라우저가 열리면/);
+    if (process.platform === 'win32') {   // 진짜 cmd 로 돌려 본다(창 없음)
+      const r = spawnSync('cmd.exe', ['/d', '/c', opened[0]], { input: '\r\n', windowsHide: true, encoding: 'utf8', timeout: 20000 }); assert.equal(r.status, 0, r.stderr);
+      const got = JSON.parse(fs.readFileSync(seen, 'utf8')); assert.deepEqual(got.args, ['login']); assert.equal(path.resolve(got.cwd), path.join(odd, '설정', 'google-login')); assert.ok(got.path.startsWith(path.dirname(process.execPath)));
+    }
+    const mac = loginScript({ provider: 'gemini-cli', launch: { file: "/Users/o'hara/Library/Application Support/tools/bin/gemini", args: [] }, dir: '/Users/a b/google-login', searchPath: '/app/runtime/bin:/usr/bin', platform: 'darwin' });
+    assert.match(mac, /^#!\/bin\/sh\n/); assert.ok(mac.includes("'/Users/o'\\''hara/Library/Application Support/tools/bin/gemini'\n")); assert.ok(mac.includes("export PATH='/app/runtime/bin:/usr/bin'")); assert.ok(!mac.includes('\r'));
+    const none = new DesktopHost({ payload: root, node: process.execPath, userdata: path.join(dir, 'n'), platform: 'linux' }); await assert.rejects(none.openLogin('gemini-cli'), /명령 창에서 gemini를 실행해/);
+    host.openPath = async () => '연결된 앱 없음'; await assert.rejects(host.openLogin('gemini-cli'), /로그인 창을 열지 못했습니다: 연결된 앱 없음/);
+  } finally { cleanup(dir); }
+});
+
+test('로그인이 만료돼 멈춘 실행기: 직접 켤 때 한 번만 다시 로그인하게 한다(2026-12-31)', async () => {
+  const dir = temporary();
+  try {
+    const asked = []; const { m, runners } = manager(dir, { prepare: async (ai, o) => { asked.push([o.interactive, o.relogin]); } });
+    const runner = m.addRunner({ ai: 'gemini-cli', server: LOCAL_SERVER }); await m.start(runner.id); const child = runners.children[0];
+    child.say('관리자의 요청을 처리합니다.'); await settle();   // 연결된 뒤의 실패 — server/worker.js 가 내는 두 줄 그대로
+    child.say('개인 AI 처리에 실패했습니다: Gemini CLI 로그인이 필요합니다. AI 실행기 창에서 [켜기]를 다시 누르면 로그인 창이 열립니다.'); await settle();
+    child.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.'); for (let i = 0; i < 100 && view(m, runner.id).state !== 'error'; i++) await settle(20); assert.equal(view(m, runner.id).state, 'error');
+    await m.start(runner.id, { interactive: false }); runners.children[1].exit(1); await settle(); await m.stop(runner.id);
+    await m.start(runner.id); runners.children[2].exit(1); await settle(); await m.stop(runner.id); await m.start(runner.id);
+    assert.deepEqual(asked, [[true, false], [false, false], [true, true], [true, false]], '자동 시작은 묻지 않고 남겨 두며, 직접 켤 때 한 번');
+  } finally { cleanup(dir); }
 });

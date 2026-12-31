@@ -148,7 +148,8 @@ export async function supervise({ root, entry, env = process.env, stdio = 'inher
         healthRecovery = true; phase = 'unresponsive'; journal.write('heartbeat-timeout', { childPid: child.pid, silentMs: Date.now() - heartbeatAt });
         try { child.send({ type: 'hwpx:stop' }, () => {}); } catch {}
         const stalled = child;
-        killTimer = setTimeout(() => { if (!stopping && child === stalled && stalled.exitCode === null && stalled.signalCode === null) { journal.write('unresponsive-app-terminated', { childPid: stalled.pid }); stalled.kill(); } }, policy.killGraceMs);
+        // SIGKILL — Mac·Linux 에서 kill() 의 SIGTERM 은 서버의 처리기가 받는데, 멈춘 이벤트 루프는 그것을 돌리지 못해 영영 남았다(2026-12-31 실제 macOS 에서 확인). Windows 는 원래 강제 종료라 같다
+        killTimer = setTimeout(() => { if (!stopping && child === stalled && stalled.exitCode === null && stalled.signalCode === null) { journal.write('unresponsive-app-terminated', { childPid: stalled.pid }); stalled.kill('SIGKILL'); } }, policy.killGraceMs);
       }
     }
     persist();

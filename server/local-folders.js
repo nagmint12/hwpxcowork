@@ -147,6 +147,32 @@ export function renameTaken(from, to, sameKey, platform = process.platform) {
   try { const a = fs.statSync(from, { bigint: true }); const b = fs.statSync(to, { bigint: true }); return a.dev !== b.dev || a.ino !== b.ino; } catch { return true; }
 }
 
+/** 경로 열쇠 둘. keyOf = 견주기: Mac 은 한글 이름이 풀어쓴 꼴(NFD)과 모아쓴 꼴(NFC)로 섞여 온다 — 같은 파일이므로 모아쓴 꼴로 맞춘다(2026-12-31). 파일을 여닫을 때는 늘 디스크의 이름 그대로 쓴다.
+ *  idKey = 문서·폴더 id: 예전 그대로 둔다(모아쓰기를 넣으면 이미 쓰던 Mac 의 문서 id 가 바뀌어 기록이 끊긴다) */
+export function localKeys(platform = process.platform) {
+  const fold = platform === 'win32' || platform === 'darwin';
+  const idKey = (s) => (fold ? String(s).toLowerCase() : String(s));
+  return { idKey, keyOf: (s) => idKey(platform === 'darwin' ? String(s).normalize('NFC') : s) };
+}
+
+/** 대소문자를 구분하는 디스크인가(Mac APFS 는 둘 다 있다) — 있는 파일 하나의 이름을 대소문자만 바꿔 물어본다. 모르면 null */
+export function caseSensitiveAt(file) {
+  const base = path.basename(file); const swapped = base.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  if (swapped === base) return null;
+  let a; try { a = fs.statSync(file, { bigint: true }); } catch { return null; }
+  try { const b = fs.statSync(path.join(path.dirname(file), swapped), { bigint: true }); return a.dev !== b.dev || a.ino !== b.ino; } catch (e) { return e.code === 'ENOENT' ? true : null; }
+}
+
+/** Mac: 저장은 새 파일로 바꿔 끼우는 것이라 Finder 태그·권한 같은 딸린 정보가 사라졌다(2026-12-31). 원래 파일을 cp -p 로 떠 두고(확장 속성·ACL·권한을 함께 옮긴다) 그 위에 새 내용을 쓴다.
+ *  외장·네트워크 폴더에서 오래 걸려도 서버가 멈추지 않게 기다리기만 한다. 뜨지 못하거나 쓸 수 없는 사본이면 치우고 false — 예전처럼 새 파일로 쓴다(저장은 막지 않는다) */
+export async function copyWithAttributes(from, to, run = execFile) {
+  if (!fs.existsSync(from)) return false;
+  const ok = await new Promise((resolve) => { try { run('/bin/cp', ['-p', from, to], { timeout: 10000 }, (error) => resolve(!error)); } catch { resolve(false); } });
+  if (ok) { try { fs.accessSync(to, fs.constants.W_OK); return true; } catch { /* 아래에서 치운다 */ } }
+  try { fs.unlinkSync(to); } catch { /* 만들어지지 않음 */ }
+  return false;
+}
+
 export function createLocalFolders({ config, service, instanceId = '', log = (m) => console.error(m), fetchImpl = null, platform = process.platform }) {
   const store = service.store;
   const file = path.join(config.dataDir, 'local-folders.json');
@@ -154,20 +180,26 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   const opt = config.local && typeof config.local === 'object' ? config.local : {};
   const writeDelay = Number.isFinite(Number(opt.writeDelayMs)) ? Math.max(0, Number(opt.writeDelayMs)) : 1500;
   const trashDir = process.env.HWPX_COWORK_LOCAL_TRASH || (opt.trash === 'folder' ? path.join(config.dataDir, 'local-trash') : null);
-  const caseFold = platform === 'win32' || platform === 'darwin';
-  const keyOf = (s) => (caseFold ? String(s).toLowerCase() : String(s));
+  const { keyOf, idKey } = localKeys(platform);
   const hid = (s, n) => sha(Buffer.from(s, 'utf8')).slice(0, n);
-  const linkIdOf = (p) => `k${hid(keyOf(p), 16)}`;
-  const folderIdOf = (link, rel) => `f${hid(`${link}\n${keyOf(rel)}`, 20)}`;
-  const docIdOf = (link, rel, salt = 0) => `L${hid(`${link}\n${keyOf(rel)}\n${salt || ''}`, 20)}`;
+  const linkIdOf = (p) => `k${hid(idKey(p), 16)}`;
+  const folderIdOf = (link, rel) => `f${hid(`${link}\n${idKey(rel)}`, 20)}`;
+  const docIdOf = (link, rel, salt = 0) => `L${hid(`${link}\n${idKey(rel)}\n${salt || ''}`, 20)}`;
   // office 문서(2026-12-02): office 저장소 id 꼴, PC 파일 자리에서 정한다(다시 훑어도 같은 id — 목록이 겹치지 않게)
-  const officeIdOf = (link, rel, salt = 0) => `o${hid(`office\n${link}\n${keyOf(rel)}\n${salt || ''}`, 12)}`;
+  const officeIdOf = (link, rel, salt = 0) => `o${hid(`office\n${link}\n${idKey(rel)}\n${salt || ''}`, 12)}`;
   const officeStore = () => (service.office?.enabled ? service.office.store : null);
   const isOffice = (id) => OFFICE_RE.test(String(id ?? ''));
   const absOf = (link, rel) => (link.id === FILES ? path.resolve(String(rel)) : path.join(link.path, ...String(rel).split('/').filter(Boolean)));
   const relOfFile = (abs) => (path.sep === '\\' ? path.resolve(abs).split('\\').join('/') : path.resolve(abs));
-  const pathKey = (link, rel) => `${link}\n${keyOf(rel)}`;
-  const inside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel)); };
+  // 대소문자를 구분하는 Mac 디스크의 연결(훑을 때 알아낸다) — 그 안에서는 Report 와 report 가 서로 다른 문서다(2026-12-31, 한 문서로 보면 다른 파일의 글을 읽거나 덮어쓴다)
+  const exactLinks = new Set();
+  const nfc = (s) => (platform === 'darwin' ? String(s).normalize('NFC') : String(s));
+  const relKey = (link, rel) => (exactLinks.has(link) ? nfc(rel) : keyOf(rel));
+  const relIn = (dir, abs) => path.relative(nfc(dir), nfc(abs)).split(path.sep).join('/');
+  /** 두 경로가 같은 파일인가 — 이름 꼴(대소문자·모아쓰기)만 다르면 같다고 보되, Mac 에서 둘 다 있고 서로 다른 파일이면 다르다 */
+  const samePath = (a, b) => keyOf(a) === keyOf(b) && (a === b || platform !== 'darwin' || !renameTaken(a, b, true, platform));
+  const pathKey = (link, rel) => `${link}\n${relKey(link, rel)}`;
+  const inside = (child, parent) => { const rel = path.relative(nfc(parent), nfc(child)); return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel)); };
   // 이 앱의 폴더: 프로그램(app)·데이터·설정 폴더 — 그 안의 HWPX(문서 기록·틀·체험 문서)는 PC 폴더 문서로 보이지 않는다
   const OWN = [...new Set([config.dataDir, config.root, config.configFile ? path.dirname(config.configFile) : null].filter(Boolean).map((p) => path.resolve(p)))];
   const ownFolder = (abs) => OWN.some((own) => keyOf(path.resolve(abs)) === keyOf(own));
@@ -217,10 +249,20 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       }
     }
   }
+  const tempFor = (abs) => path.join(path.dirname(abs), `.~cowork-${process.pid}-${++seq}.tmp`);
+  /** Mac 에서 저장 전에: 딸린 정보를 옮긴 사본을 떠 둔다 → { staged } | { changed: true }(뜨는 동안 다른 프로그램이 원본을 바꿨다 — 부르는 쪽은 처음부터 다시 견준다) */
+  async function stageLocal(abs, st) {
+    if (platform !== 'darwin' || !st) return { staged: null };
+    const tmp = tempFor(abs); const staged = await copyWithAttributes(abs, tmp) ? tmp : null;
+    let now = null; try { now = fs.statSync(abs); } catch { now = null; }
+    if (now && now.size === st.size && now.mtimeMs === st.mtimeMs && now.ino === st.ino) return { staged };
+    if (staged) { try { removeFile(staged); } catch { /* 남으면 다음 훑기가 건너뛴다 */ } }
+    return { changed: true };
+  }
   /** 같은 폴더의 임시 파일에 쓰고 바꿔 끼운다(쓰다 멈춰도 PC 파일이 반쯤 쓰인 채 남지 않는다) */
-  function writeLocal(abs, bytes) {
+  function writeLocal(abs, bytes, staged = null) {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    const tmp = path.join(path.dirname(abs), `.~cowork-${process.pid}-${++seq}.tmp`);
+    const tmp = staged || tempFor(abs);
     try { fs.writeFileSync(tmp, bytes); renameOver(tmp, abs); } catch (e) { try { removeFile(tmp); } catch { /* 남으면 다음 훑기가 건너뛴다 */ } throw e; }
   }
   /** 지금 그 파일에 쓸 수 있는가: 다른 프로그램이 쓰기를 막고 열어 두었으면(한/글) 열기부터 실패한다. 다른 까닭의 실패는 쓰기에서 알린다 */
@@ -365,7 +407,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
         walks.set(link.id, { path: link.path, office: !!ostore, truncated: !!w.truncated, dirs: w.dirs, files: w.files.map((f) => ({ rel: f.rel, size: f.size, mtimeMs: f.mtimeMs, birthMs: f.birthMs })) });
         if (w.truncated) next.truncated.add(link.id);
         for (const rel of w.dirs) desired.push({ id: folderIdOf(link.id, rel), name: folderLabel(baseOf(rel)), parentId: relDir(rel) ? folderIdOf(link.id, relDir(rel)) : link.folderId, owner: link.owner, local: { link: link.id, rel } });
-        for (const f of w.files) map.set(keyOf(f.rel), f);
+        if (platform === 'darwin' && w.files.length && !exactLinks.has(link.id) && caseSensitiveAt(absOf(link, w.files[0].rel))) exactLinks.add(link.id);
+        for (const f of w.files) map.set(relKey(link.id, f.rel), f);
       } else {
         // 폴더가 잠깐 안 보이는 동안(외장 디스크·네트워크 폴더)에는 비친 폴더와 그 권한을 그대로 둔다
         for (const f of service.library.data.folders) if (f.local?.link === link.id && f.local.rel !== '') desired.push({ id: f.id, name: f.name, parentId: f.parentId, owner: f.owner, local: f.local });
@@ -385,7 +428,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       const abs = absOf(linkOf(FILES), l.rel);
       for (const link of st.links) {
         if (next.fromCache || !next.linkOk.get(link.id) || !inside(abs, link.path)) continue;
-        const f = next.files.get(link.id)?.get(keyOf(path.relative(link.path, abs).split(path.sep).join('/')));
+        const f = next.files.get(link.id)?.get(relKey(link.id, relIn(link.path, abs)));
         const key = f ? pathKey(link.id, f.rel) : null;
         // 크기·시각은 문서가 아는 값 그대로 넘긴다 — 그사이 밖에서 바뀌었으면 다음 맞춤이 알아챈다
         if (f && !claimed.has(key) && await (isOffice(m.id) ? relinkOffice : relink)(m.id, link.id, { rel: f.rel, size: l.size, mtimeMs: l.mtimeMs })) { claimed.set(key, m.id); next.present.add(m.id); return; }
@@ -399,7 +442,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       const l = m.local;
       if (!l || !next.files.has(l.link)) continue;
       if (l.unwritten) { next.present.add(m.id); if (!next.fromCache && m.version !== l.version) queueSync(m.id, 0); continue; }
-      const f = next.files.get(l.link).get(keyOf(l.rel));
+      const f = next.files.get(l.link).get(relKey(l.link, l.rel));
       const key = pathKey(l.link, l.rel);
       if (f && !claimed.has(key)) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
     }
@@ -413,7 +456,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
         const l = m.local;
         if (l?.link === FILES) opened.push(m);
         if (!l || !next.files.has(l.link)) continue;
-        const f = next.files.get(l.link).get(keyOf(l.rel));
+        const f = next.files.get(l.link).get(relKey(l.link, l.rel));
         const key = pathKey(l.link, l.rel);
         if (f && !claimed.has(key) && officeKindOf(f.rel) === m.kind) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
       }
@@ -436,8 +479,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       const l = m.local;
       let hit = null;
       for (const h of hints) {
-        if (h.link !== l.link || !keyOf(l.rel).startsWith(`${keyOf(h.from)}/`)) continue;
-        const f = next.files.get(h.link)?.get(keyOf(`${h.to}${l.rel.slice(h.from.length)}`));
+        if (h.link !== l.link || !relKey(h.link, l.rel).startsWith(`${relKey(h.link, h.from)}/`)) continue;
+        const f = next.files.get(h.link)?.get(relKey(h.link, `${h.to}${l.rel.slice(h.from.length)}`));
         if (f && sameKind(m, f) && !claimed.has(pathKey(h.link, f.rel))) { hit = { link: h.link, f }; break; }
       }
       if (!hit && l.hash) {
@@ -574,8 +617,9 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       if (!dirty) { if (l.state !== 'ok') { l.state = 'ok'; delete l.error; quiet = true; notify(id, 'ok'); } if (quiet) store.saveMetaQuiet(meta); return; }
       // 다른 프로그램(한/글)이 잡고 있는 동안에는 임시 파일을 써 보지도 않는다(5초마다 큰 파일을 썼다 지우지 않게)
       if (st && !writable(abs)) { setState(meta, 'locked', 'EBUSY'); queueSync(id, RETRY_MS); return; }
+      const stage = await stageLocal(abs, st); if (stage.changed) { queueSync(id, 0); return; }
       const bytes = store.currentBytes(id);
-      try { writeLocal(abs, bytes); } catch (e) {
+      try { writeLocal(abs, bytes, stage.staged); } catch (e) {
         if (!BUSY.has(e.code)) log(`[PC 폴더] ${abs} 에 쓰지 못했습니다: ${e.message}`);
         setState(meta, 'locked', e.code);
         queueSync(id, RETRY_MS);
@@ -663,7 +707,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       if (st && !writable(abs)) { await state('locked', 'EBUSY'); queueSync(id, RETRY_MS); return; }
       let bytes;
       try { bytes = fs.readFileSync(io.work); } catch (e) { log(`[PC 폴더] office 작업 파일을 읽지 못했습니다(${id}): ${e.message}`); return; }
-      try { writeLocal(abs, bytes); } catch (e) {
+      const stage = await stageLocal(abs, st); if (stage.changed) { queueSync(id, 0); return; }
+      try { writeLocal(abs, bytes, stage.staged); } catch (e) {
         if (!BUSY.has(e.code)) log(`[PC 폴더] ${abs} 에 쓰지 못했습니다: ${e.message}`);
         await state('locked', e.code);
         queueSync(id, RETRY_MS);
@@ -892,10 +937,10 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     // 1) 연결한 폴더 안의 파일 = 그 폴더의 문서(훑지 않는 자리 — 숨김 폴더 등 — 는 아래로)
     const link = kind === 'hwp' ? null : data().links.find((l) => inside(abs, l.path));
     if (link) {
-      const rel = keyOf(path.relative(link.path, abs).split(path.sep).join('/'));
+      const rel = relIn(link.path, abs);
       await scan({ force: true });
-      const hit = [...(hangul ? index.pseudo : index.officePseudo)].find(([, p]) => p.link === link.id && keyOf(p.rel) === rel)?.[0]
-        || (await localMetas(hangul)).find((m) => m.local.link === link.id && keyOf(m.local.rel) === rel)?.id;
+      const hit = [...(hangul ? index.pseudo : index.officePseudo)].find(([, p]) => p.link === link.id && relKey(link.id, p.rel) === relKey(link.id, rel))?.[0]
+        || (await localMetas(hangul)).find((m) => m.local.link === link.id && relKey(link.id, m.local.rel) === relKey(link.id, rel))?.id;
       if (hit) { await (hangul ? ensure : ensureOffice)(hit, user); return openedView(hit); }
     }
     // 2) 이미 연 파일 = 같은 문서(그사이 밖에서 바뀌었으면 먼저 다시 읽는다)
@@ -924,7 +969,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     // 4) HWP(또는 이름만 .hwpx 인 HWP): HWPX 로 바꿔 열고, 처음 고칠 때 옆에 새 파일로 쓴다
     if (!/\.hwpx?$/i.test(real)) throw fail('KIND', `한/글 문서가 아닙니다: ${path.basename(abs)}`);
     const from = relOfFile(abs); const fromHash = sha(bytes);
-    const had = metas.find((m) => m.local.from && keyOf(m.local.from) === keyOf(from) && m.local.fromHash === fromHash);
+    const had = metas.find((m) => m.local.from && samePath(m.local.from, from) && m.local.fromHash === fromHash);
     if (had) return reopen(had, null);
     if (HWP_RE.test(real)) { try { bytes = await hwpToHwpxIsolated(bytes); } catch (e) { throw fail('BAD_FILE', e.message, e.code === 'NOT_READY' ? 503 : 400); } }
     let doc;
@@ -946,10 +991,10 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   const localMetas = async (hangul) => (hangul ? store.list() : await officeStore().list()).filter((m) => m.local);
   /** 그 문서의 PC 파일이 이 파일인가 — 끊은 폴더 연결의 문서도 본다(연결 id 는 폴더 경로에서 정해지므로 위 폴더마다 견준다) */
   function sameFile(m, abs) {
-    if (m.local.link === FILES) return keyOf(m.local.rel) === keyOf(relOfFile(abs));
+    if (m.local.link === FILES) return samePath(m.local.rel, relOfFile(abs));
     if (linkOf(m.local.link)) return false;
     for (let dir = path.dirname(abs); ; dir = path.dirname(dir)) {
-      if (linkIdOf(dir) === m.local.link) return keyOf(path.relative(dir, abs).split(path.sep).join('/')) === keyOf(m.local.rel);
+      if (linkIdOf(dir) === m.local.link) return samePath(path.join(dir, ...m.local.rel.split('/')), abs);
       if (path.dirname(dir) === dir) return false;
     }
   }
@@ -974,8 +1019,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   /** 방금 등록·연결한 문서를 훑기 결과에 넣는다(다음 훑기 전에도 목록에 보이게) */
   function adopted(meta) {
     const link = linkOf(meta.local.link);
-    for (const [pid, p] of index.pseudo) if (p.link === meta.local.link && keyOf(p.rel) === keyOf(meta.local.rel)) index.pseudo.delete(pid);
-    for (const [pid, p] of index.officePseudo) if (p.link === meta.local.link && keyOf(p.rel) === keyOf(meta.local.rel)) index.officePseudo.delete(pid);
+    for (const [pid, p] of index.pseudo) if (p.link === meta.local.link && relKey(p.link, p.rel) === relKey(p.link, meta.local.rel)) index.pseudo.delete(pid);
+    for (const [pid, p] of index.officePseudo) if (p.link === meta.local.link && relKey(p.link, p.rel) === relKey(p.link, meta.local.rel)) index.officePseudo.delete(pid);
     index.present.add(meta.id);
     if (link) watch.set(meta.id, { abs: absOf(link, meta.local.rel), size: meta.local.size, mtimeMs: meta.local.mtimeMs });
     stale = true;
@@ -1127,16 +1172,16 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       const from = folder.local.rel;
       const to = parent.local.rel ? `${parent.local.rel}/${dirName}` : dirName;
       if (to === from) return folder;
-      if (keyOf(to).startsWith(`${keyOf(from)}/`)) throw fail('BAD_MOVE', '폴더를 자기 안으로 옮길 수 없습니다');
+      if (relKey(link.id, to).startsWith(`${relKey(link.id, from)}/`)) throw fail('BAD_MOVE', '폴더를 자기 안으로 옮길 수 없습니다');
       const src = absOf(link, from); const dst = absOf(link, to);
-      if (keyOf(to) !== keyOf(from) && fs.existsSync(dst)) throw fail('NAME_TAKEN', `같은 이름의 폴더가 이미 있습니다: ${dirName}`, 409);
+      if (renameTaken(src, dst, keyOf(to) === keyOf(from), platform)) throw fail('NAME_TAKEN', `같은 이름의 폴더가 이미 있습니다: ${dirName}`, 409);
       try { renameOver(src, dst); } catch (e) {
         if (BUSY.has(e.code)) throw busy('폴더를 옮기지 못했습니다(안의 파일이 열려 있습니다)');
         throw fail('LOCAL_WRITE', `폴더를 옮기지 못했습니다: ${e.code || e.message}`, 409);
       }
       // 그 폴더와 아래 비친 폴더: 새 길·새 id 로(권한은 그대로 가져간다)
       const lib = service.library;
-      const under = lib.data.folders.filter((f) => f.local?.link === link.id && (f.local.rel === from || keyOf(f.local.rel).startsWith(`${keyOf(from)}/`)));
+      const under = lib.data.folders.filter((f) => f.local?.link === link.id && (f.local.rel === from || relKey(link.id, f.local.rel).startsWith(`${relKey(link.id, from)}/`)));
       for (const f of under) {
         const rel = `${to}${f.local.rel.slice(from.length)}`;
         f.id = folderIdOf(link.id, rel); f.local = { link: link.id, rel };
@@ -1193,7 +1238,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     const p = normDir(raw);
     const st = data();
     const id = linkIdOf(p);
-    if (st.links.some((l) => l.id === id)) throw fail('LINKED', '이미 연결한 폴더입니다', 409);
+    if (st.links.some((l) => l.id === id || samePath(l.path, p))) throw fail('LINKED', '이미 연결한 폴더입니다', 409);
     for (const l of st.links) if (inside(p, l.path) || inside(l.path, p)) throw fail('LINK_OVERLAP', `이미 연결한 폴더와 겹칩니다: ${l.path}`, 409);
     if (st.links.length >= MAX_LINKS) throw fail('TOO_MANY', `PC 폴더는 ${MAX_LINKS}개까지 연결합니다`);
     // 개인 문서함 맨 위에서 이름이 겹치지 않게

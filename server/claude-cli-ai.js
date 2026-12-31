@@ -28,7 +28,7 @@ import { validateCodexJob } from './codex-mcp.js';
 import { readPersonalInstructions, claudePersonalInstructionsPath, claudePersonalAppend, runnerShellOn, runnerToolNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
 import { errorSource, limitText } from './provider-error.js';   // 2026-12-29 CLI 가 적은 오류 원문
-import { updateCli, cliUpdateRunning, cliFolders, shimEntry } from './cli-update.js';
+import { updateCli, cliUpdateRunning, cliFolders, shimEntry, runnableFile } from './cli-update.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO, CLAUDE_TEXTS_NOTE } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
@@ -166,7 +166,7 @@ export async function resolveClaudeCommand(command = 'claude', env = process.env
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
-    try { if (!(await fs.stat(file)).isFile()) continue; } catch { continue; }
+    if (!await runnableFile(file, { env })) continue;
     if (/\.cmd$/i.test(file)) {
       if (path.basename(file).toLowerCase() !== 'claude.cmd') continue;
       const packageDir = path.join(path.dirname(file), 'node_modules', '@anthropic-ai', 'claude-code');

@@ -11,7 +11,7 @@
 //
 //   node scripts/package-macos-personal.mjs [--out artifacts/personal-macos-<날짜>] [--arch universal|x64|arm64]
 //                                           [--tools <패키징 도구 폴더>] [--esbuild <esbuild 폴더>] [--no-office] [--no-bundle-server]
-//                                           [--studio-dir <studio dist>] [--engine-pkg <rhwp pkg>]
+//                                           [--studio-dir <studio dist>] [--engine-pkg <rhwp pkg>] [--app-version 1.0.1]
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -26,15 +26,15 @@ import { auditMacBinaries } from './macos-binary-audit.mjs';
 import { mergeMacApps } from './macos-universal.mjs';
 import { auditDesktopProduct } from './desktop-product-audit.mjs';
 import { stageDesktopDrive } from './stage-desktop-drive.mjs';
-import { applyMacDesktopPatches } from './macos-desktop-patches.mjs';
+import { applyMacDesktopPatches, MAC_DOCUMENT_INFO } from './macos-desktop-patches.mjs';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionTree, assertFontDistributionZip } from './rhwp-original-font-policy.mjs';
 import { RUNNER_PAYLOAD_FILES } from '../deploy/desktop/runners.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stamp = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }).replaceAll('-', '');
-const KNOWN = new Set(['--out', '--arch', '--tools', '--esbuild', '--studio-dir', '--engine-pkg', '--no-office', '--no-bundle-server']);
-const WITH_VALUE = new Set(['--out', '--arch', '--tools', '--esbuild', '--studio-dir', '--engine-pkg']);
+const KNOWN = new Set(['--out', '--arch', '--tools', '--esbuild', '--studio-dir', '--engine-pkg', '--no-office', '--no-bundle-server', '--app-version']);
+const WITH_VALUE = new Set(['--out', '--arch', '--tools', '--esbuild', '--studio-dir', '--engine-pkg', '--app-version']);
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   if (!KNOWN.has(a)) throw Error('모르는 인자: ' + a);
@@ -48,7 +48,9 @@ const archs = requested.includes('universal') ? ['x64', 'arm64'] : requested;
 const studioDir = path.resolve(value('--studio-dir', path.join(root, 'studio/dist')));
 const enginePkg = path.resolve(value('--engine-pkg', path.join(root, 'vendor/rhwp/pkg')));
 const ELECTRON = MACOS_COMPAT.electron; const NODE = MACOS_COMPAT.node; const PACKAGER = '20.3.0';
-const version = JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'))).version;
+// --app-version: Mac 앱만 따로 고쳐 낼 때의 판(2026-12-31 — Windows 앱의 판은 deploy/desktop/package.json 그대로)
+const version = value('--app-version', JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'))).version);
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('판 번호는 1.2.3 꼴이어야 합니다: ' + version);
 if (!out.startsWith(path.join(root, 'artifacts') + path.sep)) throw Error('출력은 artifacts 아래에 두세요.');
 if (fs.existsSync(out) && fs.readdirSync(out).length) throw Error('이전 앱을 덮어쓰지 않고 새 출력 폴더에 빌드하세요.');
 const cache = path.join(os.tmpdir(), 'hwpx-cowork-macos-runtime');
@@ -134,6 +136,7 @@ const { packager } = await import(pathToFileURL(requireTools.resolve('@electron/
 // ── 2. 앱 코드(deploy/desktop)를 한 번 고정해 쓴다 — 두 CPU 가 같은 앱 코드(같은 ASAR 무결성 값)를 쓰게 ──
 const desktopSource = path.join(out, 'desktop-source');
 fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, errorOnExist: true, force: false });
+{ const file = path.join(desktopSource, 'package.json'); const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.replace(/("version": )"[^"]+"/, (_, key) => key + JSON.stringify(version))); }
 for (const need of ['start.mjs', 'main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs', 'file-swap.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
 }
@@ -169,6 +172,8 @@ const visitWin = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes:
 } };
 visitWin(payloadApp);
 log(`Windows 전용 실행 파일 ${windowsOnly.length}개 뺌: ${windowsOnly.join(', ')}`);
+// PDF 보기의 [텍스트 인식]: Windows 의 win-ocr.exe 자리에 macOS 의 Vision 을 부르는 스크립트를 넣는다(2026-12-31). 첫 줄(#!)이 먹게 줄 끝은 LF
+put(path.join(payloadApp, 'integrations/genoffice/electron-host/resources/ocr/vision-ocr'), fs.readFileSync(path.join(root, 'scripts/macos-vision-ocr.js'), 'utf8').replaceAll('\r\n', '\n'), 0o755);
 // Mac 판 고침 — 앱 코드 사본과 서버 묶음의 사본에만
 const macPatches = applyMacDesktopPatches({ desktopSource, payloadApp });
 log(`Mac 판 고침 ${macPatches.length}곳`);
@@ -186,6 +191,19 @@ else {
   serverBundle = { kind: 'app', ...JSON.parse(r.trim().split('\n').pop()) };
   log(`앱 묶음: 시작 파일 ${serverBundle.entries}개 → 파일 ${serverBundle.outputs.length}개, 앱 파일 ${serverBundle.files}개`);
 }
+
+// ── 3-2. 파일 이름을 Mac 의 꼴로 ──
+// Finder 의 압축 풀기는 한글 이름을 풀어쓴 꼴(NFD)로 만든다. 봉인(CodeResources)에 모아쓴 꼴(NFC)로 적히면 이름이 달라 '손상되었기 때문에 열 수 없습니다'가 된다
+// (2026-12-31 사용자 보고 — 0.9.7~1.0.0, 한글 이름 15~17개). 서명 전에 NFD 로 바꾸면 Finder·ditto·unzip 어느 것으로 풀어도 맞는다. 앱이 그 파일을 찾는 데는 상관없다(APFS 는 두 꼴을 같은 이름으로 본다)
+const renamed = [];
+const toMacNames = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (e.isDirectory()) toMacNames(path.join(dir, e.name));
+  const mac = e.name.normalize('NFD'); if (mac === e.name) continue;
+  if (fs.readdirSync(dir).includes(mac)) throw new Error('같은 이름이 두 꼴로 있습니다: ' + path.join(dir, e.name));
+  fs.renameSync(path.join(dir, e.name), path.join(dir, mac)); renamed.push(e.name);
+} };
+toMacNames(payloadDir); toMacNames(desktopSource);
+log(`Mac 의 이름 꼴(NFD)로 바꾼 파일 ${renamed.length}개`);
 
 // ── 4. 서명 도구(rcodesign — Windows 에서 Mac 실행 파일 합치기·ad-hoc 서명) ──
 const signerName = 'apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip';
@@ -215,7 +233,7 @@ for (const arch of archs) {
   nodeFiles(await verified(nodeBase + name, hash), runtime);
   const appOut = path.join(out, 'apps-' + arch);
   const appDir = path.join(appOut, `Hwpx Cowork-darwin-${arch}`, 'Hwpx Cowork.app');
-  await packager({ dir: desktopSource, name: 'Hwpx Cowork', executableName: 'Hwpx Cowork', appBundleId: 'kr.hwpx.cowork.personal', appVersion: version, buildVersion: version, platform: 'darwin', arch, electronVersion: ELECTRON, out: appOut, overwrite: false, prune: false, asar: true, icon, extraResource: [payloadDir, runtime], extendInfo: { NSHighResolutionCapable: true, NSDocumentsFolderUsageDescription: '선택한 폴더의 한글 문서를 열고 저장합니다.', NSDownloadsFolderUsageDescription: '선택한 한글 문서를 열고 저장합니다.' } });
+  await packager({ dir: desktopSource, name: 'Hwpx Cowork', executableName: 'Hwpx Cowork', appBundleId: 'kr.hwpx.cowork.personal', appVersion: version, buildVersion: version, platform: 'darwin', arch, electronVersion: ELECTRON, out: appOut, overwrite: false, prune: false, asar: true, icon, extraResource: [payloadDir, runtime], extendInfo: { ...MAC_DOCUMENT_INFO, NSHighResolutionCapable: true, NSDocumentsFolderUsageDescription: '선택한 폴더의 한글 문서를 열고 저장합니다.', NSDownloadsFolderUsageDescription: '선택한 한글 문서를 열고 저장합니다.' } });
   const { downloadArtifact } = await import(pathToFileURL(requireTools.resolve('@electron/get')).href);
   const electronZip = await JSZip.loadAsync(fs.readFileSync(await downloadArtifact({ version: ELECTRON, artifactName: 'electron', platform: 'darwin', arch })));
   for (const [from, to] of [['LICENSE', 'Electron-LICENSE.txt'], ['LICENSES.chromium.html', 'LICENSES.chromium.html']]) {
@@ -252,6 +270,9 @@ for (const arch of requested) {
   put(path.join(out, `binary-audit-personal-${arch}.json`), JSON.stringify(binaryAudit, null, 2));
   log(`macOS ${arch}: ad-hoc 서명…`);
   run(signer, ['sign', '--entitlements-xml-file', `*:${entitlements}`, appDir]);
+  const sealed = [...fs.readFileSync(path.join(appDir, 'Contents/_CodeSignature/CodeResources'), 'utf8').matchAll(/<key>([^<]*)<\/key>/g)].map((m) => m[1]);
+  const wrong = [...sealed, ...tree(appDir).map((e) => e.name)].filter((name) => name !== name.normalize('NFD'));
+  if (wrong.length || !sealed.length) throw new Error(`Finder 로 풀면 서명과 어긋날 이름 ${wrong.length}개: ${wrong.slice(0, 5).join(', ')}`);
   const cpu = arch === 'universal' ? 'Intel·Apple Silicon 공용' : arch === 'arm64' ? 'Apple Silicon(M1 이후)' : 'Intel';
   const file = `HwpxCowork-macOS-${version}-${stamp}${arch === 'universal' ? '' : '-' + arch}.zip`;
   const wasmSha256 = sha(fs.readFileSync(path.join(payloadApp, 'vendor/rhwp/pkg/rhwp_bg.wasm')));
@@ -284,8 +305,10 @@ for (const arch of requested) {
     '- macOS 12: Codex·Gemini CLI 실행기를 쓸 수 있습니다. Claude Code는 macOS 13 이상이 필요합니다.',
     '- macOS 13 이상: Codex·Claude Code·Gemini CLI·Antigravity.',
     '- 처음 켤 때 연결 프로그램을 받고(인터넷 필요) 브라우저에서 본인 구독 계정으로 로그인합니다. API 키는 필요 없습니다.',
+    '- Gemini CLI·Antigravity는 터미널 창이 열리면 그 안내대로 Google 계정으로 로그인합니다.',
     '',
     'Windows 판과 다른 점',
+    '- PDF 보기 화면의 [텍스트 인식]은 macOS 13 이상에서 됩니다.',
     '- Excel 편집은 이 판에 없습니다(Excel 계산 엔진의 Mac 판을 아직 만들지 못했습니다).',
     '- [외부 접속 열기](인터넷 임시 주소)는 Windows 판에만 있습니다. 같은 네트워크 안에서는 함께 쓰기 서버에 접속할 수 있습니다.',
     '- 자동 업데이트가 없습니다. 새 판은 새 ZIP으로 받아 앱을 바꿉니다(설정·문서 기록은 남습니다).',

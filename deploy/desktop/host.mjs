@@ -36,12 +36,29 @@ export function runnerEnvironment(env) {
   return { ...out, HWPX_COWORK_DESKTOP_MANAGED: '1' };
 }
 
+/** 로그인하면 풀리는 상태(server/codex-ai.js·claude-cli-ai.js). 그 밖의 실패에는 로그인 창을 띄우지 않는다 */
+const LOGIN_CODES = new Set(['CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH']);
+
+const GOOGLE_CLIS = new Set(['gemini-cli', 'antigravity']);
+const LOGIN_WAIT_MS = 10 * 60000;
+/** 로그인 창에서 돌 스크립트. 빈 폴더(dir)에서 띄운다 — CLI 가 사용자의 폴더를 작업 폴더로 삼지 않게 */
+export function loginScript({ provider, launch, dir, searchPath = '', platform = process.platform }) {
+  const agy = provider === 'antigravity'; const command = [launch.file, ...(launch.args || []), ...(agy ? ['login'] : [])];
+  const guide = [`HWPX Cowork - ${RUNNER_AIS[provider].label} 로그인`, agy ? '브라우저가 열리면 본인 Google 계정으로 로그인하세요.' : 'Login with Google 을 고르고, 브라우저가 열리면 본인 Google 계정으로 로그인하세요.', '로그인을 마치면 이 창을 닫아도 됩니다.'];
+  if (platform === 'win32') {
+    const text = (s) => String(s).replaceAll('%', '%%');
+    return ['@echo off', 'chcp 65001 >nul', `cd /d "${text(dir)}"`, `set "PATH=${text(searchPath)}"`, ...guide.map((line) => 'echo ' + line), 'echo.', command.map((x) => `"${text(x)}"`).join(' '), 'echo.', 'pause', ''].join('\r\n');
+  }
+  const quote = (s) => "'" + String(s).replaceAll("'", "'\\''") + "'";
+  return ['#!/bin/sh', 'cd ' + quote(dir), 'export PATH=' + quote(searchPath), 'clear', ...guide.map((line) => 'echo ' + quote(line)), 'echo', command.map(quote).join(' '), ''].join('\n');
+}
+
 const halted = (message = '실행기 켜기를 취소했습니다.') => Object.assign(new Error(message), { code: 'CANCELLED' });
 
 export class DesktopHost extends EventEmitter {
-  constructor({ payload, node, userdata, mode = 'personal', transport = 'loopback', env = process.env, spawnImpl = spawn, platform = process.platform, vault = null, otherUserdata = [], runnerOptions = {} }) {
+  constructor({ payload, node, userdata, mode = 'personal', transport = 'loopback', env = process.env, spawnImpl = spawn, platform = process.platform, vault = null, otherUserdata = [], runnerOptions = {}, openPath = null }) {
     super();
-    Object.assign(this, { payload, node, userdata, spawnImpl, mode: ['shared', 'runner'].includes(mode) ? mode : 'personal', place: placeName(platform) });
+    Object.assign(this, { payload, node, userdata, spawnImpl, platform, openPath, loginPollMs: 3000, mode: ['shared', 'runner'].includes(mode) ? mode : 'personal', place: placeName(platform) });
     this.env = desktopEnvironment(env, userdata, node, this.mode, otherUserdata);
     this.portless = this.mode === 'personal' && transport === 'stdio';
     this.fetch = globalThis.fetch;
@@ -175,10 +192,11 @@ export class DesktopHost extends EventEmitter {
   }
   /**
    * 실행기를 띄우기 전 공식 CLI 준비(모델 호출 없음). Codex·Claude Code: 없으면 설치(사용자 설정 폴더 tools), 로그인 안 됐으면 브라우저 로그인.
-   * Gemini CLI·Antigravity: 설치만 확인한다(로그인 유효성은 첫 요청에서 확인된다 — server/google-cli-ai.js check). 없으면 안내 글로 오류.
+   * Gemini CLI·Antigravity: 없으면 설치, 로그인해 두지 않았으면 명령 창을 열어 로그인하게 하고 기다린다(2026-12-31 — 예전에는 로그인하지 않아도 켜져 첫 요청에서야 실패했다).
+   * relogin = 앞서 로그인이 필요하다고 실패한 실행기를 다시 켜는 것(로그인 파일은 있지만 만료됨) — 명령 창을 열고 멈춘다.
    * interactive=false(앱 시작 때 자동 시작)는 설치·로그인을 띄우지 않고 오류로 돌려준다. 같은 AI 의 준비는 한 번에 하나씩(설치가 겹치지 않게).
    */
-  async prepareCli(provider, { interactive = true, active = () => {}, note = () => {} } = {}) {
+  async prepareCli(provider, { interactive = true, active = () => {}, note = () => {}, relogin = false } = {}) {
     const kind = RUNNER_AIS[provider];
     if (!kind) throw new Error('지원하지 않는 AI입니다.');
     if (!this.state.aiSupported) throw new Error(this.state.aiSupportMessage);
@@ -197,24 +215,52 @@ export class DesktopHost extends EventEmitter {
         if (!auth.ready) throw new Error(auth.reason || `${kind.label}를 업데이트해 주세요.`);
         return auth;
       }
+      const install = () => this.run(this.aiScript, ['--provider', provider, '--action', 'install', '--prefix', path.join(this.userdata, 'tools')], { provider, timeout: 10 * 60000, timeoutMessage: '설치 시간이 지났습니다. 인터넷 연결을 확인하고 다시 켜 주세요.' });
       if (!auth.installed) {
         if (!interactive) throw new Error(`${kind.label} 연결 프로그램이 없습니다. [켜기]를 누르면 설치합니다.`);
         note('연결 프로그램을 설치하고 있습니다(처음 한 번)');
-        await this.run(this.aiScript, ['--provider', provider, '--action', 'install', '--prefix', path.join(this.userdata, 'tools')], { provider, timeout: 10 * 60000, timeoutMessage: '설치 시간이 지났습니다. 인터넷 연결을 확인하고 다시 켜 주세요.' });
+        await install();
         check(); auth = await this.auth(provider); check();
       }
-      if (!auth.ready && auth.installed) {
+      // 2026-12-31 옛 판이라 못 쓰는 것과 로그인 안 됨을 가른다 — 예전에는 옛 판에도 로그인하라고 해서 로그인을 되풀이해도 켜지지 않았다. 새 판은 앱 전용 자리(tools)에 받고 그 자리가 PATH 에서 먼저다
+      if (!auth.ready && auth.installed && auth.code === 'CODEX_UNSUPPORTED') {
+        if (!interactive) throw new Error(`${kind.label} 연결 프로그램이 오래되어 쓸 수 없습니다. [켜기]를 누르면 새 버전을 받습니다.`);
+        note('설치된 연결 프로그램이 오래되어 새 버전을 받고 있습니다');
+        await install(); check(); auth = await this.auth(provider); check();
+      }
+      if (!auth.ready && auth.installed && LOGIN_CODES.has(auth.code)) {
         if (!interactive) throw new Error(`${kind.account} 로그인이 필요합니다. [켜기]를 누르면 브라우저에서 로그인합니다.`);
         note('브라우저에서 본인 계정으로 로그인해 주세요');
         await this.run(this.aiScript, ['--provider', provider, '--action', 'login'], { provider, timeout: 10 * 60000, timeoutMessage: '로그인 시간이 지났습니다. 다시 켜서 로그인해 주세요.' });
         check(); auth = await this.auth(provider); check();
       }
       if (!auth.ready) throw new Error(auth.reason || 'AI 로그인을 확인하지 못했습니다.');
+      if (GOOGLE_CLIS.has(provider) && (auth.login === false || (relogin && interactive))) {
+        if (!interactive) throw new Error(`${kind.account} 로그인이 필요합니다. [켜기]를 누르면 로그인 창이 열립니다.`);
+        await this.openLogin(provider);
+        if (auth.login !== false) throw new Error('열린 창에서 Google 계정으로 다시 로그인한 뒤 [켜기]를 눌러 주세요.');
+        note('열린 창에서 본인 Google 계정으로 로그인해 주세요');
+        const until = Date.now() + LOGIN_WAIT_MS;
+        const signedIn = () => auth.ready && auth.login === true;   // 확인하지 못한 것(null·점검 실패)을 로그인으로 보지 않는다
+        while (!signedIn() && Date.now() < until) { await new Promise((resolve) => setTimeout(resolve, this.loginPollMs)); check(); auth = await this.auth(provider); check(); }
+        if (!signedIn()) throw new Error('로그인을 확인하지 못했습니다. 로그인을 마친 뒤 [켜기]를 다시 눌러 주세요.');
+      }
       return auth;
     } finally {
       release();
       if (this.cliLocks.get(provider) === chain) this.cliLocks.delete(provider);
     }
+  }
+  /** Google CLI 의 로그인 화면을 새 명령 창에 연다(Mac 터미널·Windows 명령 프롬프트). 앱이 받은 CLI 는 보통 터미널의 PATH 에 없으므로 전체 경로를 적은 스크립트로 연다 */
+  async openLogin(provider) {
+    const kind = RUNNER_AIS[provider];
+    if (!this.openPath || !['win32', 'darwin'].includes(this.platform)) throw new Error(`명령 창에서 ${kind.command}를 실행해 본인 Google 계정으로 로그인한 뒤 다시 켜 주세요.`);
+    const launch = JSON.parse(await this.run(this.aiScript, ['--provider', provider, '--action', 'locate'], { provider }));
+    const dir = path.join(this.userdata, 'google-login'); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, provider + (this.platform === 'win32' ? '.cmd' : '.command'));
+    fs.writeFileSync(file, loginScript({ provider, launch, dir, searchPath: this.env.PATH, platform: this.platform }), { mode: 0o700 });
+    const failed = await this.openPath(file);
+    if (failed) throw new Error('로그인 창을 열지 못했습니다: ' + failed);
   }
   /** 그 AI 의 설치·로그인 도우미를 멈춘다(실행기 [끄기]를 준비 중에 눌렀을 때) */
   cancelCli(provider) {

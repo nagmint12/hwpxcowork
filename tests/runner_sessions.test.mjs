@@ -17,6 +17,7 @@ import { cleanPath, cleanPrefs, DEFAULT_PREFS, extraFolders } from '../server/ai
 import { removeTree } from '../server/fs-safe.js';
 import { createAiSessions } from '../server/ai-sessions.js';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { claudePersonalMcp, claudePersonalPlugin, codexPersonalMcp, stalePersonal } from '../server/runner-personal.js';
 import { runCodexAgent } from '../scripts/codex-agent.mjs';
@@ -299,9 +300,15 @@ test('서버·실행기: 세 회사 AI 가 같은 폴더에서 이어 일하고,
 
 test('작업 폴더 지우기: Mac 은 휴지통으로 옮기고, 못 옮기면 지우지 않고 멈춘다(2026-12-31)', async (t) => {
   const home = temp(t); const dir = path.join(home, '보고서 작업'); const make = () => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, '결과.txt'), '내 파일'); };
-  make(); await assert.rejects(trashFolder(dir, { platform: 'darwin', home }), { code: 'SESSION_IN_USE' }); assert.equal(fs.readFileSync(path.join(dir, '결과.txt'), 'utf8'), '내 파일', '휴지통이 없으면 그대로 둔다');
-  fs.mkdirSync(path.join(home, '.Trash')); await trashFolder(dir, { platform: 'darwin', home }); assert.ok(!fs.existsSync(dir));
-  await new Promise((r) => setTimeout(r, 5)); make(); await trashFolder(dir, { platform: 'darwin', home });
+  // macOS 의 trashItemAtURL 이 먼저다 — 되면 그것으로 끝난다
+  const asked = []; const osa = (works) => (cmd, args, o) => { asked.push([cmd, args.slice(0, 2).join(' '), o.env.HWPX_TRASH_TARGET, args.some((a) => a.includes(dir))]); const c = new EventEmitter(); c.kill = () => {}; setImmediate(() => { if (works) removeTree(o.env.HWPX_TRASH_TARGET); c.emit('close', works ? 0 : 1); }); return c; };
+  make(); await trashFolder(dir, { platform: 'darwin', home, spawn: osa(true) }); assert.ok(!fs.existsSync(dir)); assert.deepEqual(asked, [['/usr/bin/osascript', '-l JavaScript', dir, false]], '경로는 명령줄에 싣지 않는다');
+  const spawn = osa(false);
+  // 옮겼다고 답했는데 그대로 있으면 성공으로 보지 않는다
+  make(); await assert.rejects(trashFolder(dir, { platform: 'darwin', home, spawn: () => { const c = new EventEmitter(); c.kill = () => {}; setImmediate(() => c.emit('close', 0)); return c; } }), /확인하지 못했습니다/); assert.ok(fs.existsSync(dir));
+  make(); await assert.rejects(trashFolder(dir, { platform: 'darwin', home, spawn }), { code: 'SESSION_IN_USE' }); assert.equal(fs.readFileSync(path.join(dir, '결과.txt'), 'utf8'), '내 파일', '휴지통이 없으면 그대로 둔다');
+  fs.mkdirSync(path.join(home, '.Trash')); await trashFolder(dir, { platform: 'darwin', home, spawn }); assert.ok(!fs.existsSync(dir));
+  await new Promise((r) => setTimeout(r, 5)); make(); await trashFolder(dir, { platform: 'darwin', home, spawn: () => { throw new Error('osascript 없음'); } });
   const kept = fs.readdirSync(path.join(home, '.Trash')); assert.equal(kept.length, 2, '같은 이름을 두 번 지워도 앞 것을 덮지 않는다');
   for (const k of kept) { assert.match(k, /^보고서 작업 \d{4}-/); assert.equal(fs.readFileSync(path.join(home, '.Trash', k, '결과.txt'), 'utf8'), '내 파일'); }
 });

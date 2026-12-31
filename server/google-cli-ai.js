@@ -14,7 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { codexEnvironment, runProcess, cleanupRunDirectory } from './codex-ai.js';
-import { cliFolders, shimEntry } from './cli-update.js';
+import { cliFolders, shimEntry, runnableFile } from './cli-update.js';
 import { validateCodexJob } from './codex-mcp.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
@@ -94,6 +94,16 @@ ${tools} 최종 답변은 처리 사실 한 줄이면 됩니다.
 ${modelBriefText(brief)}`;
 }
 
+/** Gemini CLI 에 Google 계정으로 로그인해 두었는가 — true·false·null(모름). 내용은 읽지 않고 로그인 파일이 있는지만 본다(0.66 에서 확인: ~/.gemini/oauth_creds.json).
+ *  다른 인증을 골랐거나 저장 자리를 바꾸는 설정이면 모름으로 둔다 — 막지 않는다 */
+export async function geminiLogin(env = process.env) {
+  const home = env.USERPROFILE || env.HOME || os.homedir(); const dir = path.join(home, '.gemini');
+  if (env.GEMINI_CLI_HOME || /^(1|true)$/i.test(env.GEMINI_FORCE_ENCRYPTED_FILE_STORAGE || '')) return null;
+  let type = null; try { type = JSON.parse(await fs.readFile(path.join(dir, 'settings.json'), 'utf8'))?.security?.auth?.selectedType ?? null; } catch { /* 처음 쓰는 PC */ }
+  if (type && type !== 'oauth-personal') return null;
+  return existsSync(path.join(dir, 'oauth_creds.json'));
+}
+
 export async function resolveGoogleCli(provider, command, env = process.env) {
   const type = TYPES[provider];
   command ||= type?.command;
@@ -103,7 +113,7 @@ export async function resolveGoogleCli(provider, command, env = process.env) {
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
-    try { if (!(await fs.stat(file)).isFile()) continue; } catch { continue; }
+    if (!await runnableFile(file, { env })) continue;
     if (/\.cmd$/i.test(file)) {
       if (!type.entry || path.basename(file).toLowerCase() !== `${type.command}.cmd`) continue;
       const packageDir = path.join(path.dirname(file), 'node_modules', ...type.entry.slice(0, 2));
@@ -355,6 +365,10 @@ export class GoogleCliProposer {
         : ['--prompt', '--output-format', '--extensions', '--allowed-mcp-server-names'];
       if (result.code !== 0 || required.some(flag => !help.includes(flag))) throw fault('GOOGLE_CLI_UNSUPPORTED', 'Google CLI를 업데이트하세요. 필요한 비대화형 실행 옵션이 없습니다.');
       state.installed = true; state.ready = true;
+      // 2026-12-31 로그인해 두었는지(true·false·null 모름) — 설치 앱이 첫 로그인 창을 띄울지 정한다. ready 는 바꾸지 않는다(명령줄 실행기는 예전처럼 첫 요청에서 안다)
+      if (this.provider === 'gemini-cli') state.login = await geminiLogin(this.env);
+      else if (/^\s+login\s/m.test(help)) { const r = await this.invoke(launch, ['login', '--status'], { signal, timeoutMs: 30000, outputLimit: 64 * 1024 }); state.login = r.code === 0 ? true : r.code === 1 ? false : null; }   // agy 1.5.28 부터
+      else state.login = null;
       state.effortOption = this.provider === 'antigravity' && help.includes('--effort');
       // 2026-12-23 세션 이어 가기(agy 1.6.1 --conversation · gemini 0.66 --session-id/--resume)와 폴더 더하기 — 없는 옛 판이면 작업 폴더만 남는다
       state.sessionOption = this.provider === 'antigravity' ? help.includes('--conversation') : help.includes('--resume') && help.includes('--session-id');
@@ -533,7 +547,7 @@ export class GoogleCliProposer {
         const source = errorSource({ who: name, ...(readError(parsed.errorText) || {}) }, { secrets: [token], local: true }); if (source) meta.source = source;
         if (limited) throw fault('GOOGLE_CLI_FAILED', `${name} ${limited}`, meta);
         if (/not logged in|login|authenticat|oauth|credential|unauthenticated/i.test(said)) {
-          throw fault('GOOGLE_CLI_AUTH_REQUIRED', `${TYPES[this.provider].name} 로그인이 필요합니다. ${TYPES[this.provider].command}를 실행해 본인 Google 계정에 로그인해 주세요.`, meta);
+          throw fault('GOOGLE_CLI_AUTH_REQUIRED', `${TYPES[this.provider].name} 로그인이 필요합니다. ${this.env.HWPX_COWORK_DESKTOP_MANAGED === '1' ? 'AI 실행기 창에서 [켜기]를 다시 누르면 로그인 창이 열립니다.' : `${TYPES[this.provider].command}를 실행해 본인 Google 계정에 로그인해 주세요.`}`, meta);
         }
         const n = String(result.stderr || '').split(/\r?\n/).filter((x) => x.trim()).length;
         throw fault('GOOGLE_CLI_FAILED', `${name}가 작업을 완료하지 못했습니다(${[`CLI 종료 코드 ${result.code ?? '없음'}`, statusFailed ? `상태 ${String(parsed.result.status).slice(0, 40)}` : '', n && !source ? `stderr ${n}줄(AI 디버그 기록)` : ''].filter(Boolean).join(' · ')})`, meta);

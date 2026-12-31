@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { HwpxDoc } from '../engine/doc.js';
 import { startServer, fixture } from './helpers/server.mjs';
-import { walkFolder, walkFolderAsync, acceptDocs, safeName, renameTaken } from '../server/local-folders.js';
+import { walkFolder, walkFolderAsync, acceptDocs, safeName, renameTaken, copyWithAttributes, localKeys, caseSensitiveAt } from '../server/local-folders.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -439,5 +439,48 @@ test('이름 바꾸기: 대소문자만 다른 이름이라도 다른 파일이�
     assert.equal(renameTaken(a, path.join(tmp, 'none.hwpx'), true, 'darwin'), false); assert.equal(renameTaken(a, other, false, 'darwin'), true);
     assert.equal(renameTaken(path.join(tmp, 'gone.hwpx'), other, true, 'darwin'), true, '원래 파일이 없어도 다른 파일의 자리는 차지하지 않는다');
     assert.equal(renameTaken(a, same, true, 'win32'), false); assert.equal(renameTaken(a, other, false, 'win32'), true);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('저장(Mac): 원래 파일의 태그·권한을 옮긴 사본 위에 새 내용을 쓰고, 뜨지 못하면 예전처럼 새로 쓴다(2026-12-31)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-attr-'));
+  try {
+    const from = path.join(tmp, '보고서.hwpx'); const to = path.join(tmp, '.~cowork.tmp'); fs.writeFileSync(from, '옛글'); const calls = [];
+    const cp = (cmd, args, o, done) => { calls.push([cmd, args[0]]); fs.copyFileSync(args[1], args[2]); done(null); };
+    assert.equal(await copyWithAttributes(from, to, cp), true); assert.deepEqual(calls, [['/bin/cp', '-p']]); assert.equal(fs.readFileSync(to, 'utf8'), '옛글'); fs.unlinkSync(to);
+    assert.equal(await copyWithAttributes(from, to, (c, a, o, done) => { fs.writeFileSync(a[2], '반쯤'); done(new Error('끊김')); }), false); assert.ok(!fs.existsSync(to), '반쯤 뜬 사본은 치운다');
+    assert.equal(await copyWithAttributes(from, to, () => { throw new Error('cp 없음'); }), false); assert.equal(await copyWithAttributes(path.join(tmp, '새 파일.hwpx'), to, cp), false); assert.equal(calls.length, 1, '새 파일에는 옮길 것이 없다');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('경로 열쇠: Mac 에서 풀어쓴 한글 이름과 모아쓴 이름을 같은 파일로 보고, 문서 id 는 예전 그대로다(2026-12-31)', () => {
+  const nfc = '하위/보고서 A.hwpx'; const nfd = nfc.normalize('NFD'); assert.notEqual(nfc, nfd); const mac = localKeys('darwin');
+  assert.equal(mac.keyOf(nfd), mac.keyOf(nfc)); assert.equal(mac.keyOf('Report.HWPX'), 'report.hwpx'); assert.equal(mac.idKey(nfd), nfd.toLowerCase(), 'id 는 디스크의 이름 꼴에서'); assert.notEqual(mac.idKey(nfd), mac.idKey(nfc));
+  // Windows·Linux 에서는 두 꼴이 서로 다른 파일이다
+  for (const p of ['win32', 'linux']) assert.notEqual(localKeys(p).keyOf(nfd), localKeys(p).keyOf(nfc), p);
+  assert.equal(localKeys('win32').keyOf('A.HWPX'), 'a.hwpx'); assert.equal(localKeys('linux').keyOf('A.HWPX'), 'A.HWPX');
+});
+
+test('대소문자를 구분하는 Mac 디스크: Report 와 report 는 서로 다른 문서 — 고치기·지우기·이름 바꾸기가 다른 파일을 건드리지 않는다(2026-12-31)', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-case-'))); const pc = path.join(tmp, 'pc'); fs.mkdirSync(pc);
+  const upper = path.join(pc, '^report.hwpx'); const lower = path.join(pc, 'report.hwpx'); fs.writeFileSync(upper, BASE); fs.writeFileSync(lower, OTHER);   // 디스크의 실제 이름(tests/helpers/mac-volume.mjs)
+  const srv = await startServer({ config: { local: { enabled: true, writeDelayMs: 40 } }, env: { HWPX_COWORK_LOCAL_TRASH: path.join(tmp, 'trash'), HWPX_TEST_CASE_ROOT: pc, NODE_OPTIONS: `--import=${new URL('./helpers/mac-volume.mjs', import.meta.url).href}` } });
+  t.after(async () => { await srv.stop(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const A = srv.api('admin'); await A('/api/local/links', { method: 'POST', body: { path: pc } });
+  const names = async () => { await A('/api/local/rescan', { method: 'POST' }); return (await A('/api/library')).docs.filter((d) => d.local); };
+  const first = await names(); assert.deepEqual(first.map((d) => d.fileName).sort(), ['Report.hwpx', 'report.hwpx'], '둘 다 보인다'); const [big, small] = ['Report.hwpx', 'report.hwpx'].map((n) => first.find((d) => d.fileName === n)); assert.notEqual(big.id, small.id);
+  await A(`/api/docs/${small.id}`); await A(`/api/docs/${big.id}`);
+  await A(`/api/docs/${big.id}/memos`, { method: 'POST', body: { ref: 's0/p0', find: '첫째', text: '큰 쪽' } });
+  await until(() => !fs.readFileSync(upper).equals(BASE), 'Report 저장'); assert.ok(fs.readFileSync(lower).equals(OTHER), 'report 는 그대로'); const kept = fs.readFileSync(upper);
+  assert.equal((await A.res(`/api/docs/${small.id}`, { method: 'PATCH', body: { title: 'Report' } })).data.error, 'NAME_TAKEN', '다른 문서의 이름으로 바꾸지 않는다'); assert.ok(fs.readFileSync(upper).equals(kept) && fs.readFileSync(lower).equals(OTHER));
+  fs.unlinkSync(lower); const left = await names(); assert.deepEqual(left.map((d) => [d.id, d.fileName]), [[big.id, 'Report.hwpx']], '지운 문서가 남은 파일에 붙지 않는다'); assert.ok(fs.readFileSync(upper).equals(kept));
+  assert.deepEqual(fs.readdirSync(pc), ['^report.hwpx'], '임시 사본이 남지 않는다');
+});
+
+test('대소문자 구분 알아보기: 같은 파일이면 아니오, 없거나 다른 파일이면 예, 글자가 없으면 모름(2026-12-31)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-probe-'));
+  try {
+    const f = path.join(tmp, 'a.hwpx'); fs.writeFileSync(f, ''); const folds = fs.existsSync(path.join(tmp, 'A.HWPX')); assert.equal(caseSensitiveAt(f), !folds);
+    assert.equal(caseSensitiveAt(path.join(tmp, '없음.hwpx')), null); fs.writeFileSync(path.join(tmp, '한글'), ''); assert.equal(caseSensitiveAt(path.join(tmp, '한글')), null);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

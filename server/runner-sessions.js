@@ -98,9 +98,19 @@ function snapshot(dir, skip = [], max = FILES_MAX) {
 }
 
 /** 휴지통으로 보낸다(Windows·Mac) — 되살릴 수 있게. 그 밖의 OS 는 지운다. 경로는 환경 변수로 넘긴다(명령줄에 싣지 않음).
- *  Mac(2026-12-31): 화면이 '휴지통으로 옮깁니다'라고 하므로 ~/.Trash 로 옮긴다. 옮기지 못하면(다른 디스크·권한) 지우지 않고 멈춘다 */
+ *  Mac(2026-12-31): 화면이 '휴지통으로 옮깁니다'라고 하므로 휴지통으로 옮긴다 — macOS 의 trashItemAtURL(다른 디스크도 그 디스크의 휴지통으로 간다), 안 되면 ~/.Trash 로
+ *  이름을 바꾼다. 둘 다 안 되면 지우지 않고 멈춘다 */
+const MAC_TRASH = "ObjC.import('Foundation'); const to = $.NSProcessInfo.processInfo.environment.objectForKey('HWPX_TRASH_TARGET'); const err = Ref(); if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(to), Ref(), err)) throw new Error('trash failed');";
 export async function trashFolder(target, { spawn = nodeSpawn, platform = process.platform, env = process.env, home = os.homedir() } = {}) {
   if (platform === 'darwin') {
+    const moved = await new Promise((resolve) => {
+      let c; try { c = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_TRASH], { env: { ...env, HWPX_TRASH_TARGET: target }, stdio: 'ignore' }); } catch { resolve(false); return; }
+      const timer = setTimeout(() => c.kill(), 60000); const done = (ok) => { clearTimeout(timer); resolve(ok); }; c.on('error', () => done(false)); c.on('close', (code) => done(code === 0));
+    });
+    // 없어졌는지는 ENOENT 로만 안다 — 권한 때문에 못 본 것을 '옮겼다'로 보면 세션 기록까지 지운다
+    let there = 'yes'; try { fs.lstatSync(target); } catch (e) { there = e.code === 'ENOENT' ? 'no' : 'unknown'; }
+    if (there === 'no') return;
+    if (moved || there === 'unknown') throw fault('SESSION_IN_USE', '작업 폴더가 휴지통으로 옮겨졌는지 확인하지 못했습니다 — Finder 에서 폴더를 확인해 주세요');
     const stamp = new Date().toISOString().slice(0, 23).replace('T', ' ').replaceAll(':', '.');
     try { fs.renameSync(target, path.join(home, '.Trash', `${path.basename(target)} ${stamp}`)); }
     catch { throw fault('SESSION_IN_USE', '작업 폴더를 휴지통으로 옮기지 못했습니다 — 폴더를 열어 Finder 에서 직접 휴지통으로 옮겨 주세요'); }

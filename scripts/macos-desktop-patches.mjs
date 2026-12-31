@@ -39,10 +39,37 @@ export const DESKTOP_PATCHES = Object.freeze([
     '실행기를 켤 때 그 AI 로 판정'],
   ['host.mjs', "  const oldPath = Object.entries(clean).find(", "  if (!clean.USER) { try { clean.USER = os.userInfo().username; } catch { /* 계정 정보 없음 */ } }\n  const oldPath = Object.entries(clean).find(",
     '앱이 띄우는 서버·실행기·로그인 명령이 모두 같은 USER 를 쓰게(2026-12-31) — 로그인과 로그인 확인의 USER 가 다르면 로그인해도 다시 요구한다'],
+  ['main.mjs', 'const pendingFiles = officeFileArguments(args, process.cwd());\n', `const pendingFiles = officeFileArguments(args, process.cwd());
+// [Mac 판] Finder 의 [다음으로 열기]·Dock 에 끌어 놓기는 명령줄이 아니라 open-file 로 온다. 앱이 준비되기 전에도 오므로 여기서 받아, 편집기가 열리면 차례로 연다
+app.on('open-file', (event, file) => { event.preventDefault(); if (typeof file !== 'string' || !path.isAbsolute(file) || !isOpenable(file)) return; if (editor && !editor.isDestroyed()) showEditor(); enqueueOfficeFiles([file]); });
+`,
+    'Finder 에서 이 앱으로 문서 열기(문서 종류 등록은 package-macos-personal.mjs 의 Info.plist)'],
+  ['main.mjs', 'async function copyMcpConfig() {\n', `async function copyMcpConfig() {
+  // [Mac 판] 내려받은 앱을 옮기지 않고 열면 macOS 가 임시 위치에서 돌린다(App Translocation) — 그 경로를 복사하면 다음에 열 때 없는 자리가 된다
+  if (process.resourcesPath.includes('/AppTranslocation/')) {
+    await dialog.showMessageBox(editor, { type: 'info', message: '앱을 [응용 프로그램] 폴더로 옮긴 뒤 복사해 주세요.',
+      detail: '지금은 macOS가 앱을 임시 위치에서 열었습니다. 이 상태로 복사한 설정은 앱을 다시 열면 맞지 않습니다.\\n\\n앱을 종료하고 Hwpx Cowork를 [응용 프로그램] 폴더로 옮긴 다음 다시 열어 주세요.', buttons: ['확인'], noLink: true });
+    return;
+  }
+`,
+    '임시 위치에서 연 앱의 경로를 MCP 설정에 적지 않게'],
   ['runners.mjs', 'const support = this.#support() || {};', 'const support = this.#support(runner.ai) || {};', '실행기를 켤 때 그 AI 로 판정'],
   ['desktop-ai.mjs', 'const support = desktopAiSupport(process.platform, os.release());', 'const support = desktopAiSupport(process.platform, os.release(), provider);',
     'CLI 설치·로그인도 그 AI 로 판정'],
 ]);
+
+/** Info.plist 의 문서 종류 — Finder [다음으로 열기]에 이 앱이 보이게(2026-12-31). 기본 앱을 빼앗지 않게 Alternate.
+ *  한글 문서는 종류 이름(UTI)이 없는 Mac 이 많아 우리 이름으로 들여오고(Imported), 한컴 앱이 제 이름으로 등록한 Mac 에서도 보이게 확장자로 한 번 더 적는다. Excel 은 Mac 판에 없다 */
+const HANGUL_TYPES = [['hwpx', '한글 문서(HWPX)'], ['hwp', '한글 문서(HWP)']];
+export const MAC_DOCUMENT_INFO = Object.freeze({
+  UTImportedTypeDeclarations: HANGUL_TYPES.map(([ext, name]) => ({ UTTypeIdentifier: 'kr.hwpx.cowork.' + ext, UTTypeDescription: name, UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': [ext] } })),
+  CFBundleDocumentTypes: [
+    { CFBundleTypeName: '한글 문서', CFBundleTypeRole: 'Editor', LSHandlerRank: 'Alternate', LSItemContentTypes: HANGUL_TYPES.map(([ext]) => 'kr.hwpx.cowork.' + ext) },
+    { CFBundleTypeName: '한글 문서', CFBundleTypeRole: 'Editor', LSHandlerRank: 'Alternate', CFBundleTypeExtensions: HANGUL_TYPES.map(([ext]) => ext) },
+    { CFBundleTypeName: 'Word·PowerPoint·PDF·Markdown·HTML 문서', CFBundleTypeRole: 'Editor', LSHandlerRank: 'Alternate',
+      LSItemContentTypes: ['org.openxmlformats.wordprocessingml.document', 'org.openxmlformats.presentationml.presentation', 'com.adobe.pdf', 'net.daringfireball.markdown', 'public.html'] },
+  ],
+});
 
 function swapOnce(file, from, to) {
   const text = fs.readFileSync(file, 'utf8');

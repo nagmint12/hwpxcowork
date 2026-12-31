@@ -8,6 +8,7 @@
 // 끄기: HWPX_COWORK_CLI_UPDATE=0, 또는 ~/.claude/settings.json 의 env 에 DISABLE_AUTOUPDATER·DISABLE_UPDATES, Codex 는 config.toml 의 check_for_update_on_startup = false.
 //   실행기의 환경 변수 DISABLE_AUTOUPDATER 는 보지 않는다 — Claude 앱이 제 하위 프로세스에 늘 넣어, 거기서 띄운 실행기가 물려받는다.
 import fs from 'node:fs/promises';
+import { spawn as nodeSpawn } from 'node:child_process';
 import syncFs, { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,8 @@ const rejected = new Map();   // 되돌린 판 — 더 새 판이 나올 때까�
 const STEP_MS = 60 * 1000;
 const INSTALL_MS = 10 * 60 * 1000;
 const LOCK_STALE_MS = 25 * 60 * 1000;   // 설치 + 되돌리기의 시간 한도보다 길게
+const LOCK_ORPHAN_MS = 60 * 1000;
+const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return true; try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 const versionOf = (text) => /(\d+\.\d+\.\d+)/.exec(String(text || ''))?.[1] || null;
 const isOn = (v) => v === true || (v != null && !['', '0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase()));
 
@@ -165,10 +168,24 @@ async function packageInUse(folder) {
   return false;
 }
 
+/** 직접 띄울 수 있는 파일인가. Mac·Linux 는 실행 권한까지 본다(2026-12-31 — 권한이 없는 파일이 PATH 앞에 있으면 뒤의 정상 설치를 두고 EACCES 로 실패했다). Android 는 제 방식으로 띄우므로 파일인지만 */
+export async function runnableFile(file, { platform = process.platform, env = process.env } = {}) {
+  try {
+    if (!(await fs.stat(file)).isFile()) return false;
+    if (platform !== 'win32' && !env.ANDROID_ROOT) await fs.access(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
 const lockFile = (dir, product) => path.join(dir, `hwpx-cowork-${product}-update.lock`);
 /** 이 PC 의 다른 실행기가 CLI 를 바꾸는 중인가 — 그동안은 요청을 맡지 않는다(CLI 가 잠깐 없을 수 있다) */
 export async function cliUpdateRunning(product, { lockDir = os.tmpdir() } = {}) {
-  try { return Date.now() - (await fs.stat(lockFile(lockDir, product))).mtimeMs < LOCK_STALE_MS; } catch { return false; }
+  try {
+    const file = lockFile(lockDir, product); const age = Date.now() - (await fs.stat(file)).mtimeMs;
+    if (age >= LOCK_STALE_MS) return false;
+    // 2026-12-31 업데이트하던 실행기가 강제로 꺼졌으면 잠금만 남는다 — 25분을 기다리지 않는다. 잠금에는 실행기와 그가 띄운 설치 프로그램(npm·claude update)의 번호가 한 줄씩 있고, 하나라도 살아 있으면 바꾸는 중이다
+    return age < LOCK_ORPHAN_MS || (await fs.readFile(file, 'utf8')).trim().split(/\s+/).some((pid) => alive(Number(pid)));
+  } catch { return false; }
 }
 async function takeLock(dir, product) {
   if (!await cliUpdateRunning(product, { lockDir: dir })) await fs.unlink(lockFile(dir, product)).catch(() => {});   // 끊긴 실행이 남긴 것
@@ -185,13 +202,15 @@ async function takeLock(dir, product) {
 export async function updateCli(product, { resolve, verify, env, userEnv = process.env, spawn, signal, platform = process.platform, lockDir = os.tmpdir(), npm = npmLaunch(userEnv) } = {}) {
   const { scope, name, label } = PRODUCTS[product]; const PACKAGE = `${scope}/${name}`;
   if (await updateTurnedOff(product, userEnv)) return { status: 'off' };
-  const childEnv = { ...env }; delete childEnv.DISABLE_AUTOUPDATER;
-  const run = (launch, args, timeoutMs = STEP_MS, stop = signal) => runProcess(launch, args, { spawn, env: childEnv, signal: stop, timeoutMs, outputLimit: 1024 * 1024 });
+  const childEnv = { ...env }; delete childEnv.DISABLE_AUTOUPDATER; let locked = false;
+  // 잠근 동안 띄운 프로그램의 번호를 잠금에 덧붙인다 — 실행기가 먼저 죽어도 남은 설치가 끝날 때까지 잠겨 있게(2026-12-31)
+  const tracked = (...a) => { const c = (spawn || nodeSpawn)(...a); if (locked && c?.pid) { try { syncFs.appendFileSync(lockFile(lockDir, product), `\n${c.pid}`); } catch { /* 잠금이 없어졌다 */ } } return c; };
+  const run = (launch, args, timeoutMs = STEP_MS, stop = signal) => runProcess(launch, args, { spawn: tracked, env: childEnv, signal: stop, timeoutMs, outputLimit: 1024 * 1024 });
   const installed = async () => {
     try { const r = await run(await resolve(), ['--version'], STEP_MS, null); return r.code === 0 ? versionOf(r.stdout) : null; } catch { return null; }
   };
   const usable = async () => { const s = await verify?.(); return !BROKEN.has(s?.code); };
-  let locked = false; let from = null;
+  let from = null;
   try {
     const launch = await resolve();
     const kind = await cliInstallKind(product, launch, { env: userEnv, platform });

@@ -3,7 +3,7 @@ import { ATTACH_TYPES_TEXT } from './file-types.js';   // [2026-12-11] 첨부로
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { extraFolders, permissionNote } from './ai-session-prefs.js';
-import { updateCli, cliUpdateRunning, cliFolders, shimEntry } from './cli-update.js';
+import { updateCli, cliUpdateRunning, cliFolders, shimEntry, runnableFile } from './cli-update.js';
 import { codexAgentsLocked, codexPersonalMcp, codexSkillConfig, readCodexMcp, readCodexSkills, personalToolsNote } from './runner-personal.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -192,7 +192,7 @@ export async function resolveCodexCommand(command = 'codex', env = process.env) 
   const names = process.platform === 'win32' && !path.extname(command) ? [`${command}.exe`, `${command}.cmd`] : [command];
   for (const folder of folders) for (const name of names) {
     const file = path.resolve(folder, name);
-    try { if (!(await fs.stat(file)).isFile()) continue; } catch { continue; }
+    if (!await runnableFile(file, { env })) continue;
     if (/\.cmd$/i.test(file)) {
       if (path.basename(file).toLowerCase() !== 'codex.cmd') continue;
       const entry = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
