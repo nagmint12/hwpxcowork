@@ -1,8 +1,8 @@
 {
-  "bundle": "app-5aba5e70fe44",
+  "bundle": "app-0aeef3bd8acf",
   "legacy": false,
-  "recordedAt": "2026-12-30T15:04:46.365Z",
-  "from": "app-9cb628be8961",
+  "recordedAt": "2026-12-31T00:30:57.567Z",
+  "from": "app-5aba5e70fe44",
   "note": "이 폴더는 scripts/web-release.mjs 가 원본(web/)에서 만든 생성물이다 — 손으로 고치지 않는다(원본을 고치고 publish).",
   "files": {
     "activity-rows.js": {
@@ -82,8 +82,8 @@
       "src": "6973bfe6fab69e011b97d3d0347bd05288f1e41cead677fbf02f610f74d17c53"
     },
     "app.js": {
-      "sha": "f9cf9d8afb5e7ce0b5cb49d8f9537d43266b5814e991e6621f48be09146b76f5",
-      "src": "f9cf9d8afb5e7ce0b5cb49d8f9537d43266b5814e991e6621f48be09146b76f5"
+      "sha": "b009c978a03258ff7439ec0b679877ce967fb3a9e7898ac4399bc2cad6496328",
+      "src": "b009c978a03258ff7439ec0b679877ce967fb3a9e7898ac4399bc2cad6496328"
     },
     "applied-history.js": {
       "sha": "e6bf1194c97e51a0adf8cee753c2a97fb26274530f2f8bf867436da4ae2341f7",
@@ -634,8 +634,8 @@
       "src": "68697144a88a6ebe38fd5f646677f98fdf3ab861957bbd0bf06b1615495ffdb8"
     },
     "settings.js": {
-      "sha": "084b493d4bc87213d4c995eac590d0f9d470af386f8bfa71653fe634b1ce172b",
-      "src": "084b493d4bc87213d4c995eac590d0f9d470af386f8bfa71653fe634b1ce172b"
+      "sha": "8535f8924284e24f163040efdbfdb88f0a4f1fc779d852b3dc0549dc8f3ee76d",
+      "src": "8535f8924284e24f163040efdbfdb88f0a4f1fc779d852b3dc0549dc8f3ee76d"
     },
     "side-splitter.js": {
       "sha": "b2157f22bae897471eb45545925389436f879574839bcae2455ebe80b3af5a10",

@@ -120,7 +120,7 @@ export const SettingsDialog = {
         emit('close');
       } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
     }
-    const agencyOn = computed(() => !props.browserPersonal && state.config?.features?.agencySkill === true);
+    const agencyOn = computed(() => state.config?.features?.agencySkill === true);
     return { agencyOn, d, form, groups, content, expanded, helpId, serverOnlyReason, valueOf, idle, setValue, togglePerson, people, loadingUsers, busy, error, dirty, warning, warnTip: SETTINGS_WARN_TIP, save };
   },
 };

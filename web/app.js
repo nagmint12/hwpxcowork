@@ -1356,7 +1356,7 @@ const DocView = {
     }
     // 기관 서식 패널 [예시로 기관 서식 학습…] — 대화 탭에 /서식학습 을 꺼내 둔다(chat.js takeIntent)
     function learnAgencySkill() {
-      if (!chatTabOn(d)) { toast('이 문서에서는 대화 탭을 쓸 수 없습니다', { kind: 'error' }); return; }
+      if (!chatTabOn(d)) { toast(state.config?.webAi === false ? '서식 학습에는 AI가 필요합니다. 왼쪽 위 메뉴의 [실행기 관리]에서 연결하세요' : '이 문서에서는 대화 탭을 쓸 수 없습니다', { kind: 'error' }); return; }
       closeMore();
       s.chatIntent = { skill: 'b:agency-learn', n: Date.now() };
       s.tab = 'chat'; s.panelPing++;

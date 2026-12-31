@@ -168,8 +168,9 @@ async function create() {
   });
   const base = { name: 'HWPX Cowork', version: APP_VERSION, browserPersonal: true, studio: { mode: 'local', available: true, plugin: true }, studioUrl: new URL('studio/', scope).href,
     publicUrl: scope.href, aiEnabled: false, allowDirectApply: true, attachments: config.attachments, kinds: KINDS, presets: PRESETS, local: false };
-  const FEATURES = { pdfConvert: 'hwpx', pdfPages: 1, ...(WITH_OFFICE ? { pdfPptx: ['pdf2'] } : {}) };   // 2026-12-18 PDF → HWPX(browser/pdf-convert.js) and the page-picture fallback
-  const AI_FEATURES = { ...FEATURES, motionThemes: true, aiSessions: 1, requestFacts: 1, newDocStyle: 1, contentFormatWorkflow: false, agencySkill: true, formatIndex: 1, formatBundle: 1, mcp2: true, mcp3: true, mcpDefault: 'v3', runnerRest: 1,
+  // 2026-12-31 사용자 지시: 기관 서식(지정·뼈대·표 꼴·매크로)은 내 AI 를 연결하지 않아도 늘 켠다 — AI 가 있어야 하는 학습·매크로 만들기만 누를 때 연결을 안내한다
+  const FEATURES = { pdfConvert: 'hwpx', pdfPages: 1, agencySkill: true, formatBundle: 1, ...(WITH_OFFICE ? { pdfPptx: ['pdf2'] } : {}) };   // 2026-12-18 PDF → HWPX(browser/pdf-convert.js) and the page-picture fallback
+  const AI_FEATURES = { ...FEATURES, motionThemes: true, aiSessions: 1, requestFacts: 1, newDocStyle: 1, contentFormatWorkflow: false, formatIndex: 1, mcp2: true, mcp3: true, mcpDefault: 'v3', runnerRest: 1,
     requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' };
   app.get('/api/config', (_req, res) => res.json({ ...base, webAi: aiOn(), allowAgentApply: config.allowAgentApply, features: aiOn() ? AI_FEATURES : FEATURES }));
   app.get('/api/me', (_req, res) => { const { token, ...me } = user; res.json({ ...me, ...(aiOn() ? { authKind: 'token', features: { motionThemes: true } } : { browserPersonal: true }), tutorial: true, tutorialIntroRequired: false, tutorialAsk: tutorial.askFor(user), serverAi: false, personalAi: inactive }); });
